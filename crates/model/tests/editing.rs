@@ -1,0 +1,74 @@
+use model::*;
+use proptest::prelude::*;
+
+fn command() -> impl Strategy<Value = Command> {
+    let id = 0u64..12;
+    prop_oneof![
+        (0.0f64..500.0).prop_map(|bpm| Command::SetTempo { bpm }),
+        "[a-z]{1,5}".prop_map(|name| Command::AddChannel { name, sample: None }),
+        id.clone().prop_map(|channel| Command::RemoveChannel { channel }),
+        (id.clone(), -1.0f32..3.0).prop_map(|(channel, gain)| Command::SetChannelGain { channel, gain }),
+        (id.clone(), proptest::option::of(id.clone())).prop_map(|(channel, track)| Command::RouteChannel { channel, track }),
+        id.clone().prop_map(|pattern| Command::DuplicatePattern { pattern }),
+        id.clone().prop_map(|pattern| Command::RemovePattern { pattern }),
+        (id.clone(), id, 0u32..32, proptest::option::of(0.0f32..1.2))
+            .prop_map(|(pattern, channel, step, velocity)| Command::SetStep { pattern, channel, step, velocity }),
+    ]
+}
+
+proptest! {
+    #[test]
+    fn undo_and_redo_restore_every_state(commands in proptest::collection::vec(command(), 0..60)) {
+        let mut h = History::default();
+        let mut states = vec![h.project().clone()];
+        for c in commands {
+            let before = h.project().clone();
+            match h.apply(c, false) {
+                Ok(()) => states.push(h.project().clone()),
+                Err(_) => prop_assert_eq!(h.project(), &before),
+            }
+        }
+        for s in states.iter().rev().skip(1) {
+            prop_assert!(h.undo());
+            prop_assert_eq!(h.project(), s);
+        }
+        prop_assert!(!h.undo());
+        for s in states.iter().skip(1) {
+            prop_assert!(h.redo());
+            prop_assert_eq!(h.project(), s);
+        }
+    }
+
+    #[test]
+    fn commands_survive_json(c in command()) {
+        let json = serde_json::to_string(&c).unwrap();
+        prop_assert_eq!(serde_json::from_str::<Command>(&json).unwrap(), c);
+    }
+}
+
+#[test]
+fn adding_a_sound_routes_it_and_removing_it_cleans_up() {
+    let mut p = Project::default();
+    p.apply(&Command::AddChannel { name: "Kick".into(), sample: None }).unwrap();
+    assert_eq!(p.channels[0].track, Some(p.mixer.tracks[0].id));
+    let channel = p.channels[0].id;
+    p.apply(&Command::RemoveChannel { channel }).unwrap();
+    assert!(p.channels.is_empty() && p.mixer.tracks.is_empty());
+}
+
+#[test]
+fn a_drag_is_one_undo_step() {
+    let mut h = History::default();
+    for bpm in [121.0, 122.0, 123.0] {
+        h.apply(Command::SetTempo { bpm }, true).unwrap();
+    }
+    h.end_gesture();
+    h.undo();
+    assert_eq!(h.project().tempo, 120.0);
+}
+
+#[test]
+fn nan_is_rejected() {
+    assert!(Project::default().apply(&Command::SetTempo { bpm: f64::NAN }).is_err());
+    assert!(Project::default().apply(&Command::SetSwing { amount: f32::NAN }).is_err());
+}

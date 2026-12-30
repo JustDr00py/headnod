@@ -1,0 +1,55 @@
+import { invoke } from '@tauri-apps/api/core'
+import { create } from 'zustand'
+
+export const STEP = 240
+export const ROOT_PITCH = 60
+
+export interface Note { start: number; length: number; pitch: number; velocity: number }
+export interface Channel { id: number; name: string; sample: { hash: string; name: string } | null; gain: number; pan: number; muted: boolean; track: number | null }
+export interface Pattern { id: number; name: string; steps: number; notes: Record<string, Note[]> }
+export interface Track { id: number; name: string; gain: number; pan: number; muted: boolean; solo: boolean }
+export interface Project { name: string; tempo: number; swing: number; channels: Channel[]; patterns: Pattern[]; mixer: { master_gain: number; tracks: Track[] } }
+export interface View {
+  project: Project; pattern: number; canUndo: boolean; canRedo: boolean; dirty: boolean
+  path: string | null; missing: string[]; audioError: string | null; revision: number
+}
+export interface Listing { path: string; parent: string | null; folders: string[]; files: string[] }
+
+/** Mirrors the Rust `Command` type. */
+export type Command =
+  | { type: 'setTempo'; bpm: number }
+  | { type: 'setSwing'; amount: number }
+  | { type: 'setMasterGain'; gain: number }
+  | { type: 'removeChannel'; channel: number }
+  | { type: 'setChannelGain'; channel: number; gain: number }
+  | { type: 'setChannelMuted'; channel: number; muted: boolean }
+  | { type: 'setTrackGain'; track: number; gain: number }
+  | { type: 'setTrackPan'; track: number; pan: number }
+  | { type: 'setTrackMuted'; track: number; muted: boolean }
+  | { type: 'setTrackSolo'; track: number; solo: boolean }
+  | { type: 'addPattern'; name: string }
+  | { type: 'duplicatePattern'; pattern: number }
+  | { type: 'removePattern'; pattern: number }
+  | { type: 'setPatternSteps'; pattern: number; steps: number }
+  | { type: 'setStep'; pattern: number; channel: number; step: number; velocity: number | null }
+
+export const useStore = create<{ view: View | null; error: string | null }>(() => ({ view: null, error: null }))
+
+/** Calls the backend, showing any failure to the user. */
+export async function call<T>(name: string, args?: Record<string, unknown>): Promise<T | undefined> {
+  try {
+    return await invoke<T>(name, args)
+  } catch (e) {
+    useStore.setState({ error: String(e) })
+    return undefined
+  }
+}
+
+/** Calls a backend command that returns the updated project. */
+export async function update(name: string, args?: Record<string, unknown>) {
+  const view = await call<View>(name, args)
+  if (view && view.revision > (useStore.getState().view?.revision ?? 0)) useStore.setState({ view })
+}
+
+export const edit = (command: Command, gesture = false) => update('edit', { command, gesture })
+export const endGesture = () => call('end_gesture')

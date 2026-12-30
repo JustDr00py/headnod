@@ -1,0 +1,62 @@
+use crate::Bank;
+use model::{Command, EditError, Note, Project, ROOT_PITCH, STEP};
+use std::error::Error;
+
+/// An empty pattern with the starter kit loaded.
+pub fn starter(bank: &mut Bank) -> Result<Project, EditError> {
+    let mut p = Project::default();
+    p.apply(&Command::SetTempo { bpm: 90.0 })?;
+    for (name, sample) in dsp::kit::starter() {
+        p.apply(&Command::AddChannel { name: name.into(), sample: Some(bank.add(name, sample)) })?;
+    }
+    Ok(p)
+}
+
+/// An original two-bar boom bap groove using the starter kit.
+pub fn demo(bank: &mut Bank) -> Result<Project, Box<dyn Error>> {
+    let mut p = Project::default();
+    p.apply(&Command::SetProjectName { name: "Boom bap demo".into() })?;
+    p.apply(&Command::SetTempo { bpm: 90.0 })?;
+    p.apply(&Command::SetMasterGain { gain: 0.68 })?;
+    p.apply(&Command::SetSwing { amount: 0.35 })?;
+    for (name, sample) in dsp::kit::starter() {
+        p.apply(&Command::AddChannel { name: name.into(), sample: Some(bank.add(name, sample)) })?;
+    }
+    p.apply(&Command::SetPatternSteps { pattern: 1, steps: 32 })?;
+    let id = |p: &Project, name: &str| p.channels.iter().find(|c| c.name == name).map(|c| c.id).ok_or("missing kit sound");
+    // One digit per step: velocity from 1 to 9.
+    let rows = [
+        ("Kick", "9......5..8.....9..4...6..8....."),
+        ("Snare", "....9..2....9.......9..2.2..9..3"),
+        ("Closed hat", "7.5.7.5.7.5.7.4.7.5.735.7.5.7..."),
+        ("Open hat", "..............................6."),
+        ("Shaker", "..3...3...3...3...3...3...3...3."),
+        ("Vinyl", "9..............................."),
+    ];
+    for (name, row) in rows {
+        let channel = id(&p, name)?;
+        for (step, c) in row.chars().enumerate() {
+            if let Some(v) = c.to_digit(10) {
+                p.apply(&Command::SetStep { pattern: 1, channel, step: step as u32, velocity: Some(v as f32 / 9.0) })?;
+            }
+        }
+    }
+    // (step, semitones from the root, velocity)
+    let bass = [(0, 0, 0.9), (7, 0, 0.6), (10, 3, 0.8), (14, -2, 0.7), (16, -4, 0.9), (23, -4, 0.6), (26, -5, 0.85), (30, -2, 0.6)];
+    let keys = [(0, 0, 0.8), (11, 0, 0.45), (16, -4, 0.8), (26, -5, 0.6)];
+    for (name, line) in [("Bass", &bass[..]), ("Keys", &keys[..])] {
+        let notes = line.iter().map(|&(step, semitones, velocity)| Note {
+            start: step * STEP, length: 2 * STEP, pitch: (ROOT_PITCH as i32 + semitones) as u8, velocity,
+        }).collect();
+        p.apply(&Command::SetNotes { pattern: 1, channel: id(&p, name)?, notes })?;
+    }
+    for (name, gain, pan) in [
+        ("Kick", 0.8, 0.0), ("Snare", 0.62, 0.0), ("Closed hat", 0.32, 0.15), ("Open hat", 0.28, 0.15),
+        ("Shaker", 0.25, -0.35), ("Bass", 0.5, 0.0), ("Keys", 0.3, -0.1), ("Vinyl", 0.15, 0.0),
+    ] {
+        let channel = id(&p, name)?;
+        p.apply(&Command::SetChannelGain { channel, gain })?;
+        p.apply(&Command::SetChannelPan { channel, pan })?;
+    }
+    Ok(p)
+}

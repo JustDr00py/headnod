@@ -1,0 +1,236 @@
+//! The desktop shell: owns the project and connects the UI to the audio engine.
+mod session;
+
+use model::{Command, Id};
+use serde::Serialize;
+use session::{Session, View};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
+use std::time::Duration;
+use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
+
+const APP_NAME: &str = "OpenStudio";
+type Shared<'a> = State<'a, Mutex<Session>>;
+type Reply<T> = Result<T, String>;
+
+fn lock<'a>(s: &'a Shared) -> MutexGuard<'a, Session> {
+    s.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn text(e: impl ToString) -> String {
+    e.to_string()
+}
+
+// Editing commands are synchronous so they run in the order the UI sent them.
+
+#[tauri::command]
+fn view(s: Shared) -> View {
+    lock(&s).view()
+}
+
+#[tauri::command]
+fn edit(s: Shared, command: Command, gesture: bool) -> Reply<View> {
+    lock(&s).edit(command, gesture)
+}
+
+#[tauri::command]
+fn end_gesture(s: Shared) {
+    lock(&s).history.end_gesture();
+}
+
+#[tauri::command]
+fn undo(s: Shared) -> Reply<View> {
+    lock(&s).step_history(true)
+}
+
+#[tauri::command]
+fn redo(s: Shared) -> Reply<View> {
+    lock(&s).step_history(false)
+}
+
+#[tauri::command]
+fn select_pattern(s: Shared, pattern: Id) -> Reply<View> {
+    lock(&s).select(pattern)
+}
+
+#[tauri::command]
+fn play(s: Shared) -> Reply<()> {
+    lock(&s).audio()?.play().map_err(text)
+}
+
+#[tauri::command]
+fn stop(s: Shared) -> Reply<()> {
+    lock(&s).audio()?.stop().map_err(text)
+}
+
+#[derive(Serialize)]
+struct Transport {
+    position: f64,
+    playing: bool,
+    peaks: [f32; 2],
+    dropouts: u32,
+}
+
+#[tauri::command]
+fn transport(s: Shared) -> Option<Transport> {
+    let s = lock(&s);
+    let (c, o) = s.output.as_ref()?;
+    Some(Transport {
+        position: c.status.position_ticks(),
+        playing: c.status.playing(),
+        peaks: c.status.take_peaks(),
+        dropouts: o.health.xruns.load(std::sync::atomic::Ordering::Relaxed),
+    })
+}
+
+#[tauri::command]
+fn preview_channel(s: Shared, channel: Id) -> Reply<()> {
+    lock(&s).preview_channel(channel)
+}
+
+#[derive(Serialize)]
+struct Listing {
+    path: PathBuf,
+    parent: Option<PathBuf>,
+    folders: Vec<String>,
+    files: Vec<String>,
+}
+
+#[tauri::command]
+async fn browse(path: PathBuf) -> Reply<Listing> {
+    let (mut folders, mut files) = (vec![], vec![]);
+    for entry in std::fs::read_dir(&path).map_err(text)?.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') {
+            continue;
+        }
+        if entry.path().is_dir() {
+            folders.push(name);
+        } else if Path::new(&name).extension().is_some_and(|e| e.eq_ignore_ascii_case("wav")) {
+            files.push(name);
+        }
+    }
+    folders.sort_by_key(|n| n.to_lowercase());
+    files.sort_by_key(|n| n.to_lowercase());
+    Ok(Listing { parent: path.parent().map(Into::into), path, folders, files })
+}
+
+#[tauri::command]
+async fn pick_sample_folder(app: AppHandle) -> Reply<Option<Listing>> {
+    match app.dialog().file().set_title("Choose a sample folder").blocking_pick_folder() {
+        Some(p) => browse(p.into_path().map_err(text)?).await.map(Some),
+        None => Ok(None),
+    }
+}
+
+#[tauri::command]
+async fn preview_file(s: Shared<'_>, path: PathBuf) -> Reply<()> {
+    // Decode before locking, so a long file cannot stall the interface.
+    let sample = project::read_wav(&path).map_err(text)?;
+    lock(&s).preview(&path, sample)
+}
+
+#[tauri::command]
+async fn add_file(s: Shared<'_>, path: PathBuf) -> Reply<View> {
+    let sample = project::read_wav(&path).map_err(text)?;
+    lock(&s).add_sample(&path, sample)
+}
+
+/// Asks before losing unsaved work. True means it is fine to continue.
+fn may_discard(app: &AppHandle) -> bool {
+    let dirty = lock(&app.state()).dirty();
+    !dirty
+        || app.dialog().message("This project has unsaved changes.").title(APP_NAME)
+            .buttons(MessageDialogButtons::OkCancelCustom("Discard changes".into(), "Keep editing".into()))
+            .blocking_show()
+}
+
+#[tauri::command]
+async fn new_project(app: AppHandle, s: Shared<'_>, demo: bool) -> Reply<View> {
+    if may_discard(&app) { lock(&s).reset(demo) } else { Ok(lock(&s).view()) }
+}
+
+#[tauri::command]
+async fn open_project(app: AppHandle, s: Shared<'_>) -> Reply<View> {
+    if may_discard(&app)
+        && let Some(p) = app.dialog().file().set_title("Open a project folder").blocking_pick_folder()
+    {
+        return lock(&s).open(p.into_path().map_err(text)?);
+    }
+    Ok(lock(&s).view())
+}
+
+#[tauri::command]
+async fn save_project(app: AppHandle, s: Shared<'_>, save_as: bool) -> Reply<View> {
+    let (current, name) = {
+        let s = lock(&s);
+        (s.path.clone(), s.history.project().name.clone())
+    };
+    let path = match current.filter(|_| !save_as) {
+        Some(p) => p,
+        None => {
+            let choice = app.dialog().file().set_title("Save project as a new folder").set_file_name(&name).blocking_save_file();
+            let Some(p) = choice else { return Ok(lock(&s).view()) };
+            let p = p.into_path().map_err(text)?;
+            if p.exists() {
+                return Err("Something with that name already exists. Choose a new name.".into());
+            }
+            p
+        }
+    };
+    lock(&s).save(path)
+}
+
+#[tauri::command]
+fn bench_done(app: AppHandle, s: Shared, report: String) {
+    use std::sync::atomic::Ordering::Relaxed;
+    println!("canvas: {report}");
+    if let Some((_, o)) = &lock(&s).output {
+        println!(
+            "audio: {} callbacks, {} dropouts, worst load {}%",
+            o.health.callbacks.load(Relaxed), o.health.xruns.load(Relaxed), o.health.worst_load.load(Relaxed)
+        );
+    }
+    app.exit(0);
+}
+
+fn main() {
+    // `--bench` scrolls 5,000 notes while audio plays silently, prints timings and exits.
+    // `--bench-empty` does the same with nothing to draw. `--demo` opens the demo beat.
+    let flag = |name: &str| std::env::args().any(|a| a == name);
+    let (empty, demo) = (flag("--bench-empty"), flag("--demo"));
+    let bench = empty || flag("--bench");
+    let result = tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .setup(move |app| {
+            app.manage(Mutex::new(Session::new(bench, bench || demo)?));
+            let page = if empty { "index.html#bench-empty" } else if bench { "index.html#bench" } else { "index.html" };
+            WebviewWindowBuilder::new(app, "main", WebviewUrl::App(page.into()))
+                .title(APP_NAME).inner_size(1280.0, 800.0).min_inner_size(900.0, 560.0).build()?;
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let window = window.clone();
+                // Dialogs block, which the main thread must not do.
+                std::thread::spawn(move || {
+                    if may_discard(window.app_handle()) {
+                        let _ = lock(&window.app_handle().state()).audio().map(|a| a.stop());
+                        std::thread::sleep(Duration::from_millis(20));
+                        let _ = window.destroy();
+                    }
+                });
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            view, edit, end_gesture, undo, redo, select_pattern, play, stop, transport, preview_channel, browse,
+            pick_sample_folder, preview_file, add_file, new_project, open_project, save_project, bench_done
+        ])
+        .run(tauri::generate_context!());
+    if let Err(e) = result {
+        eprintln!("{APP_NAME} could not start: {e}");
+        std::process::exit(1);
+    }
+}

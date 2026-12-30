@@ -1,0 +1,21 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "app/src-tauri"]
+default-members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+
+[workspace.dependencies]
+model = { path = "crates/model" }
+dsp = { path = "crates/dsp" }
+engine = { path = "crates/engine" }
+project = { path = "crates/project" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+thiserror = "2"
+
+[profile.dev]
+opt-level = 1

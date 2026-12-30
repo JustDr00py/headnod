@@ -1,0 +1,141 @@
+//! Projects on disk: a folder holding `project.json` and `samples/<sha256>.wav`.
+mod demo;
+
+pub use demo::{demo, starter};
+
+use dsp::Sample;
+use model::{FORMAT_VERSION, Project, SampleRef};
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::fs::{self, File};
+use std::io::{BufWriter, Write};
+use std::path::Path;
+use std::sync::Arc;
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+pub enum Error {
+    #[error("could not access the project files: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("project.json is not valid: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("could not read audio: {0}")]
+    Audio(#[from] hound::Error),
+    #[error("this project was made by a newer version (format {0})")]
+    TooNew(u32),
+    #[error("project.json contains an invalid sample reference")]
+    BadReference,
+    #[error("the audio for \"{0}\" is not loaded, so the project was not saved")]
+    MissingAudio(String),
+}
+
+/// Decoded audio by content hash. Nothing is removed while the app runs, so the audio thread
+/// never holds the last reference to a sample.
+#[derive(Default)]
+pub struct Bank(HashMap<String, Arc<Sample>>);
+
+impl Bank {
+    pub fn add(&mut self, name: &str, sample: Sample) -> SampleRef {
+        let hash = hash(&sample);
+        self.0.entry(hash.clone()).or_insert_with(|| Arc::new(sample));
+        SampleRef { hash, name: name.into() }
+    }
+    pub fn get(&self, hash: &str) -> Option<Arc<Sample>> {
+        self.0.get(hash).cloned()
+    }
+}
+
+fn hash(s: &Sample) -> String {
+    let mut h = Sha256::new();
+    h.update(s.rate.to_le_bytes());
+    for x in s.frames.as_flattened() {
+        h.update(x.to_le_bytes());
+    }
+    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Writes a file so that a crash leaves either the old version or the new one, never half of one.
+fn write_atomic(path: &Path, write: impl FnOnce(&mut BufWriter<File>) -> Result<(), Error>) -> Result<(), Error> {
+    let temp = path.with_extension("tmp");
+    let mut file = BufWriter::new(File::create(&temp)?);
+    write(&mut file)?;
+    file.flush()?;
+    file.get_ref().sync_all()?;
+    fs::rename(&temp, path)?;
+    if let Some(dir) = path.parent() {
+        File::open(dir)?.sync_all()?;
+    }
+    Ok(())
+}
+
+pub fn write_wav(path: &Path, sample: &Sample) -> Result<(), Error> {
+    let spec = hound::WavSpec {
+        channels: 2, sample_rate: sample.rate, bits_per_sample: 32, sample_format: hound::SampleFormat::Float,
+    };
+    let mut bytes = std::io::Cursor::new(vec![]);
+    let mut wav = hound::WavWriter::new(&mut bytes, spec)?;
+    for x in sample.frames.as_flattened() {
+        wav.write_sample(*x)?;
+    }
+    wav.finalize()?;
+    write_atomic(path, |f| Ok(f.write_all(bytes.get_ref())?))
+}
+
+/// Reads a WAV file. Mono plays on both sides; channels past the second are dropped.
+pub fn read_wav(path: &Path) -> Result<Sample, Error> {
+    let mut wav = hound::WavReader::open(path)?;
+    let spec = wav.spec();
+    let samples: Vec<f32> = match spec.sample_format {
+        hound::SampleFormat::Float => wav.samples::<f32>().collect::<Result<_, _>>()?,
+        hound::SampleFormat::Int => {
+            let scale = 1.0 / (1u64 << (spec.bits_per_sample - 1)) as f32;
+            wav.samples::<i32>().map(|s| s.map(|x| x as f32 * scale)).collect::<Result<_, _>>()?
+        }
+    };
+    // A damaged file must not send NaN or infinity to the speakers.
+    let clean = |x: f32| if x.is_finite() { x } else { 0.0 };
+    let frames = samples
+        .chunks_exact(spec.channels as usize)
+        .map(|c| [clean(c[0]), clean(c[c.len().min(2) - 1])])
+        .collect();
+    Ok(Sample { rate: spec.sample_rate, frames })
+}
+
+pub fn save(dir: &Path, project: &Project, bank: &Bank) -> Result<(), Error> {
+    let samples = dir.join("samples");
+    fs::create_dir_all(&samples)?;
+    for r in project.channels.iter().filter_map(|c| c.sample.as_ref()) {
+        let path = samples.join(format!("{}.wav", r.hash));
+        if !path.exists() {
+            let sample = bank.get(&r.hash).ok_or_else(|| Error::MissingAudio(r.name.clone()))?;
+            write_wav(&path, &sample)?;
+        }
+    }
+    let json = serde_json::to_vec_pretty(project)?;
+    write_atomic(&dir.join("project.json"), |f| Ok(f.write_all(&json)?))
+}
+
+/// Loads a project and adds its audio to `bank`. Also returns the names of samples that could not
+/// be read, so one missing file does not block the whole project.
+pub fn load(dir: &Path, bank: &mut Bank) -> Result<(Project, Vec<String>), Error> {
+    let json: serde_json::Value = serde_json::from_slice(&fs::read(dir.join("project.json"))?)?;
+    let version = json["format_version"].as_u64().unwrap_or(0) as u32;
+    if version > FORMAT_VERSION {
+        return Err(Error::TooNew(version));
+    }
+    let project: Project = serde_json::from_value(json)?;
+    let mut missing = vec![];
+    for r in project.channels.iter().filter_map(|c| c.sample.as_ref()) {
+        // The hash becomes a file name, so a crafted project must not point outside its folder.
+        if r.hash.len() != 64 || !r.hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(Error::BadReference);
+        }
+        if bank.get(&r.hash).is_none() {
+            match read_wav(&dir.join("samples").join(format!("{}.wav", r.hash))) {
+                Ok(s) => drop(bank.0.insert(r.hash.clone(), Arc::new(s))),
+                Err(_) => missing.push(r.name.clone()),
+            }
+        }
+    }
+    Ok((project, missing))
+}

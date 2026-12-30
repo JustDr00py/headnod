@@ -1,0 +1,25 @@
+# OpenStudio (working title)
+
+An open-source beat-making studio for Linux, with a Rust audio engine. It has its own design, instruments
+and sounds. The name will change before release, because another open-source project already uses it.
+
+**Working now:** step sequencer with per-step velocity, patterns, swing, a synthesized boom bap kit, WAV
+browser, auto-routed mixer, undo, save and open.
+**Next:** piano roll and synth, arrangement, effects and export, crash recovery, recording.
+
+## Build and run
+
+Install [Tauri's Linux prerequisites](https://v2.tauri.app/start/prerequisites/), Rust and Node, then:
+
+    cd app && npm install && npm run build && cd ..
+    cargo run --release -p openstudio --features tauri/custom-protocol -- --demo
+
+## Checks
+
+    cargo test                       # model, engine, projects
+    (cd app && npm test)             # interface logic
+    python3 -I app/e2e/smoke.py      # drives the built app (needs WebKitWebDriver)
+    cargo run --release -p cli -- check-audio
+    target/release/openstudio --bench
+
+Project files are described in [docs/project-format.md](docs/project-format.md). Licence: GPL-3.0-or-later.

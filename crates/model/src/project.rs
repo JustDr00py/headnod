@@ -1,0 +1,104 @@
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+pub const FORMAT_VERSION: u32 = 1;
+/// Ticks per quarter note.
+pub const PPQ: u32 = 960;
+/// Ticks per sequencer step (a 16th note).
+pub const STEP: u32 = PPQ / 4;
+/// The pitch at which a sample plays at its recorded speed.
+pub const ROOT_PITCH: u8 = 60;
+pub const MAX_STEPS: u32 = 1024;
+
+/// Unique within a project; shared by channels, patterns and mixer tracks.
+pub type Id = u64;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Project {
+    pub format_version: u32,
+    pub name: String,
+    pub tempo: f64,
+    /// 0 is straight; 1 delays every second step by half a step.
+    pub swing: f32,
+    pub channels: Vec<Channel>,
+    pub patterns: Vec<Pattern>,
+    pub mixer: Mixer,
+    pub next_id: Id,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Channel {
+    pub id: Id,
+    pub name: String,
+    pub sample: Option<SampleRef>,
+    pub gain: f32,
+    pub pan: f32,
+    pub muted: bool,
+    /// Mixer track this channel plays through. `None` goes straight to master.
+    pub track: Option<Id>,
+}
+
+/// Points at audio by content hash, so moving a source file never breaks a project.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SampleRef {
+    pub hash: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Pattern {
+    pub id: Id,
+    pub name: String,
+    pub steps: u32,
+    /// Notes per channel, sorted by start then pitch.
+    pub notes: BTreeMap<Id, Vec<Note>>,
+}
+
+/// Sequencer steps and piano-roll notes are the same thing.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Note {
+    pub start: u32,
+    pub length: u32,
+    pub pitch: u8,
+    pub velocity: f32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Mixer {
+    pub master_gain: f32,
+    pub tracks: Vec<Track>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Track {
+    pub id: Id,
+    pub name: String,
+    pub gain: f32,
+    pub pan: f32,
+    pub muted: bool,
+    pub solo: bool,
+}
+
+impl Default for Project {
+    fn default() -> Self {
+        Self {
+            format_version: FORMAT_VERSION,
+            name: "Untitled".into(),
+            tempo: 120.0,
+            swing: 0.0,
+            channels: vec![],
+            patterns: vec![Pattern { id: 1, name: "Pattern 1".into(), steps: 16, notes: BTreeMap::new() }],
+            mixer: Mixer { master_gain: 0.8, tracks: vec![] },
+            next_id: 2,
+        }
+    }
+}
+
+impl Project {
+    pub fn channel(&self, id: Id) -> Option<&Channel> {
+        self.channels.iter().find(|c| c.id == id)
+    }
+    pub fn pattern(&self, id: Id) -> Option<&Pattern> {
+        self.patterns.iter().find(|p| p.id == id)
+    }
+}
