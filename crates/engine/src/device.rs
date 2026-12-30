@@ -3,8 +3,8 @@ use crate::renderer::{Controller, new};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{BufferSize, ErrorKind, StreamConfig};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
-use std::time::Instant;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::time::{Duration, Instant};
 
 #[derive(Default)]
 pub struct Health {
@@ -13,6 +13,8 @@ pub struct Health {
     /// Longest callback, as a percentage of the time available for it.
     pub worst_load: AtomicU32,
     pub largest_buffer: AtomicU32,
+    /// The system refused to raise the audio thread's priority, so dropouts are more likely.
+    pub low_priority: AtomicBool,
     pub other_errors: AtomicU32,
 }
 
@@ -31,10 +33,15 @@ pub fn open(buffer: u32, volume: f32) -> Result<(Controller, Output), Box<dyn st
     let (controller, mut renderer) = new(rate);
     let health = Arc::new(Health::default());
     let (h, errors) = (health.clone(), health.clone());
+    let thread = Arc::new(AtomicU64::new(0));
+    let announce = thread.clone();
     let stream = device.build_output_stream(
         config,
         move |data: &mut [f32], _: &_| {
             let begin = Instant::now();
+            if announce.load(Relaxed) == 0 {
+                announce.store(priority::current_thread(), Relaxed);
+            }
             let (frames, _) = data.as_chunks_mut::<2>();
             renderer.process(frames);
             for x in frames.as_flattened_mut() {
@@ -46,11 +53,59 @@ pub fn open(buffer: u32, volume: f32) -> Result<(Controller, Output), Box<dyn st
             h.callbacks.fetch_add(1, Relaxed);
         },
         move |e| {
-            let counter = if e.kind() == ErrorKind::Xrun { &errors.xruns } else { &errors.other_errors };
-            counter.fetch_add(1, Relaxed);
+            match e.kind() {
+                ErrorKind::Xrun => drop(errors.xruns.fetch_add(1, Relaxed)),
+                _ => drop(errors.other_errors.fetch_add(1, Relaxed)),
+            }
         },
         None,
     )?;
     stream.play()?;
+    let h = health.clone();
+    // Asking can block, so neither the audio thread nor the caller does it.
+    std::thread::spawn(move || {
+        for _ in 0..200 {
+            std::thread::sleep(Duration::from_millis(10));
+            let id = thread.load(Relaxed);
+            if id != 0 {
+                h.low_priority.store(priority::raise(id).is_err(), Relaxed);
+                return;
+            }
+        }
+        h.low_priority.store(true, Relaxed);
+    });
     Ok((controller, Output { _stream: stream, rate, health }))
+}
+
+/// Raises the audio thread's priority through RealtimeKit.
+///
+/// This asks for a high nice level, not real-time scheduling. PipeWire's ALSA layer can hold a
+/// thread up, and a real-time thread that overruns its limit gets the whole process killed.
+#[cfg(target_os = "linux")]
+mod priority {
+    use std::time::Duration;
+
+    const NICE: i32 = -15;
+
+    pub fn current_thread() -> u64 {
+        // SAFETY: gettid has no preconditions and cannot fail.
+        unsafe { libc::gettid() as u64 }
+    }
+
+    pub fn raise(thread: u64) -> Result<(), dbus::Error> {
+        let bus = dbus::blocking::Connection::new_system()?;
+        let name = "org.freedesktop.RealtimeKit1";
+        let kit = bus.with_proxy(name, "/org/freedesktop/RealtimeKit1", Duration::from_secs(2));
+        kit.method_call(name, "MakeThreadHighPriority", (thread, NICE))
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+mod priority {
+    pub fn current_thread() -> u64 {
+        1
+    }
+    pub fn raise(_: u64) -> Result<(), ()> {
+        Err(())
+    }
 }

@@ -32,6 +32,7 @@ export type Command =
   | { type: 'removePattern'; pattern: number }
   | { type: 'setPatternSteps'; pattern: number; steps: number }
   | { type: 'setStep'; pattern: number; channel: number; step: number; velocity: number | null }
+  | { type: 'setNotes'; pattern: number; channel: number; notes: Note[] }
 
 export const useStore = create<{ view: View | null; error: string | null }>(() => ({ view: null, error: null }))
 

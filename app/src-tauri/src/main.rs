@@ -85,8 +85,8 @@ fn transport(s: Shared) -> Option<Transport> {
 }
 
 #[tauri::command]
-fn preview_channel(s: Shared, channel: Id) -> Reply<()> {
-    lock(&s).preview_channel(channel)
+fn preview_channel(s: Shared, channel: Id, pitch: u8) -> Reply<()> {
+    lock(&s).preview_channel(channel, pitch)
 }
 
 #[derive(Serialize)]
@@ -186,6 +186,16 @@ async fn save_project(app: AppHandle, s: Shared<'_>, save_as: bool) -> Reply<Vie
 fn bench_done(app: AppHandle, s: Shared, report: String) {
     use std::sync::atomic::Ordering::Relaxed;
     println!("canvas: {report}");
+    // Read from the system, because a refused request is easy to miss.
+    for task in std::fs::read_dir("/proc/self/task").into_iter().flatten().flatten() {
+        let read = |file| std::fs::read_to_string(task.path().join(file)).unwrap_or_default();
+        if read("comm").trim() == "cpal_alsa_out" {
+            // Field 19, counted after the parenthesized name, is the nice level.
+            let stat = read("stat");
+            let nice = stat.rsplit(')').next().and_then(|s| s.split_whitespace().nth(16)).unwrap_or("unknown");
+            println!("audio thread nice level: {nice} (-15 is wanted)");
+        }
+    }
     if let Some((_, o)) = &lock(&s).output {
         println!(
             "audio: {} callbacks, {} dropouts, worst load {}%",

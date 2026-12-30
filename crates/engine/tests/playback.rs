@@ -98,6 +98,35 @@ fn mute_and_solo_silence_the_right_tracks() {
 }
 
 #[test]
+fn chords_and_overlaps_ring_together_but_finished_notes_are_cut() {
+    let mut p = clicks(&[]);
+    let channel = p.channels[0].id;
+    let note = |start, length, pitch| Note { start, length, pitch, velocity: 0.1 };
+    // A chord lasting two steps, a note inside it, then one after it ends.
+    let notes = vec![note(0, 480, 60), note(0, 480, 64), note(0, 480, 67), note(240, 240, 72), note(480, 240, 65)];
+    p.apply(&SetNotes { pattern: 1, channel, notes }).unwrap();
+    let out = render_offline(plan(&p, &sample(90_000)), RATE, 1);
+    let sounding = |frame: usize| (out[frame][0] / 0.1).round();
+    assert_eq!([sounding(3000), sounding(9000), sounding(15_000)], [3.0, 4.0, 1.0]);
+}
+
+#[test]
+fn previews_follow_pitch_and_master_volume() {
+    let s = sample(1000);
+    let heard = |gain: f32, pitch: u8| {
+        let mut p = clicks(&[]);
+        p.apply(&SetMasterGain { gain }).unwrap();
+        let (mut c, mut r) = new(RATE);
+        c.set_plan(plan(&p, &s)).unwrap();
+        c.preview(s.clone(), pitch).unwrap();
+        let mut out = vec![[0.0; 2]; 4000];
+        r.process(&mut out);
+        onsets(&out).len()
+    };
+    assert_eq!([heard(1.0, 60), heard(1.0, 72), heard(0.0, 60)], [1000, 500, 0]);
+}
+
+#[test]
 fn audio_thread_never_allocates() {
     let (p, s) = (clicks(&(0..16).collect::<Vec<_>>()), sample(20_000));
     let mut shorter = p.clone();
@@ -108,7 +137,7 @@ fn audio_thread_never_allocates() {
     for i in 0..2000 {
         match i % 50 {
             0 => c.set_plan(plan(&p, &s)).unwrap(),
-            10 => c.preview(s.clone()).unwrap(),
+            10 => c.preview(s.clone(), 67).unwrap(),
             20 => c.set_plan(plan(&shorter, &s)).unwrap(),
             30 => c.seek(5000.0).unwrap(),
             40 => { c.stop().unwrap(); c.play().unwrap() }

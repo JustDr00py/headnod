@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Browser } from './Browser'
 import { Mixer, Slider } from './Mixer'
+import { Roll } from './Roll'
 import { Sequencer } from './Sequencer'
 import { call, edit, update, useStore } from './store'
 import { onTransport } from './transport'
@@ -47,16 +48,17 @@ function PlayButton() {
   useEffect(() => onTransport((t) => {
     playing = t.playing
     setOn(t.playing)
-    if (dropouts.current) dropouts.current.textContent = t.dropouts ? `${t.dropouts} dropouts` : ''
+    if (dropouts.current) dropouts.current.textContent = t.dropouts ? `⚠ ${t.dropouts}` : ''
   }), [])
   return <>
     <button className="play" onClick={toggle} title="Play or stop (Space)">{on ? '■ Stop' : '▶ Play'}</button>
-    <span ref={dropouts} className="warn" />
+    <span ref={dropouts} className="warn" title="Audio dropouts since the app opened" />
   </>
 }
 
 export function App() {
   const { view, error } = useStore()
+  const [rollChannel, setRollChannel] = useState<number | null>(null)
   useEffect(() => {
     void update('view')
     addEventListener('keydown', shortcut)
@@ -65,6 +67,7 @@ export function App() {
   if (!view) return error ? <p className="error">{error}</p> : null
   const { project } = view
   const pattern = project.patterns.find((p) => p.id === view.pattern) ?? project.patterns[0]!
+  const rolled = project.channels.find((c) => c.id === rollChannel)
   const notice = error ?? view.audioError ?? (view.missing.length ? `Missing sounds: ${view.missing.join(', ')}` : null)
 
   return (
@@ -99,8 +102,12 @@ export function App() {
             </select>
           </label>
         </nav>
-        <Sequencer channels={project.channels} pattern={pattern} />
-        <p className="hint">Click or drag to paint steps. Right-drag (or Shift-drag) up or down on a step to set how hard it hits.</p>
+        {rolled ? (
+          <Roll key={`${rolled.id}:${pattern.id}`} channels={project.channels} channel={rolled} pattern={pattern} onChannel={setRollChannel} />
+        ) : <>
+        <Sequencer channels={project.channels} pattern={pattern} onOpenNotes={setRollChannel} />
+        <p className="hint">Click or drag to paint steps. Right-drag (or Shift-drag) up or down on a step to set how hard it hits. Press ♪ to edit pitches.</p>
+        </>}
       </main>
       <Mixer project={project} />
     </div>

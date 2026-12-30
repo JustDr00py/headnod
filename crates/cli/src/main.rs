@@ -41,6 +41,9 @@ fn main() -> Result<(), Box<dyn Error>> {
             control.play()?;
             std::thread::sleep(Duration::from_secs(seconds));
             let h = &output.health;
+            if h.low_priority.load(Relaxed) {
+                println!("warning: high audio priority was refused");
+            }
             println!(
                 "{} Hz, {} callbacks of up to {} frames, {} xruns, {} other errors, worst load {}%",
                 output.rate, h.callbacks.load(Relaxed), h.largest_buffer.load(Relaxed),

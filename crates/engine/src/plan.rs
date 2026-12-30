@@ -5,6 +5,11 @@ use std::sync::Arc;
 /// Most frames mixed in one pass; larger device buffers are split.
 pub(crate) const BLOCK: usize = 512;
 
+/// Playback speed that makes a sample sound at `pitch`.
+pub(crate) fn pitch_ratio(pitch: u8) -> f64 {
+    2f64.powf((pitch as f64 - ROOT_PITCH as f64) / 12.0)
+}
+
 /// Everything the audio thread needs to play one pattern, compiled from a project.
 ///
 /// Built and freed on the control thread. It owns its mix buffers so the audio thread never allocates.
@@ -22,6 +27,8 @@ pub(crate) struct Event {
     pub tick: f64,
     pub channel: usize,
     pub velocity: f32,
+    /// Note length in ticks.
+    pub length: f64,
     pub ratio: f64,
 }
 
@@ -96,7 +103,8 @@ impl Plan {
                     tick: (n.start as f64 + late).min(length as f64 - 1.0),
                     channel,
                     velocity: n.velocity,
-                    ratio: 2f64.powf((n.pitch as f64 - ROOT_PITCH as f64) / 12.0),
+                    length: n.length as f64,
+                    ratio: pitch_ratio(n.pitch),
                 });
             }
         }

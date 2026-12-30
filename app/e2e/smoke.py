@@ -1,6 +1,6 @@
 """Drives the real app through WebKitWebDriver: painting, velocity, undo, playback, patterns.
 
-Usage: python3 -I app/e2e/smoke.py [screenshot.png]   (build the app first; plays silently)
+Usage: python3 -I app/e2e/smoke.py [steps.png] [roll.png]   (build the app first; plays silently)
 """
 import base64, json, os, subprocess, sys, time, urllib.request
 from pathlib import Path
@@ -42,6 +42,34 @@ def drag(points):
     moves = [at(points[0]), {"type": "pointerDown", "button": 0}, *map(at, points[1:]), {"type": "pointerUp", "button": 0}]
     call("POST", f"/session/{session}/actions", {"actions": [{"type": "pointer", "id": "mouse", "parameters": {"pointerType": "mouse"}, "actions": moves}]})
     time.sleep(0.3)
+
+
+def roll(points):
+    """Drags through (tick, pitch) points in the piano roll. A pitch of None means the velocity lane."""
+    r = js("const v=document.querySelector('.rollView'),r=v.getBoundingClientRect();return [r.x,r.y,v.scrollLeft,v.scrollTop,Number(v.dataset.zoom),v.clientHeight]")
+    def at(p):
+        y = r[5] - p[2] if p[1] is None else (127 - p[1]) * 16 + 8 - r[3]
+        return {"type": "pointerMove", "duration": 40, "x": round(r[0] + 58 + p[0] * r[4] - r[2]), "y": round(r[1] + y)}
+    moves = [at(points[0]), {"type": "pointerDown", "button": 0}, *map(at, points[1:]), {"type": "pointerUp", "button": 0}]
+    call("POST", f"/session/{session}/actions", {"actions": [{"type": "pointer", "id": "mouse", "parameters": {"pointerType": "mouse"}, "actions": moves}]})
+    time.sleep(0.3)
+
+
+def press(key):
+    call("POST", f"/session/{session}/actions", {"actions": [{"type": "key", "id": "keys", "actions": [{"type": "keyDown", "value": key}, {"type": "keyUp", "value": key}]}]})
+    time.sleep(0.3)
+
+
+def choose(label, value):
+    js("""const s=[...document.querySelectorAll('.tools label')].find(l=>l.firstChild.textContent===arguments[0]).querySelector('select');
+       s.value=arguments[1];s.dispatchEvent(new Event('change',{bubbles:true}))""", label, value)
+    time.sleep(0.2)
+
+
+def melody(row):
+    v = invoke("view")
+    p = next(p for p in v["project"]["patterns"] if p["id"] == v["pattern"])
+    return [[n["start"], n["pitch"], n["length"]] for n in p["notes"].get(str(v["project"]["channels"][row]["id"]), [])]
 
 
 def shift(down):
@@ -92,6 +120,30 @@ try:
     t = invoke("transport")
     check("stop returns to the start", [t["playing"], t["position"]], [False, 0])
     check("no dropouts", t["dropouts"], 0)
+
+    KEYS_ROW = 8
+    js("document.querySelector('[aria-label=\"Edit Keys notes\"]').click()")
+    time.sleep(0.4)
+    roll([(250, 60)])
+    check("clicking the roll draws a snapped note", melody(KEYS_ROW), [[240, 60, 240]])
+    roll([(300, 60), (300 + 480, 63)])
+    check("dragging moves it in time and pitch", melody(KEYS_ROW), [[720, 63, 240]])
+    roll([(720 + 230, 63), (720 + 230 + 480, 63)])
+    check("dragging the edge resizes it", melody(KEYS_ROW), [[720, 63, 720]])
+    roll([(730, None, 60), (730, None, 33)])
+    check("the velocity lane sets velocity", [round(v, 1) for v in notes(KEYS_ROW).values()], [0.5])
+    press("\ue013")
+    check("arrow up raises the pitch", melody(KEYS_ROW), [[720, 64, 720]])
+    press("\ue017")
+    check("Delete removes the selection", melody(KEYS_ROW), [])
+    click("Undo")
+    check("undo brings it back", melody(KEYS_ROW), [[720, 64, 720]])
+    choose("Draw", "Minor 7")
+    roll([(1930, 60)])
+    check("a chord is stamped with the last length", melody(KEYS_ROW)[1:], [[1920, p, 720] for p in (60, 63, 67, 70)])
+    if len(sys.argv) > 2:
+        Path(sys.argv[2]).write_bytes(base64.b64decode(call("GET", f"/session/{session}/screenshot")))
+    click("Steps")
 
     click("Duplicate")
     v = invoke("view")

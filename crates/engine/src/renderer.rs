@@ -1,4 +1,4 @@
-use crate::plan::{BLOCK, Plan};
+use crate::plan::{BLOCK, Plan, pitch_ratio};
 use dsp::{Frame, Sample};
 use model::Id;
 use rtrb::{Consumer, Producer, PushError, RingBuffer};
@@ -16,7 +16,7 @@ enum Message {
     Play,
     Stop,
     Seek(f64),
-    Preview(Arc<Sample>),
+    Preview(Arc<Sample>, f64),
 }
 
 /// What the UI reads while audio runs.
@@ -70,9 +70,9 @@ impl Controller {
     pub fn seek(&mut self, tick: f64) -> Result<(), Stalled> {
         self.send(Message::Seek(if tick.is_finite() { tick.max(0.0) } else { 0.0 }))
     }
-    /// Plays a sample once, straight to the output. The caller must keep it alive.
-    pub fn preview(&mut self, sample: Arc<Sample>) -> Result<(), Stalled> {
-        self.send(Message::Preview(sample))
+    /// Plays a sample once at a MIDI pitch, through the master volume only. The caller must keep it alive.
+    pub fn preview(&mut self, sample: Arc<Sample>, pitch: u8) -> Result<(), Stalled> {
+        self.send(Message::Preview(sample, pitch_ratio(pitch)))
     }
 }
 
@@ -82,6 +82,8 @@ struct Voice {
     channel: Option<Id>,
     position: f64,
     step: f64,
+    /// Output frames until the written note ends. The sample may ring on until the next note.
+    hold: f64,
     velocity: f32,
     level: f32,
     releasing: bool,
@@ -171,9 +173,9 @@ impl Renderer {
                 self.jump(self.plan.as_ref().map_or(0.0, |p| tick % p.length));
                 self.release_all();
             }
-            Message::Preview(sample) => {
-                self.release(None);
-                self.start(sample, None, 1.0, 1.0);
+            Message::Preview(sample, ratio) => {
+                self.release_finished(None, ratio);
+                self.start(sample, None, 1.0, ratio, 0.0);
             }
         }
     }
@@ -184,21 +186,26 @@ impl Renderer {
         self.cursor = self.plan.as_ref().map_or(0, |p| p.events.partition_point(|e| e.tick < tick));
     }
 
-    fn release(&mut self, channel: Option<Id>) {
-        self.voices.iter_mut().flatten().filter(|v| v.channel == channel).for_each(|v| v.releasing = true);
+    /// Cuts a channel's earlier notes when a new one starts, except those written to overlap it.
+    fn release_finished(&mut self, channel: Option<Id>, ratio: f64) {
+        for v in self.voices.iter_mut().flatten().filter(|v| v.channel == channel) {
+            let step = v.sample.rate as f64 / self.rate * ratio;
+            // Two frames of slack, because note times are rounded to whole frames.
+            v.releasing |= v.position / v.step + 2.0 >= v.hold || v.step == step;
+        }
     }
 
     fn release_all(&mut self) {
         self.voices.iter_mut().flatten().for_each(|v| v.releasing = true);
     }
 
-    fn start(&mut self, sample: Arc<Sample>, channel: Option<Id>, velocity: f32, ratio: f64) {
+    fn start(&mut self, sample: Arc<Sample>, channel: Option<Id>, velocity: f32, ratio: f64, hold: f64) {
         let step = sample.rate as f64 / self.rate * ratio;
         // Use a free slot, or steal the oldest voice.
         let slot = (0..VOICES).min_by_key(|&i| self.voices[i].as_ref().map_or(0, |v| v.age)).unwrap_or(0);
         self.started += 1;
         self.voices[slot] = Some(Voice {
-            sample, channel, position: 0.0, step, velocity, level: 1.0, releasing: false, age: self.started,
+            sample, channel, position: 0.0, step, hold, velocity, level: 1.0, releasing: false, age: self.started,
         });
     }
 
@@ -237,8 +244,8 @@ impl Renderer {
             }
             for (i, (o, x)) in out.iter_mut().zip(&master.buffer).enumerate() {
                 let g = master.gain.at(i as f32 / frames as f32);
-                o[0] += x[0] * g[0];
-                o[1] += x[1] * g[1];
+                o[0] = (o[0] + x[0]) * g[0];
+                o[1] = (o[1] + x[1]) * g[1];
             }
             master.gain.now = master.gain.next;
             for c in &mut plan.channels {
@@ -261,15 +268,15 @@ impl Renderer {
             self.played = -1.0;
             self.cursor = 0;
         }
-        while let Some((id, sample, velocity, ratio)) = self.plan.as_ref().and_then(|p| {
+        while let Some((id, sample, velocity, ratio, length)) = self.plan.as_ref().and_then(|p| {
             let e = p.events.get(self.cursor).filter(|e| e.tick <= self.position + tolerance)?;
             let c = &p.channels[e.channel];
-            Some((c.id, c.sample.clone(), e.velocity, e.ratio))
+            Some((c.id, c.sample.clone(), e.velocity, e.ratio, e.length))
         }) {
             self.cursor += 1;
             if let Some(sample) = sample {
-                self.release(Some(id));
-                self.start(sample, Some(id), velocity, ratio);
+                self.release_finished(Some(id), ratio);
+                self.start(sample, Some(id), velocity, ratio, length / per_frame);
             }
         }
         self.played = self.position + tolerance;

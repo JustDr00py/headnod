@@ -103,10 +103,10 @@ impl Session {
         self.refresh()
     }
 
-    pub fn preview_channel(&mut self, channel: Id) -> Result<(), String> {
+    pub fn preview_channel(&mut self, channel: Id, pitch: u8) -> Result<(), String> {
         let sample = self.history.project().channel(channel).and_then(|c| c.sample.as_ref()).and_then(|r| self.bank.get(&r.hash));
         match sample {
-            Some(s) => self.audio()?.preview(s).map_err(|e| e.to_string()),
+            Some(s) => self.audio()?.preview(s, pitch).map_err(|e| e.to_string()),
             None => Err("This channel has no sound loaded.".into()),
         }
     }
@@ -114,7 +114,7 @@ impl Session {
     pub fn preview(&mut self, path: &Path, sample: dsp::Sample) -> Result<(), String> {
         let r = self.bank.add(&file_name(path), sample);
         let sample = self.bank.get(&r.hash).ok_or("sample was not stored")?;
-        self.audio()?.preview(sample).map_err(|e| e.to_string())
+        self.audio()?.preview(sample, model::ROOT_PITCH).map_err(|e| e.to_string())
     }
 
     pub fn add_sample(&mut self, path: &Path, sample: dsp::Sample) -> Result<View, String> {

@@ -9,6 +9,7 @@ button, input, select { font: inherit; color: inherit; background: var(--raised)
 button:hover:not(:disabled) { background: #3b505b; }
 button:disabled { opacity: .4; }
 :focus-visible { outline: 2px solid var(--mint); outline-offset: 1px; }
+select { appearance: none; }
 input[type=range] { appearance: none; padding: 0; background: none; height: 18px; }
 input[type=range]::-webkit-slider-runnable-track { background: var(--raised); border-radius: 3px; height: 5px; }
 input[type=range]::-webkit-slider-thumb { appearance: none; width: 11px; height: 18px; margin-top: -6.5px; border-radius: 4px; background: var(--cream); }
@@ -18,9 +19,11 @@ label { display: flex; align-items: center; gap: 8px; color: var(--soft); }
 .bar { grid-column: 1 / -1; display: flex; align-items: center; gap: 12px; padding: 10px 14px; background: var(--panel); border-bottom: 1px solid var(--line); }
 .bar .play { background: var(--coral); color: #1b0f0b; font-weight: 700; min-width: 88px; }
 .bar input[type=number] { width: 76px; }
-.title { margin: 0 auto; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bar label input[type=range] { width: 90px; }
+.title { margin: 0 auto; min-width: 90px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pair { display: flex; gap: 4px; }
-.warn { color: var(--coral); }
+.warn { color: var(--coral); white-space: nowrap; }
+.warn:empty { display: none; }
 .error { grid-column: 1 / -1; display: flex; gap: 12px; align-items: center; padding: 8px 14px; background: #5c2a20; }
 
 .browser { grid-row: 3; padding: 12px; background: var(--panel); border-right: 1px solid var(--line); overflow: auto; }
@@ -68,3 +71,10 @@ button.on.mute { background: var(--coral); }
 .meter > div { width: 8px; background: var(--raised); border-radius: 3px; overflow: hidden; }
 .meter > div > div { height: 100%; background: var(--mint); transform: scaleY(0); transform-origin: bottom; }
 .meter .hot { background: var(--coral); }
+.name .notes { background: none; color: var(--mint); padding: 2px 6px; }
+.roll { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 10px; }
+.tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 13px; }
+.tools label { gap: 5px; }
+.tools select { padding: 5px 8px; }
+.rollView { flex: 1; min-height: 0; overflow: auto; border-radius: 9px; background: var(--panel); position: relative; }
+.rollView canvas { position: sticky; top: 0; left: 0; display: block; touch-action: none; }

@@ -1,11 +1,11 @@
 import { type PointerEvent, useEffect, useRef } from 'react'
-import { call, type Channel, edit, endGesture, type Pattern } from './store'
+import { call, type Channel, edit, endGesture, type Pattern, ROOT_PITCH } from './store'
 import { GAP, PAD, ROW, playheadX, stepAt, stepX, velocities } from './steps'
 import { onTransport } from './transport'
 
 const clamp = (x: number) => Math.min(1, Math.max(0.05, x))
 
-export function Sequencer({ channels, pattern }: { channels: Channel[]; pattern: Pattern }) {
+export function Sequencer({ channels, pattern, onOpenNotes }: { channels: Channel[]; pattern: Pattern; onOpenNotes: (channel: number) => void }) {
   const canvas = useRef<HTMLCanvasElement>(null)
   const head = useRef<HTMLDivElement>(null)
   const drag = useRef<{ row: number; velocity: number | null; step: number; startY: number; level: boolean } | null>(null)
@@ -88,7 +88,8 @@ export function Sequencer({ channels, pattern }: { channels: Channel[]; pattern:
           <div className="name" key={c.id}>
             <button className={c.muted ? 'lamp off' : 'lamp'} aria-pressed={!c.muted} title={c.muted ? 'Unmute' : 'Mute'}
               onClick={() => edit({ type: 'setChannelMuted', channel: c.id, muted: !c.muted })} />
-            <button className="sound" title="Play this sound" onClick={() => call('preview_channel', { channel: c.id })}>{c.name}</button>
+            <button className="sound" title="Play this sound" onClick={() => call('preview_channel', { channel: c.id, pitch: ROOT_PITCH })}>{c.name}</button>
+            <button className="notes" title={`Edit ${c.name} in the piano roll`} aria-label={`Edit ${c.name} notes`} onClick={() => onOpenNotes(c.id)}>♪</button>
             <button className="remove" title={`Remove ${c.name}`} aria-label={`Remove ${c.name}`}
               onClick={() => edit({ type: 'removeChannel', channel: c.id })}>×</button>
           </div>
