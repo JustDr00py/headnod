@@ -1,6 +1,6 @@
 use crate::plan::{BLOCK, Plan, pitch_ratio};
-use dsp::{Frame, Sample};
-use model::Id;
+use dsp::{Frame, Sample, SynthVoice};
+use model::{Id, Synth};
 use rtrb::{Consumer, Producer, PushError, RingBuffer};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
@@ -9,6 +9,8 @@ const VOICES: usize = 128;
 const QUEUE: usize = 64;
 /// Fade for a voice that is cut short.
 const FADE_SECONDS: f32 = 0.004;
+/// How long a previewed synth note is held.
+const PREVIEW_SECONDS: f64 = 0.4;
 const GLIDE_SECONDS: f32 = 0.005;
 
 enum Message {
@@ -16,7 +18,7 @@ enum Message {
     Play,
     Stop,
     Seek(f64),
-    Preview(Arc<Sample>, f64),
+    Preview(Source, u8),
 }
 
 /// What the UI reads while audio runs.
@@ -72,18 +74,34 @@ impl Controller {
     }
     /// Plays a sample once at a MIDI pitch, through the master volume only. The caller must keep it alive.
     pub fn preview(&mut self, sample: Arc<Sample>, pitch: u8) -> Result<(), Stalled> {
-        self.send(Message::Preview(sample, pitch_ratio(pitch)))
+        self.send(Message::Preview(Source::Sample(sample), pitch))
+    }
+    /// Plays a short synth note.
+    pub fn preview_synth(&mut self, synth: Synth, pitch: u8) -> Result<(), Stalled> {
+        self.send(Message::Preview(Source::Synth(synth), pitch))
     }
 }
 
+/// What a channel plays.
+#[derive(Clone)]
+enum Source {
+    Sample(Arc<Sample>),
+    Synth(Synth),
+}
+
+enum Sound {
+    Sample { sample: Arc<Sample>, position: f64, step: f64 },
+    Synth { voice: SynthVoice, settings: Synth },
+}
+
 struct Voice {
-    sample: Arc<Sample>,
+    sound: Sound,
+    pitch: u8,
     /// `None` for previews.
     channel: Option<Id>,
-    position: f64,
-    step: f64,
-    /// Output frames until the written note ends. The sample may ring on until the next note.
+    /// Output frames until the written note ends. A synth then releases; a sample may ring on.
     hold: f64,
+    elapsed: f64,
     velocity: f32,
     level: f32,
     releasing: bool,
@@ -173,9 +191,11 @@ impl Renderer {
                 self.jump(self.plan.as_ref().map_or(0.0, |p| tick % p.length));
                 self.release_all();
             }
-            Message::Preview(sample, ratio) => {
-                self.release_finished(None, ratio);
-                self.start(sample, None, 1.0, ratio, 0.0);
+            Message::Preview(source, pitch) => {
+                for v in self.voices.iter_mut().flatten().filter(|v| v.channel.is_none()) {
+                    v.releasing = true;
+                }
+                self.start(source, None, pitch, 0.8, PREVIEW_SECONDS * self.rate);
             }
         }
     }
@@ -186,12 +206,13 @@ impl Renderer {
         self.cursor = self.plan.as_ref().map_or(0, |p| p.events.partition_point(|e| e.tick < tick));
     }
 
-    /// Cuts a channel's earlier notes when a new one starts, except those written to overlap it.
-    fn release_finished(&mut self, channel: Option<Id>, ratio: f64) {
-        for v in self.voices.iter_mut().flatten().filter(|v| v.channel == channel) {
-            let step = v.sample.rate as f64 / self.rate * ratio;
+    /// Cuts a channel's earlier notes when a new one starts, except those written to overlap it
+    /// and synth notes, which have a release of their own. A repeated pitch always restarts.
+    fn release_finished(&mut self, channel: Id, pitch: u8) {
+        for v in self.voices.iter_mut().flatten().filter(|v| v.channel == Some(channel)) {
             // Two frames of slack, because note times are rounded to whole frames.
-            v.releasing |= v.position / v.step + 2.0 >= v.hold || v.step == step;
+            let ended = matches!(v.sound, Sound::Sample { .. }) && v.elapsed + 2.0 >= v.hold;
+            v.releasing |= ended || v.pitch == pitch;
         }
     }
 
@@ -199,13 +220,21 @@ impl Renderer {
         self.voices.iter_mut().flatten().for_each(|v| v.releasing = true);
     }
 
-    fn start(&mut self, sample: Arc<Sample>, channel: Option<Id>, velocity: f32, ratio: f64, hold: f64) {
-        let step = sample.rate as f64 / self.rate * ratio;
+    fn start(&mut self, source: Source, channel: Option<Id>, pitch: u8, velocity: f32, hold: f64) {
         // Use a free slot, or steal the oldest voice.
         let slot = (0..VOICES).min_by_key(|&i| self.voices[i].as_ref().map_or(0, |v| v.age)).unwrap_or(0);
         self.started += 1;
+        let sound = match source {
+            Source::Sample(sample) => {
+                let step = sample.rate as f64 / self.rate * pitch_ratio(pitch);
+                Sound::Sample { sample, position: 0.0, step }
+            }
+            Source::Synth(settings) => {
+                Sound::Synth { voice: SynthVoice::new(pitch, self.rate as f32, self.started as u32), settings }
+            }
+        };
         self.voices[slot] = Some(Voice {
-            sample, channel, position: 0.0, step, hold, velocity, level: 1.0, releasing: false, age: self.started,
+            sound, pitch, channel, hold, elapsed: 0.0, velocity, level: 1.0, releasing: false, age: self.started,
         });
     }
 
@@ -268,15 +297,19 @@ impl Renderer {
             self.played = -1.0;
             self.cursor = 0;
         }
-        while let Some((id, sample, velocity, ratio, length)) = self.plan.as_ref().and_then(|p| {
+        while let Some((id, source, velocity, pitch, length)) = self.plan.as_ref().and_then(|p| {
             let e = p.events.get(self.cursor).filter(|e| e.tick <= self.position + tolerance)?;
             let c = &p.channels[e.channel];
-            Some((c.id, c.sample.clone(), e.velocity, e.ratio, e.length))
+            let source = match c.synth {
+                Some(s) => Some(Source::Synth(s)),
+                None => c.sample.clone().map(Source::Sample),
+            };
+            Some((c.id, source, e.velocity, e.pitch, e.length))
         }) {
             self.cursor += 1;
-            if let Some(sample) = sample {
-                self.release_finished(Some(id), ratio);
-                self.start(sample, Some(id), velocity, ratio, length / per_frame);
+            if let Some(source) = source {
+                self.release_finished(id, pitch);
+                self.start(source, Some(id), pitch, velocity, length / per_frame);
             }
         }
         self.played = self.position + tolerance;
@@ -291,11 +324,17 @@ impl Renderer {
         for slot in &mut self.voices {
             let Some(v) = slot else { continue };
             let route = v.channel.map(|id| {
-                self.plan.as_ref().and_then(|p| p.channels.iter().find(|c| c.id == id)).map(|c| (c.bus, c.gain))
+                self.plan.as_ref().and_then(|p| p.channels.iter().find(|c| c.id == id)).map(|c| (c.bus, c.gain, c.synth))
             });
             let (buffer, gain) = match (route, &mut self.plan) {
                 (None, _) => (&mut self.preview, None),
-                (Some(Some((bus, gain))), Some(plan)) => (&mut plan.buses[bus].buffer, Some(gain)),
+                (Some(Some((bus, gain, synth))), Some(plan)) => {
+                    // Follow the controls while the note sounds.
+                    if let (Sound::Synth { settings, .. }, Some(s)) = (&mut v.sound, synth) {
+                        *settings = s;
+                    }
+                    (&mut plan.buses[bus].buffer, Some(gain))
+                }
                 // Its channel was deleted.
                 _ => {
                     *slot = None;
@@ -303,17 +342,33 @@ impl Renderer {
                 }
             };
             for (i, o) in buffer[from..to].iter_mut().enumerate() {
-                let x = v.sample.read(v.position);
+                let x = match &mut v.sound {
+                    Sound::Sample { sample, position, step } => {
+                        let x = sample.read(*position);
+                        *position += *step;
+                        x
+                    }
+                    Sound::Synth { voice, settings } => {
+                        if v.elapsed >= v.hold {
+                            voice.release();
+                        }
+                        [voice.next(settings); 2]
+                    }
+                };
+                v.elapsed += 1.0;
                 let g = gain.map_or([1.0; 2], |g| g.at((from + i) as f32 / frames as f32));
                 let k = v.velocity * v.level;
                 o[0] += x[0] * g[0] * k;
                 o[1] += x[1] * g[1] * k;
-                v.position += v.step;
                 if v.releasing {
                     v.level = (v.level - fade).max(0.0);
                 }
             }
-            if v.level == 0.0 || v.position >= v.sample.frames.len() as f64 {
+            let ended = match &v.sound {
+                Sound::Sample { sample, position, .. } => *position >= sample.frames.len() as f64,
+                Sound::Synth { voice, .. } => voice.finished(),
+            };
+            if v.level == 0.0 || ended {
                 *slot = None;
             }
         }

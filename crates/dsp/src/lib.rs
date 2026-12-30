@@ -1,5 +1,8 @@
 //! Audio building blocks with no I/O.
 pub mod kit;
+mod synth;
+
+pub use synth::SynthVoice;
 
 use std::f32::consts::FRAC_PI_4;
 

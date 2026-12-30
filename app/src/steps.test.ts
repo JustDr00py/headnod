@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { PAD, playheadX, stepAt, stepX, velocities } from './steps'
+import { PAD, passed, playheadX, stepAt, stepX, velocities } from './steps'
 
 test('every pad maps back to its own step', () => {
   for (let s = 0; s < 64; s++) {
@@ -12,6 +12,12 @@ test('gaps and space past the end hit nothing', () => {
   expect(stepAt(PAD * 4 + 1, 16)).toBeNull()
   expect(stepAt(stepX(16), 16)).toBeNull()
   expect(stepAt(-1, 16)).toBeNull()
+})
+
+test('a fast drag covers every step in between', () => {
+  expect(passed(4, 7)).toEqual([5, 6, 7])
+  expect(passed(3, 1)).toEqual([2, 1])
+  expect(passed(2, 2)).toEqual([])
 })
 
 test('the playhead lines up with pads', () => {

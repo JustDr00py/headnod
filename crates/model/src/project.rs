@@ -1,3 +1,4 @@
+use crate::Synth;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -31,6 +32,9 @@ pub struct Channel {
     pub id: Id,
     pub name: String,
     pub sample: Option<SampleRef>,
+    /// Plays instead of the sample when present.
+    #[serde(default)]
+    pub synth: Option<Synth>,
     pub gain: f32,
     pub pan: f32,
     pub muted: bool,

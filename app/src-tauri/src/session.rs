@@ -104,6 +104,9 @@ impl Session {
     }
 
     pub fn preview_channel(&mut self, channel: Id, pitch: u8) -> Result<(), String> {
+        if let Some(s) = self.history.project().channel(channel).and_then(|c| c.synth) {
+            return self.audio()?.preview_synth(s, pitch).map_err(|e| e.to_string());
+        }
         let sample = self.history.project().channel(channel).and_then(|c| c.sample.as_ref()).and_then(|r| self.bank.get(&r.hash));
         match sample {
             Some(s) => self.audio()?.preview(s, pitch).map_err(|e| e.to_string()),

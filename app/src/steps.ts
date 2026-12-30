@@ -16,6 +16,12 @@ export function stepAt(x: number, steps: number): number | null {
   return step < steps ? step : null
 }
 
+/** Every step passed when a drag goes from one step to another, not counting the first. */
+export function passed(from: number, to: number): number[] {
+  const way = Math.sign(to - from)
+  return Array.from({ length: Math.abs(to - from) }, (_, i) => from + way * (i + 1))
+}
+
 /** Where the playhead sits for a position in ticks. */
 export function playheadX(ticks: number): number {
   const step = ticks / STEP

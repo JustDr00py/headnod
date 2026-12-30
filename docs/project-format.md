@@ -11,4 +11,7 @@ Time is in ticks: 960 per quarter note, 240 per step. A step is an ordinary note
 roll edit the same data. Pitch is a MIDI note number, and samples play at recorded speed at 60. Gains are
 linear, pan runs from -1 to 1, and velocity from 0 to 1.
 
+A channel with `synth` settings plays the built-in synth instead of its sample. Files without that field still
+load.
+
 Files are written to a temporary name, synced, then renamed, so a crash leaves the old or the new version.

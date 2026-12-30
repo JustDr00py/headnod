@@ -1,6 +1,7 @@
 import { type KeyboardEvent, type PointerEvent, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { type Edit, type Keys, keyOf, move, NOTE_NAMES, noteAt, pitchName, quantize, remove, repeat, resize, SCALES, setVelocity, STAMPS, stamp } from './roll'
 import { call, type Channel, edit, type Note, type Pattern, STEP } from './store'
+import { SynthPanel } from './SynthPanel'
 import { onTransport } from './transport'
 
 const KEYS = 58
@@ -21,6 +22,8 @@ export function Roll({ channels, channel, pattern, onChannel }: {
   const view = useRef<HTMLDivElement>(null)
   const canvas = useRef<HTMLCanvasElement>(null)
   const drag = useRef<Drag | null>(null)
+  /** The result of the drag so far. React state may lag behind the pointer. */
+  const live = useRef<Edit | null>(null)
   const playhead = useRef<number | null>(null)
   const [size, setSize] = useState({ width: 0, height: 0 })
   const [zoom, setZoom] = useState(0.14)
@@ -44,6 +47,12 @@ export function Roll({ channels, channel, pattern, onChannel }: {
     setDraft(next.notes)
     await edit({ type: 'setNotes', pattern: pattern.id, channel: channel.id, notes: next.notes })
     setDraft((d) => (d === next.notes ? null : d))
+  }
+
+  const show = (next: Edit) => {
+    live.current = next
+    setDraft(next.notes)
+    setKeys(next.keys)
   }
 
   const draw = () => {
@@ -212,8 +221,7 @@ export function Roll({ channels, channel, pattern, onChannel }: {
       const found = new Set(nearest(p.tick).map(keyOf))
       if (!found.size) return
       drag.current = { kind: 'velocity', notes, keys: found }
-      setKeys(found)
-      return setDraft(setVelocity(notes, found, level(p.py)).notes)
+      return show(setVelocity(notes, found, level(p.py)))
     }
     const hit = noteAt(notes, p.tick, p.pitch)
     if (e.button === 2) {
@@ -240,8 +248,7 @@ export function Roll({ channels, channel, pattern, onChannel }: {
     if (p.tick >= length) return
     const start = Math.floor(p.tick / snap) * snap
     const made = stamp(notes, start, p.pitch, last.length, last.velocity, STAMPS[shape]!)
-    setKeys(made.keys)
-    setDraft(made.notes)
+    show(made)
     drag.current = { kind: 'move', notes: made.notes, keys: made.keys, tick: p.tick, pitch: p.pitch, heard: p.pitch }
     hear(p.pitch)
   }
@@ -255,12 +262,19 @@ export function Roll({ channels, channel, pattern, onChannel }: {
       e.currentTarget.style.cursor = edge ? 'ew-resize' : hit ? 'grab' : p.lane ? 'ns-resize' : 'default'
       return
     }
-    if (e.buttons === 0) return up()
+    if (e.buttons === 0) up()
+    else track(e)
+  }
+
+  const track = (e: PointerEvent<HTMLCanvasElement>) => {
+    const d = drag.current
+    if (!d) return
+    const p = point(e)
     if (d.kind === 'keys') {
       if (p.pitch !== d.pitch) hear(p.pitch)
       d.pitch = p.pitch
     } else if (d.kind === 'velocity') {
-      setDraft(setVelocity(d.notes, d.keys, level(p.py)).notes)
+      show(setVelocity(d.notes, d.keys, level(p.py)))
     } else if (d.kind === 'box') {
       d.toTick = p.tick
       d.toPitch = p.pitch
@@ -271,8 +285,7 @@ export function Roll({ channels, channel, pattern, onChannel }: {
     } else {
       const ticks = Math.round((p.tick - d.tick) / snap) * snap
       const next = d.kind === 'move' ? move(d.notes, d.keys, ticks, p.pitch - d.pitch, length) : resize(d.notes, d.keys, ticks, Math.max(snap, 30))
-      setDraft(next.notes)
-      setKeys(next.keys)
+      show(next)
       if (d.kind === 'move' && p.pitch !== d.heard) {
         d.heard = p.pitch
         hear(p.pitch)
@@ -280,14 +293,22 @@ export function Roll({ channels, channel, pattern, onChannel }: {
     }
   }
 
+  /** The browser may merge the last movement into the release, so that position counts too. */
+  const release = (e: PointerEvent<HTMLCanvasElement>) => {
+    track(e)
+    up()
+  }
+
   const up = () => {
     const d = drag.current
+    const result = live.current
     drag.current = null
+    live.current = null
     if (d?.kind === 'box') return latest.current()
-    if (!d || d.kind === 'keys' || !draft) return
-    const chosen = notes.find((n) => keys.has(keyOf(n)))
+    if (!d || d.kind === 'keys' || !result) return
+    const chosen = result.notes.find((n) => result.keys.has(keyOf(n)))
     if (chosen) setLast({ length: chosen.length, velocity: chosen.velocity })
-    void commit({ notes: draft, keys })
+    void commit(result)
   }
 
   const target = () => (keys.size ? keys : new Set(notes.map(keyOf)))
@@ -331,9 +352,10 @@ export function Roll({ channels, channel, pattern, onChannel }: {
         <button title="Repeat selected notes, or all of them (Ctrl+D)" onClick={doRepeat}>Repeat</button>
         <button disabled={!keys.size} title="Delete selected notes (Delete)" onClick={doDelete}>Delete notes</button>
       </div>
+      {channel.synth && <SynthPanel channel={channel.id} synth={channel.synth} />}
       <div className="rollView" ref={view} tabIndex={0} aria-label={`${channel.name} notes`} data-zoom={zoom} onScroll={draw} onKeyDown={onKey}>
         <canvas ref={canvas} style={{ width: size.width, height: size.height }} onPointerDown={down} onPointerMove={onMove}
-          onPointerUp={up} onPointerCancel={up} onLostPointerCapture={up} onContextMenu={(e) => e.preventDefault()} />
+          onPointerUp={release} onPointerCancel={up} onLostPointerCapture={up} onContextMenu={(e) => e.preventDefault()} />
         {/* Gives the scrollbars their range; the canvas only ever covers what is visible. */}
         <div style={{ width: KEYS + length * zoom + 120, height: 128 * ROW + LANE - size.height, minHeight: 0 }} />
       </div>

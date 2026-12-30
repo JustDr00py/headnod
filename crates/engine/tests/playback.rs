@@ -110,6 +110,43 @@ fn chords_and_overlaps_ring_together_but_finished_notes_are_cut() {
     assert_eq!([sounding(3000), sounding(9000), sounding(15_000)], [3.0, 4.0, 1.0]);
 }
 
+fn synth_project(notes: Vec<Note>) -> Project {
+    let mut p = Project::default();
+    let synth = Synth { attack: 0.001, sustain: 1.0, release: 0.05, ..Synth::default() };
+    p.apply(&AddSynth { name: "Synth".into(), synth }).unwrap();
+    let channel = p.channels[0].id;
+    p.apply(&SetNotes { pattern: 1, channel, notes }).unwrap();
+    p
+}
+
+#[test]
+fn synth_notes_last_as_long_as_they_are_written() {
+    let note = |start, length| Note { start, length, pitch: 60, velocity: 1.0 };
+    // One step, then four steps, with silence between.
+    let p = synth_project(vec![note(0, 240), note(960, 960)]);
+    let out = render_offline(plan(&p, &sample(1)), RATE, 1);
+    let loud = |from: usize, to: usize| out[from..to].iter().any(|f| f[0].abs() > 0.05);
+    assert!(loud(3000, 6000) && !loud(9000, 23_000));
+    assert!(loud(45_000, 48_000) && !loud(52_000, 90_000));
+}
+
+#[test]
+fn a_full_synth_chord_never_allocates() {
+    let notes = (0..64).map(|i| Note { start: i * 30, length: 3000, pitch: 30 + i as u8, velocity: 0.5 }).collect();
+    let p = synth_project(notes);
+    let (mut c, mut r) = new(RATE);
+    c.set_plan(plan(&p, &sample(1))).unwrap();
+    c.play().unwrap();
+    let mut out = vec![[0.0; 2]; 256];
+    for i in 0..1000 {
+        if i % 100 == 0 {
+            c.preview_synth(Synth::default(), 72).unwrap();
+        }
+        assert_no_alloc(|| r.process(&mut out));
+        assert!(out.iter().flatten().all(|x| x.is_finite()));
+    }
+}
+
 #[test]
 fn previews_follow_pitch_and_master_volume() {
     let s = sample(1000);

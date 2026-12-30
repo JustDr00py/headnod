@@ -78,3 +78,9 @@ button.on.mute { background: var(--coral); }
 .tools select { padding: 5px 8px; }
 .rollView { flex: 1; min-height: 0; overflow: auto; border-radius: 9px; background: var(--panel); position: relative; }
 .rollView canvas { position: sticky; top: 0; left: 0; display: block; touch-action: none; }
+.synth { display: flex; flex-wrap: wrap; gap: 8px; font-size: 12px; }
+.synth .group { display: flex; flex-wrap: wrap; gap: 4px 12px; padding: 8px 10px; background: var(--panel); border-radius: 9px; }
+.synth label { flex-direction: column; align-items: flex-start; gap: 2px; }
+.synth input { width: 74px; }
+.synth select { padding: 4px 8px; }
+.synth output { color: var(--cream); font-variant-numeric: tabular-nums; }

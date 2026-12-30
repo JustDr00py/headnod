@@ -1,4 +1,5 @@
 use crate::project::*;
+use crate::synth::Synth;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -12,6 +13,9 @@ pub enum Command {
     SetMasterGain { gain: f32 },
     /// Also creates a mixer track for the channel and routes to it.
     AddChannel { name: String, sample: Option<SampleRef> },
+    /// Adds a synth channel, with its own mixer track.
+    AddSynth { name: String, synth: Synth },
+    SetSynth { channel: Id, synth: Synth },
     /// Also removes its mixer track if nothing else uses it.
     RemoveChannel { channel: Id },
     RenameChannel { channel: Id, name: String },
@@ -45,7 +49,7 @@ pub enum EditError {
     LastPattern,
 }
 
-fn check(value: f32, min: f32, max: f32, what: &'static str) -> Result<f32, EditError> {
+pub(crate) fn check(value: f32, min: f32, max: f32, what: &'static str) -> Result<f32, EditError> {
     // NaN fails `contains`, so it can never reach the audio engine.
     if (min..=max).contains(&value) { Ok(value) } else { Err(EditError::Range(what)) }
 }
@@ -65,6 +69,14 @@ impl Project {
         self.next_id - 1
     }
 
+    fn add_channel(&mut self, name: &str, sample: Option<SampleRef>, synth: Option<Synth>) {
+        let (id, track) = (self.new_id(), self.new_id());
+        self.mixer.tracks.push(Track { id: track, name: name.into(), gain: 1.0, pan: 0.0, muted: false, solo: false });
+        self.channels.push(Channel {
+            id, name: name.into(), sample, synth, gain: 0.8, pan: 0.0, muted: false, track: Some(track),
+        });
+    }
+
     /// Applies one edit. On error the project is unchanged.
     pub fn apply(&mut self, command: &Command) -> Result<(), EditError> {
         use Command::*;
@@ -78,15 +90,14 @@ impl Project {
             }
             SetSwing { amount } => self.swing = check(*amount, 0.0, 1.0, "swing")?,
             SetMasterGain { gain } => self.mixer.master_gain = check(*gain, 0.0, 2.0, "gain")?,
-            AddChannel { name, sample } => {
-                let (id, track) = (self.new_id(), self.new_id());
-                self.mixer.tracks.push(Track {
-                    id: track, name: name.clone(), gain: 1.0, pan: 0.0, muted: false, solo: false,
-                });
-                self.channels.push(Channel {
-                    id, name: name.clone(), sample: sample.clone(), gain: 0.8, pan: 0.0, muted: false,
-                    track: Some(track),
-                });
+            AddChannel { name, sample } => self.add_channel(name, sample.clone(), None),
+            AddSynth { name, synth } => {
+                synth.check()?;
+                self.add_channel(name, None, Some(*synth));
+            }
+            SetSynth { channel, synth } => {
+                synth.check()?;
+                self.channel_mut(*channel)?.synth = Some(*synth);
             }
             RemoveChannel { channel } => {
                 let track = self.channel_mut(*channel)?.track;

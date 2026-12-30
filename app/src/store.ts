@@ -5,7 +5,12 @@ export const STEP = 240
 export const ROOT_PITCH = 60
 
 export interface Note { start: number; length: number; pitch: number; velocity: number }
-export interface Channel { id: number; name: string; sample: { hash: string; name: string } | null; gain: number; pan: number; muted: boolean; track: number | null }
+export type Wave = 'sine' | 'triangle' | 'saw' | 'square'
+export interface Synth {
+  wave: Wave; detune: number; sub: number; noise: number; cutoff: number; resonance: number
+  sweep: number; sweep_decay: number; attack: number; decay: number; sustain: number; release: number
+}
+export interface Channel { synth: Synth | null; id: number; name: string; sample: { hash: string; name: string } | null; gain: number; pan: number; muted: boolean; track: number | null }
 export interface Pattern { id: number; name: string; steps: number; notes: Record<string, Note[]> }
 export interface Track { id: number; name: string; gain: number; pan: number; muted: boolean; solo: boolean }
 export interface Project { name: string; tempo: number; swing: number; channels: Channel[]; patterns: Pattern[]; mixer: { master_gain: number; tracks: Track[] } }
@@ -20,6 +25,8 @@ export type Command =
   | { type: 'setTempo'; bpm: number }
   | { type: 'setSwing'; amount: number }
   | { type: 'setMasterGain'; gain: number }
+  | { type: 'addSynth'; name: string; synth: Synth }
+  | { type: 'setSynth'; channel: number; synth: Synth }
   | { type: 'removeChannel'; channel: number }
   | { type: 'setChannelGain'; channel: number; gain: number }
   | { type: 'setChannelMuted'; channel: number; muted: boolean }

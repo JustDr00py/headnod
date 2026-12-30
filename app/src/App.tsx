@@ -3,6 +3,7 @@ import { Browser } from './Browser'
 import { Mixer, Slider } from './Mixer'
 import { Roll } from './Roll'
 import { Sequencer } from './Sequencer'
+import { PRESETS } from './presets'
 import { call, edit, update, useStore } from './store'
 import { onTransport } from './transport'
 
@@ -67,6 +68,10 @@ export function App() {
   if (!view) return error ? <p className="error">{error}</p> : null
   const { project } = view
   const pattern = project.patterns.find((p) => p.id === view.pattern) ?? project.patterns[0]!
+  const addSynth = async () => {
+    await edit({ type: 'addSynth', name: 'Synth', synth: PRESETS['Round bass']! })
+    setRollChannel(useStore.getState().view?.project.channels.at(-1)?.id ?? null)
+  }
   const rolled = project.channels.find((c) => c.id === rollChannel)
   const notice = error ?? view.audioError ?? (view.missing.length ? `Missing sounds: ${view.missing.join(', ')}` : null)
 
@@ -96,6 +101,7 @@ export function App() {
           <button onClick={() => edit({ type: 'addPattern', name: `Pattern ${project.patterns.length + 1}` })}>+ New</button>
           <button onClick={() => edit({ type: 'duplicatePattern', pattern: pattern.id })}>Duplicate</button>
           <button disabled={project.patterns.length === 1} onClick={() => edit({ type: 'removePattern', pattern: pattern.id })}>Delete</button>
+          <button onClick={addSynth}>+ Synth</button>
           <label>Length
             <select value={pattern.steps} onChange={(e) => edit({ type: 'setPatternSteps', pattern: pattern.id, steps: Number(e.target.value) })}>
               {[...new Set([8, 16, 32, 64, pattern.steps])].sort((a, b) => a - b).map((n) => <option key={n} value={n}>{n} steps</option>)}

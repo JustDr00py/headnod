@@ -1,5 +1,5 @@
 use dsp::{Frame, Sample, pan_gains};
-use model::{Id, PPQ, Project, ROOT_PITCH, STEP};
+use model::{Id, PPQ, Project, ROOT_PITCH, STEP, Synth};
 use std::sync::Arc;
 
 /// Most frames mixed in one pass; larger device buffers are split.
@@ -29,12 +29,13 @@ pub(crate) struct Event {
     pub velocity: f32,
     /// Note length in ticks.
     pub length: f64,
-    pub ratio: f64,
+    pub pitch: u8,
 }
 
 pub(crate) struct PlanChannel {
     pub id: Id,
     pub sample: Option<Arc<Sample>>,
+    pub synth: Option<Synth>,
     pub bus: usize,
     pub gain: Smooth,
 }
@@ -88,6 +89,7 @@ impl Plan {
             PlanChannel {
                 id: c.id,
                 sample: c.sample.as_ref().and_then(|s| find(&s.hash)),
+                synth: c.synth,
                 bus: track.map_or(0, |i| i + 1),
                 gain: Smooth::new(pan_gains(if on { c.gain } else { 0.0 }, c.pan)),
             }
@@ -104,7 +106,7 @@ impl Plan {
                     channel,
                     velocity: n.velocity,
                     length: n.length as f64,
-                    ratio: pitch_ratio(n.pitch),
+                    pitch: n.pitch,
                 });
             }
         }

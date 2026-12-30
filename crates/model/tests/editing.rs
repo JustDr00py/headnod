@@ -72,3 +72,18 @@ fn nan_is_rejected() {
     assert!(Project::default().apply(&Command::SetTempo { bpm: f64::NAN }).is_err());
     assert!(Project::default().apply(&Command::SetSwing { amount: f32::NAN }).is_err());
 }
+
+#[test]
+fn synth_settings_are_checked_and_older_files_still_load() {
+    let mut p = Project::default();
+    p.apply(&Command::AddSynth { name: "Synth".into(), synth: Synth::default() }).unwrap();
+    let channel = p.channels[0].id;
+    let before = p.clone();
+    for bad in [Synth { attack: 0.0, ..Synth::default() }, Synth { cutoff: f32::NAN, ..Synth::default() }] {
+        assert!(p.apply(&Command::SetSynth { channel, synth: bad }).is_err());
+    }
+    assert_eq!(p, before);
+    let mut json = serde_json::to_value(&p).unwrap();
+    json["channels"][0].as_object_mut().unwrap().remove("synth");
+    assert_eq!(serde_json::from_value::<Project>(json).unwrap().channels[0].synth, None);
+}

@@ -1,6 +1,6 @@
 import { type PointerEvent, useEffect, useRef } from 'react'
 import { call, type Channel, edit, endGesture, type Pattern, ROOT_PITCH } from './store'
-import { GAP, PAD, ROW, playheadX, stepAt, stepX, velocities } from './steps'
+import { GAP, PAD, passed, ROW, playheadX, stepAt, stepX, velocities } from './steps'
 import { onTransport } from './transport'
 
 const clamp = (x: number) => Math.min(1, Math.max(0.05, x))
@@ -65,16 +65,24 @@ export function Sequencer({ channels, pattern, onOpenNotes }: { channels: Channe
     set(row, step, velocity)
   }
   const move = (e: PointerEvent) => {
+    // No button means the release was missed, for example because another window took focus.
+    if (e.buttons === 0) up()
+    else track(e)
+  }
+  const track = (e: PointerEvent) => {
     const d = drag.current
     if (!d) return
-    // The release was missed, for example because another window took focus.
-    if (e.buttons === 0) return up()
     if (d.level) return set(d.row, d.step, clamp((d.velocity ?? 0.8) + (d.startY - e.nativeEvent.offsetY) / 100))
     const step = stepAt(e.nativeEvent.offsetX, pattern.steps)
     if (step !== null && step !== d.step) {
+      for (const s of passed(d.step, step)) set(d.row, s, d.velocity)
       d.step = step
-      set(d.row, step, d.velocity)
     }
+  }
+  /** The browser may merge the last movement into the release, so that position counts too. */
+  const release = (e: PointerEvent) => {
+    track(e)
+    up()
   }
   const up = () => {
     if (drag.current) void endGesture()
@@ -97,7 +105,7 @@ export function Sequencer({ channels, pattern, onOpenNotes }: { channels: Channe
       </div>
       <div className="grid">
         <div style={{ width, height, position: 'relative' }}>
-          <canvas ref={canvas} style={{ width, height }} onPointerDown={down} onPointerMove={move} onPointerUp={up}
+          <canvas ref={canvas} style={{ width, height }} onPointerDown={down} onPointerMove={move} onPointerUp={release}
             onPointerCancel={up} onLostPointerCapture={up} onContextMenu={(e) => e.preventDefault()} />
           <div ref={head} className="playhead" />
         </div>

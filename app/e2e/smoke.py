@@ -1,6 +1,6 @@
 """Drives the real app through WebKitWebDriver: painting, velocity, undo, playback, patterns.
 
-Usage: python3 -I app/e2e/smoke.py [steps.png] [roll.png]   (build the app first; plays silently)
+Usage: python3 -I app/e2e/smoke.py [steps.png] [roll.png] [synth.png]   (build the app first; plays silently)
 """
 import base64, json, os, subprocess, sys, time, urllib.request
 from pathlib import Path
@@ -96,7 +96,7 @@ try:
 
     drag([(0, 0)])
     check("clicking a pad adds a step", notes(0), {0: 0.8})
-    drag([(4, 1), (5, 1), (6, 1), (7, 1)])
+    drag([(4, 1), (7, 1)])
     check("dragging paints steps", notes(1), {4: 0.8, 5: 0.8, 6: 0.8, 7: 0.8})
     click("Undo")
     check("one undo removes the whole drag", notes(1), {})
@@ -143,6 +143,22 @@ try:
     check("a chord is stamped with the last length", melody(KEYS_ROW)[1:], [[1920, p, 720] for p in (60, 63, 67, 70)])
     if len(sys.argv) > 2:
         Path(sys.argv[2]).write_bytes(base64.b64decode(call("GET", f"/session/{session}/screenshot")))
+    click("Steps")
+
+    click("+ Synth")
+    synth = lambda: invoke("view")["project"]["channels"][-1]["synth"]
+    check("adding a synth opens its controls", js("return document.querySelectorAll('.synth').length"), 1)
+    js("""const s=document.querySelector('.synth select');s.value='Pluck';s.dispatchEvent(new Event('change',{bubbles:true}))""")
+    time.sleep(0.3)
+    check("choosing a preset applies it", [synth()["wave"], synth()["sustain"]], ["saw", 0])
+    js("""const i=document.querySelector('.synth input[aria-label=Cutoff]');
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(i,'1');i.dispatchEvent(new Event('input',{bubbles:true}))""")
+    time.sleep(0.3)
+    check("a slider reaches its maximum", synth()["cutoff"], 18000)
+    roll([(10, 60)])
+    check("the synth has notes in the roll", len(melody(-1)), 1)
+    if len(sys.argv) > 3:
+        Path(sys.argv[3]).write_bytes(base64.b64decode(call("GET", f"/session/{session}/screenshot")))
     click("Steps")
 
     click("Duplicate")
