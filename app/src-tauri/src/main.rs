@@ -291,6 +291,9 @@ fn list(shelf: &Shelf, path: PathBuf) -> Reply<Listing> {
             key.clone()
         };
         let there = |p: &&Pack| shelf.library.as_ref().is_some_and(|l| l.installed(p));
+        if inside.trim_matches('/') == project::BUILT_IN {
+            return Ok(Listing { path, parent: Some(project::LIBRARY.into()), folders: vec![], files: project::built_in(), labels });
+        }
         // One that was removed shows the rest of the library instead.
         return Ok(match ::library::pack(inside.trim_matches('/')).filter(there) {
             Some(p) => {
@@ -298,7 +301,9 @@ fn list(shelf: &Shelf, path: PathBuf) -> Reply<Listing> {
                 Listing { path, parent: Some(project::LIBRARY.into()), folders: vec![], files, labels }
             }
             None => {
-                let folders = ::library::packs().iter().filter(there).map(|p| named((&p.id, &p.title))).collect();
+                let ours = named((&project::BUILT_IN.into(), &"Built-in sounds".into()));
+                let packs = ::library::packs().iter().filter(there).map(|p| named((&p.id, &p.title)));
+                let folders = std::iter::once(ours).chain(packs).collect();
                 Listing { path: project::LIBRARY.into(), parent: None, folders, files: vec![], labels }
             }
         });

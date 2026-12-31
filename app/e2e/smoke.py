@@ -1,6 +1,6 @@
 """Drives the real app through WebKitWebDriver: painting, velocity, undo, playback, patterns, crash recovery.
 
-Usage: python3 -I app/e2e/smoke.py [steps.png] [roll.png] [synth.png] [song.png] [audio.png] [effects.png] [recover.png] [versions.png] [palette.png] [shared.png] [record.png] [takes.png] [hear.png] [sound.png] [drop.png] [layer.png] [layers.png] [instrument.png] [library.png] [shelf.png]
+Usage: python3 -I app/e2e/smoke.py [steps.png] [roll.png] [synth.png] [song.png] [audio.png] [effects.png] [recover.png] [versions.png] [palette.png] [shared.png] [record.png] [takes.png] [hear.png] [sound.png] [drop.png] [layer.png] [layers.png] [instrument.png] [library.png] [shelf.png] [kit.png]
 (build the app first, and the cli package for its demo project; plays silently)
 """
 import base64, json, math, os, signal, struct, subprocess, shutil, sys, tempfile, time, urllib.request, wave
@@ -737,7 +737,15 @@ try:
     js("[...document.querySelectorAll('.browser [role=tab]')][0].click()")
     time.sleep(0.4)
     check("the panel's buttons fit", js("const h=document.querySelector('.browser header');return h.scrollWidth<=h.clientWidth"), True)
-    check("an empty library says what to do", "No instruments are installed yet" in js("return document.querySelector('.browser').textContent"), True)
+    check("a library with nothing installed has the built-in sounds", js("return [...document.querySelectorAll('.browser li')].map((l)=>l.textContent)"), ["▸ Built-in sounds"])
+    js("document.querySelector('.browser li button').click()")
+    time.sleep(0.4)
+    if len(sys.argv) > 21:
+        Path(sys.argv[21]).write_bytes(base64.b64decode(call("GET", f"/session/{session}/screenshot")))
+    js("document.querySelector('.browser [aria-label=\"Add Low tom\"]').click()")
+    time.sleep(0.5)
+    check("a built-in sound can be added", song()["channels"][-1]["name"], "Low tom")
+    invoke("undo")
     js("document.querySelector('.browser header>button').click()")
     time.sleep(0.5)
     check("the library lists instruments with their size and licence", [js("return document.querySelectorAll('.library li').length") > 10, "9 MB to download" in row("flute", "return r.textContent"), "CC BY 4.0" in row("flute", "return r.textContent")], [True, True, True])

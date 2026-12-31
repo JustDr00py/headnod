@@ -6,7 +6,7 @@ mod sfz;
 
 pub use audio::{FORMATS, read_audio};
 pub use sfz::read_instrument;
-pub use demo::{demo, starter};
+pub use demo::{BUILT_IN, built_in, demo, starter};
 pub use safety::{Recording, Recovery, Unsaved, Version, add_version, load_version, versions};
 
 use dsp::instrument::Instrument;

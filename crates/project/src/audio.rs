@@ -1,5 +1,6 @@
 //! Reads audio files of any supported format.
-use crate::{Error, read_wav};
+use crate::demo::read_built_in;
+use crate::{BUILT_IN, Error, LIBRARY, read_wav};
 use dsp::Sample;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -7,7 +8,7 @@ use std::path::Path;
 use symphonia::core::errors::Error as Failure;
 use symphonia::core::formats::TrackType;
 use symphonia::core::formats::probe::Hint;
-use symphonia::core::io::MediaSourceStream;
+use symphonia::core::io::{MediaSource, MediaSourceStream};
 
 /// File name endings that `read_audio` accepts.
 pub const FORMATS: [&str; 7] = ["wav", "flac", "ogg", "mp3", "aif", "aiff", "aifc"];
@@ -18,14 +19,23 @@ pub(crate) fn ending(path: &Path) -> String {
 
 /// Reads a sound file. Mono plays on both sides; channels past the second are dropped.
 pub fn read_audio(path: &Path) -> Result<Sample, Error> {
+    let inside = path.to_str().and_then(|p| p.strip_prefix(LIBRARY)).and_then(|p| p.trim_start_matches('/').strip_prefix(BUILT_IN));
+    if let Some(name) = inside.and_then(|n| n.strip_prefix('/')) {
+        return read_built_in(name);
+    }
     if ending(path) == "wav" {
         return read_wav(path);
     }
+    decode(Box::new(File::open(path)?), &ending(path))
+}
+
+/// Decodes a sound of a kind other than WAV.
+pub(crate) fn decode(source: Box<dyn MediaSource>, ending: &str) -> Result<Sample, Error> {
     let failed = |e: Failure| Error::Decode(e.to_string());
     let missing = || Error::Decode("it holds no sound".into());
-    let stream = MediaSourceStream::new(Box::new(File::open(path)?), Default::default());
+    let stream = MediaSourceStream::new(source, Default::default());
     let mut hint = Hint::new();
-    hint.with_extension(&ending(path));
+    hint.with_extension(ending);
     let mut file = symphonia::default::get_probe().probe(&hint, stream, Default::default(), Default::default()).map_err(failed)?;
     let track = file.default_track(TrackType::Audio).ok_or_else(missing)?;
     let settings = track.codec_params.as_ref().and_then(|p| p.audio()).ok_or_else(missing)?;

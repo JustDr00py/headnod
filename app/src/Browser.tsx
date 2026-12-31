@@ -75,10 +75,10 @@ export function Browser({ song, addToSong, focused }: { song: boolean; addToSong
         {shelf ? <button title="Download free instruments" onClick={() => useStore.setState({ library: true })}>Get more…</button>
           : <button title="Choose a sample folder" onClick={choose}>Choose…</button>}
       </header>
-      {(!shelf || list!.folders.length + list!.files.length > 0) && <p>{!list && 'Choose a folder of sounds or SFZ instruments. '}{song ? 'Click to hear a sound. Drag it onto a lane, or press +, to add it to the song.' : 'Click to hear a sound. Drag it onto a row to replace or layer that sound, or below the rows to add it.'}</p>}
+      <p>{!list && 'Choose a folder of sounds or SFZ instruments. '}{song ? 'Click to hear a sound. Drag it onto a lane, or press +, to add it to the song.' : 'Click to hear a sound. Drag it onto a row to replace or layer that sound, or below the rows to add it.'}</p>
       {list && (
         <ul>
-          {list.parent && <li><button onClick={() => open(list.parent!)}>↑ {shelf ? 'All instruments' : 'Up a folder'}</button></li>}
+          {list.parent && <li><button onClick={() => open(list.parent!)}>↑ {shelf ? 'Whole library' : 'Up a folder'}</button></li>}
           {list.folders.map((f) => <li key={`d${f}`}><button onClick={() => open(`${list.path}/${f}`)}>▸ {label(f)}</button></li>)}
           {list.files.map((f) => (
             <li key={`f${f}`}>
@@ -94,7 +94,7 @@ export function Browser({ song, addToSong, focused }: { song: boolean; addToSong
               <button className="add" aria-label={`Add ${label(f)}`} title={song ? 'Add to the song' : 'Add to the beat'} onClick={() => add(f)}>+</button>
             </li>
           ))}
-          {!list.folders.length && !list.files.length && <li>{shelf ? 'No instruments are installed yet. Press Get more… to choose some free ones.' : 'No sounds here.'}</li>}
+          {!list.folders.length && !list.files.length && <li>No sounds here.</li>}
         </ul>
       )}
       {dragged && <div className="dragged" style={{ top: dragged.y + 8, ...(dragged.x > innerWidth - 240 ? { right: innerWidth - dragged.x + 8 } : { left: dragged.x + 12 }) }}>{label(dragged.name)}{dragged.action && <small>{dragged.action}</small>}</div>}

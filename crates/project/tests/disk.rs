@@ -275,3 +275,23 @@ fn library_instruments_are_found_wherever_the_library_is() {
     assert_eq!(project::read_instrument(Path::new("library:/kit/Kit.sfz")).unwrap().usual_key(), 36);
     assert!(project::read_instrument(Path::new("library:/other/Kit.sfz")).is_err());
 }
+
+#[test]
+fn built_in_sounds_are_clean() {
+    let names = built_in();
+    assert_eq!(names.len(), 20);
+    for name in &names {
+        let s = read_audio(Path::new(&format!("library:/built-in/{name}"))).unwrap();
+        let peak = |f: &[[f32; 2]]| f.as_flattened().iter().fold(0.0f32, |m, x| m.max(x.abs()));
+        assert!((0.3..1.0).contains(&peak(&s.frames)), "{name}");
+        // Neither a click at the end nor a late start.
+        assert!(peak(&s.frames[s.frames.len() - 2..]) < 0.002, "{name}");
+        assert!(name.starts_with("Synth") || peak(&s.frames[..s.rate as usize / 200]) > 0.1 * peak(&s.frames), "{name}");
+    }
+    assert!(read_audio(Path::new("library:/built-in/Nothing")).is_err());
+    // New projects use the recordings, not the stand-ins.
+    let mut bank = Bank::default();
+    let p = starter(&mut bank).unwrap();
+    let kick = bank.get(&p.channels[0].sample.as_ref().unwrap().hash).unwrap();
+    assert_eq!(*kick, read_audio(Path::new("library:/built-in/Kick")).unwrap());
+}

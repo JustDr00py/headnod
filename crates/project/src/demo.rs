@@ -1,12 +1,51 @@
-use crate::Bank;
+use crate::{Bank, Error as Unreadable, audio::decode};
+use dsp::Sample;
 use model::{BAR, Clip, Command, Content, EditError, EffectKind, Note, Project, ROOT_PITCH, STEP, Target};
 use std::error::Error;
+
+/// Recorded sounds that come with the app. `assets/kit/README.md` says where they are from.
+const RECORDED: [(&str, &[u8]); 10] = [
+    ("Kick", include_bytes!("../../../assets/kit/Kick.flac")),
+    ("Snare", include_bytes!("../../../assets/kit/Snare.flac")),
+    ("Soft snare", include_bytes!("../../../assets/kit/Soft snare.flac")),
+    ("Clap", include_bytes!("../../../assets/kit/Clap.flac")),
+    ("Snap", include_bytes!("../../../assets/kit/Snap.flac")),
+    ("Closed hat", include_bytes!("../../../assets/kit/Closed hat.flac")),
+    ("Open hat", include_bytes!("../../../assets/kit/Open hat.flac")),
+    ("Rim", include_bytes!("../../../assets/kit/Rim.flac")),
+    ("Low tom", include_bytes!("../../../assets/kit/Low tom.flac")),
+    ("High tom", include_bytes!("../../../assets/kit/High tom.flac")),
+];
+
+/// The folder of the Sound Library that is part of the app.
+pub const BUILT_IN: &str = "built-in";
+const SYNTH: &str = "Synth ";
+
+/// The names of all built-in sounds: the recorded ones, then the synthesized ones.
+pub fn built_in() -> Vec<String> {
+    let synths = dsp::kit::starter().into_iter().map(|(name, _)| format!("{SYNTH}{}", name.to_lowercase()));
+    RECORDED.iter().map(|(name, _)| name.to_string()).chain(synths).collect()
+}
+
+/// Reads a sound by a name from `built_in`.
+pub(crate) fn read_built_in(name: &str) -> Result<Sample, Unreadable> {
+    if let Some((_, data)) = RECORDED.iter().find(|(n, _)| *n == name) {
+        return decode(Box::new(std::io::Cursor::new(*data)), "flac");
+    }
+    let synth = name.strip_prefix(SYNTH).and_then(|s| dsp::kit::starter().into_iter().find(|(n, _)| n.eq_ignore_ascii_case(s)));
+    synth.map(|(_, sample)| sample).ok_or_else(|| Unreadable::Decode(format!("there is no built-in sound called {name}")))
+}
+
+/// The starter kit: recorded where there is a recording, and synthesized otherwise.
+fn kit() -> impl Iterator<Item = (&'static str, Sample)> {
+    dsp::kit::starter().into_iter().map(|(name, synth)| (name, read_built_in(name).unwrap_or(synth)))
+}
 
 /// An empty pattern with the starter kit loaded.
 pub fn starter(bank: &mut Bank) -> Result<Project, EditError> {
     let mut p = Project::default();
     p.apply(&Command::SetTempo { bpm: 90.0 })?;
-    for (name, sample) in dsp::kit::starter() {
+    for (name, sample) in kit() {
         p.apply(&Command::AddChannel { name: name.into(), sample: Some(bank.add(name, sample)) })?;
     }
     Ok(p)
@@ -19,7 +58,7 @@ pub fn demo(bank: &mut Bank) -> Result<Project, Box<dyn Error>> {
     p.apply(&Command::SetTempo { bpm: 90.0 })?;
     p.apply(&Command::SetMasterGain { gain: 0.68 })?;
     p.apply(&Command::SetSwing { amount: 0.35 })?;
-    for (name, sample) in dsp::kit::starter() {
+    for (name, sample) in kit() {
         p.apply(&Command::AddChannel { name: name.into(), sample: Some(bank.add(name, sample)) })?;
     }
     p.apply(&Command::SetPatternSteps { pattern: 1, steps: 32 })?;
@@ -51,7 +90,7 @@ pub fn demo(bank: &mut Bank) -> Result<Project, Box<dyn Error>> {
         p.apply(&Command::SetNotes { pattern: 1, channel: id(&p, name)?, notes })?;
     }
     for (name, gain, pan) in [
-        ("Kick", 0.8, 0.0), ("Snare", 0.62, 0.0), ("Closed hat", 0.32, 0.15), ("Open hat", 0.28, 0.15),
+        ("Kick", 1.05, 0.0), ("Snare", 0.64, 0.0), ("Closed hat", 0.32, 0.15), ("Open hat", 0.28, 0.15),
         ("Shaker", 0.25, -0.35), ("Bass", 0.5, 0.0), ("Keys", 0.3, -0.1), ("Vinyl", 0.15, 0.0),
     ] {
         let channel = id(&p, name)?;
