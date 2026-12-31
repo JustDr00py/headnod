@@ -1,19 +1,24 @@
 import { listen } from '@tauri-apps/api/event'
 import { useEffect, useRef, useState } from 'react'
 import { Browser } from './Browser'
+import { sameTarget, targetName } from './controls'
 import { computerKeys, setTyping } from './keys'
 import { Mixer } from './Mixer'
 import { PRESETS } from './presets'
 import { Roll } from './Roll'
 import { Sequencer } from './Sequencer'
+import { BAR } from './song'
 import { Song } from './Song'
 import { clock } from './steps'
-import { call, edit, togglePanel, update, useStore } from './store'
+import { call, edit, type Target, togglePanel, update, useStore } from './store'
 import { patternColor } from './theme'
 import { onTransport } from './transport'
 import { Icon, Knob, Menu } from './ui'
 
 let playing = false
+/** Where the playhead was last seen in the song. */
+let songPosition = 0
+const songBar = () => Math.floor(songPosition / BAR) * BAR
 const toggle = () => (playing ? update('stop') : call('play'))
 const create = (demo: boolean) => update('new_project', { demo })
 const save = (saveAs: boolean) => update('save_project', { saveAs })
@@ -57,6 +62,7 @@ function Transport({ recording }: { recording: boolean }) {
   const dropouts = useRef<HTMLSpanElement>(null)
   useEffect(() => onTransport((t) => {
     playing = t.playing
+    if (t.song) songPosition = t.position
     setOn(t.playing)
     if (position.current) position.current.textContent = clock(t.position)
     if (dropouts.current) dropouts.current.textContent = t.dropouts ? `⚠ ${t.dropouts}` : ''
@@ -71,7 +77,7 @@ function Transport({ recording }: { recording: boolean }) {
 }
 
 export function App() {
-  const { view, error, typing, panels } = useStore()
+  const { view, error, typing, panels, automate } = useStore()
   const [notes, setNotes] = useState(false)
   useEffect(() => {
     void update('view')
@@ -104,6 +110,15 @@ export function App() {
     if (added?.synth) await openNotes(added.id)
   }
 
+  const beats = project.channels.filter((c) => !c.timeline)
+  const addToSong = (path: string) => void update('add_audio', { path, lane: null, start: songBar() })
+  const automated = automate && project.song.clips.some((c) => c.automation && sameTarget(c.automation.target, automate.target))
+  const showAutomation = async (target: Target) => {
+    useStore.setState({ automate: null })
+    if (!automated) await edit({ type: 'addAutomation', target, lane: null, start: songBar(), length: 4 * BAR })
+    await show('Song')
+  }
+
   return (
     <div className={`app${panels.browser ? ' withBrowser' : ''}`}>
       <header className="bar">
@@ -130,7 +145,7 @@ export function App() {
         </div>
       </header>
       {notice && <div className="error" role="alert">{notice}{error && <button onClick={() => useStore.setState({ error: null })}>Dismiss</button>}</div>}
-      {panels.browser && <Browser />}
+      {panels.browser && <Browser song={view.song} addToSong={addToSong} />}
       <main>
         <div className="heading">
           <div className="tabs" role="tablist">
@@ -150,14 +165,21 @@ export function App() {
             {[...new Set([8, 16, 32, 64, pattern.steps])].sort((a, b) => a - b).map((n) => <option key={n} value={n}>{n} steps</option>)}
           </select>
         </div>
-        {tab === 'Song' && <Song project={project} pattern={pattern.id} />}
-        {tab === 'Notes' && <Roll key={`${focused!.id}:${pattern.id}`} channels={project.channels} channel={focused!} pattern={pattern} onChannel={openNotes} onClose={() => setNotes(false)} />}
+        {tab === 'Song' && <Song project={project} pattern={pattern.id} bar={songBar} />}
+        {tab === 'Notes' && <Roll key={`${focused!.id}:${pattern.id}`} channels={beats} channel={focused!} pattern={pattern} onChannel={openNotes} onClose={() => setNotes(false)} />}
         {tab === 'Beat' && <>
-          <Sequencer channels={project.channels} pattern={pattern} focus={view.focus} onOpenNotes={openNotes} onAddSynth={addSynth} />
+          <Sequencer channels={beats} pattern={pattern} focus={view.focus} onOpenNotes={openNotes} onAddSynth={addSynth} />
           <p className="hint">Click or drag to paint steps · right-drag or Shift-drag up and down to set how hard a step hits</p>
         </>}
       </main>
       {panels.mixer && <Mixer project={project} />}
+      {automate && <div className="shade" onPointerDown={() => useStore.setState({ automate: null })} onContextMenu={(e) => e.preventDefault()}>
+        <div className="popup" role="menu" style={{ left: Math.min(automate.x, innerWidth - 260), top: Math.min(automate.y, innerHeight - 60) }} onPointerDown={(e) => e.stopPropagation()}>
+          <button role="menuitem" autoFocus onKeyDown={(e) => e.key === 'Escape' && useStore.setState({ automate: null })} onClick={() => showAutomation(automate.target)}>
+            {automated ? 'Show automation in the song' : `Automate ${targetName(project, automate.target)}`}
+          </button>
+        </div>
+      </div>}
       <footer className="status">
         <button className={panels.browser ? 'on' : ''} aria-pressed={panels.browser} onClick={() => togglePanel('browser')}><Icon name="folder" />Sounds</button>
         <button className={panels.mixer ? 'on' : ''} aria-pressed={panels.mixer} onClick={() => togglePanel('mixer')}><Icon name="mixer" />Mixer</button>

@@ -14,7 +14,14 @@ linear, pan runs from -1 to 1, and velocity from 0 to 1.
 A channel with `synth` settings plays the built-in synth instead of its sample. Files without that field still
 load.
 
-`song` holds lanes and clips. A clip plays its `pattern` from `start` for `length` ticks, repeating it to fill
-the clip. Clips with the same pattern share its notes.
+`song` holds lanes and clips. A clip lasts `length` ticks from `start` and has one of:
+
+- `pattern`: the pattern it plays, repeated to fill the clip. Clips with the same pattern share its notes.
+- `audio`: the `channel` whose sample it plays, the sample's length in `seconds`, and the `offset` in seconds
+  where it starts. `fit` is the number of ticks the whole sample is sped up or slowed down to last, repeating to
+  fill the clip; without it the sample plays once at recorded speed. Such channels have `timeline` set.
+- `automation`: a `target` control and `points`. A point has a `tick` from the start of the clip and a `value`
+  from 0 to 1 across the control's range, by ratio for times and frequencies. Values move in straight lines
+  between points, and the control keeps the last one after the clip.
 
 Files are written to a temporary name, synced, then renamed, so a crash leaves the old or the new version.

@@ -40,17 +40,70 @@ impl Default for Synth {
     }
 }
 
+/// Every setting that is a number, named as in `Synth`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SynthSetting {
+    Detune,
+    Sub,
+    Noise,
+    Cutoff,
+    Resonance,
+    Sweep,
+    SweepDecay,
+    Attack,
+    Decay,
+    Sustain,
+    Release,
+}
+
+impl SynthSetting {
+    pub const ALL: [Self; 11] = [
+        Self::Detune, Self::Sub, Self::Noise, Self::Cutoff, Self::Resonance, Self::Sweep, Self::SweepDecay,
+        Self::Attack, Self::Decay, Self::Sustain, Self::Release,
+    ];
+
+    /// Lowest value, highest value, and whether equal ratios are equally far apart.
+    pub fn limits(self) -> (f32, f32, bool) {
+        match self {
+            Self::Detune => (0.0, 50.0, false),
+            Self::Sub | Self::Noise | Self::Resonance | Self::Sustain => (0.0, 1.0, false),
+            Self::Cutoff => (40.0, 18_000.0, true),
+            Self::Sweep => (0.0, 6.0, false),
+            Self::SweepDecay | Self::Decay => (0.005, 4.0, true),
+            Self::Attack => (0.001, 4.0, true),
+            Self::Release => (0.005, 6.0, true),
+        }
+    }
+}
+
 impl Synth {
+    fn setting(&mut self, s: SynthSetting) -> &mut f32 {
+        match s {
+            SynthSetting::Detune => &mut self.detune,
+            SynthSetting::Sub => &mut self.sub,
+            SynthSetting::Noise => &mut self.noise,
+            SynthSetting::Cutoff => &mut self.cutoff,
+            SynthSetting::Resonance => &mut self.resonance,
+            SynthSetting::Sweep => &mut self.sweep,
+            SynthSetting::SweepDecay => &mut self.sweep_decay,
+            SynthSetting::Attack => &mut self.attack,
+            SynthSetting::Decay => &mut self.decay,
+            SynthSetting::Sustain => &mut self.sustain,
+            SynthSetting::Release => &mut self.release,
+        }
+    }
+    pub fn get(mut self, s: SynthSetting) -> f32 {
+        *self.setting(s)
+    }
+    pub fn set(&mut self, s: SynthSetting, value: f32) {
+        *self.setting(s) = value;
+    }
+
     pub(crate) fn check(&self) -> Result<(), EditError> {
-        let limits = [
-            (self.detune, 0.0, 50.0, "detune"), (self.sub, 0.0, 1.0, "sub"), (self.noise, 0.0, 1.0, "noise"),
-            (self.cutoff, 40.0, 18_000.0, "cutoff"), (self.resonance, 0.0, 1.0, "resonance"),
-            (self.sweep, 0.0, 6.0, "sweep"), (self.sweep_decay, 0.005, 4.0, "sweep decay"),
-            (self.attack, 0.001, 4.0, "attack"), (self.decay, 0.005, 4.0, "decay"),
-            (self.sustain, 0.0, 1.0, "sustain"), (self.release, 0.005, 6.0, "release"),
-        ];
-        for (value, min, max, name) in limits {
-            crate::command::check(value, min, max, name)?;
+        for s in SynthSetting::ALL {
+            let (min, max, _) = s.limits();
+            crate::command::check(self.get(s), min, max, "synth setting")?;
         }
         Ok(())
     }

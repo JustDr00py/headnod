@@ -10,5 +10,5 @@ pub use command::{Command, EditError};
 pub use history::History;
 pub use project::*;
 pub use record::{recorded_length, recorded_start};
-pub use song::{BAR, Clip, Lane, MAX_SONG, Song};
-pub use synth::{Synth, Wave};
+pub use song::{Audio, Automation, BAR, Clip, Content, Lane, MAX_SONG, Point, Song, Target};
+pub use synth::{Synth, SynthSetting, Wave};

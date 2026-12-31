@@ -1,10 +1,11 @@
 use engine::device::{self, Output};
 use engine::{Controller, Plan, Scene};
-use model::{Command, History, Id, Note, PPQ, Project, STEP, recorded_length, recorded_start};
+use model::{BAR, Command, History, Id, MAX_SONG, Note, PPQ, Project, STEP, recorded_length, recorded_start};
 use project::Bank;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Instant;
 
 const BUFFER: u32 = 256;
@@ -58,6 +59,14 @@ pub struct View {
     missing: Vec<String>,
     audio_error: Option<String>,
     revision: u64,
+}
+
+/// Ticks that a sample was most likely played for, if a small change of speed makes it fit whole bars.
+fn guess_fit(seconds: f64, tempo: f64) -> Option<u32> {
+    let bars = seconds * tempo / 240.0;
+    let nearest = bars.log2().round().exp2();
+    // Up to about two semitones either way.
+    ((1.0..=32.0).contains(&nearest) && (0.88..=1.14).contains(&(bars / nearest))).then_some(nearest as u32 * BAR)
 }
 
 fn file_name(path: &Path) -> String {
@@ -115,7 +124,7 @@ impl Session {
             self.pattern = p.patterns.first().map_or(1, |p| p.id);
         }
         if self.focus.is_none_or(|id| p.channel(id).is_none()) {
-            self.focus = p.channels.iter().find(|c| c.synth.is_some()).or(p.channels.first()).map(|c| c.id);
+            self.focus = p.channels.iter().find(|c| c.synth.is_some()).or(p.channels.iter().find(|c| !c.timeline)).map(|c| c.id);
         }
         let scene = if self.song { Scene::Song } else { Scene::Pattern(self.pattern) };
         if let (Some(plan), Some((c, _))) = (Plan::compile(p, scene, |h| self.bank.get(h)), &mut self.output) {
@@ -253,6 +262,24 @@ impl Session {
         self.edit(Command::AddChannel { name, sample }, false)
     }
 
+    /// Puts a file on the timeline, fitted to the tempo if it is close to a whole number of bars.
+    pub fn add_audio(&mut self, path: &Path, sample: dsp::Sample, lane: Option<usize>, start: u32) -> Result<View, String> {
+        let seconds = sample.frames.len() as f64 / sample.rate.max(1) as f64;
+        if seconds == 0.0 {
+            return Err("That file has no sound in it.".into());
+        }
+        let (name, tempo) = (file_name(path), self.history.project().tempo);
+        let fit = guess_fit(seconds, tempo);
+        let steps = (seconds * tempo / 60.0 * PPQ as f64 / STEP as f64).ceil().max(1.0) as u32;
+        let length = fit.unwrap_or(steps.saturating_mul(STEP)).min(MAX_SONG.saturating_sub(start));
+        let sample = self.bank.add(&name, sample);
+        self.edit(Command::AddAudio { name, sample, seconds, fit, lane, start, length }, false)
+    }
+
+    pub fn sample(&self, hash: &str) -> Option<Arc<dsp::Sample>> {
+        self.bank.get(hash)
+    }
+
     fn replace(&mut self, project: Project, path: Option<PathBuf>, missing: Vec<String>) -> Result<View, String> {
         self.held.clear();
         self.recording = false;
@@ -290,5 +317,21 @@ impl Session {
         self.saved = self.history.project().clone();
         self.path = Some(path);
         Ok(self.view())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loops_near_the_tempo_are_fitted_and_other_sounds_are_not() {
+        // Two bars at 90 BPM last 5.33 seconds.
+        assert_eq!(guess_fit(5.33, 90.0), Some(2 * BAR));
+        // Two bars played at 95 BPM.
+        assert_eq!(guess_fit(480.0 / 95.0, 90.0), Some(2 * BAR));
+        assert_eq!(guess_fit(4.0, 90.0), None);
+        assert_eq!(guess_fit(0.3, 90.0), None);
+        assert_eq!(guess_fit(0.0, 90.0), None);
     }
 }

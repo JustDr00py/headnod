@@ -1,11 +1,10 @@
 import { type ReactNode, useEffect, useRef } from 'react'
 import { type Command, edit, endGesture, type Project } from './store'
-import { decibels } from './Sequencer'
+import { Automatable } from './Automatable'
+import { decibels, panText } from './controls'
 import { channelColor, INK } from './theme'
 import { onTransport, type Transport } from './transport'
 import { Knob } from './ui'
-
-const pan = (v: number) => (Math.abs(v) < 0.01 ? 'Centre' : `${Math.round(Math.abs(v) * 100)}% ${v < 0 ? 'left' : 'right'}`)
 
 function Fader({ label, value, reset, onChange }: { label: string; value: number; reset: number; onChange: (v: number) => Command }) {
   return (
@@ -45,9 +44,9 @@ export function Mixer({ project }: { project: Project }) {
           const source = project.channels.find((c) => c.track === t.id)
           return (
             <Strip key={t.id} name={t.name} color={source ? channelColor(source.id) : INK.strong}>
-              <Knob small label={`${t.name} pan`} value={t.pan} min={-1} max={1} reset={0} show={pan} onChange={(pan) => edit({ type: 'setTrackPan', track: t.id, pan }, true)} />
+              <Automatable target={{ type: 'trackPan', track: t.id }}><Knob small label={`${t.name} pan`} value={t.pan} min={-1} max={1} reset={0} show={panText} onChange={(pan) => edit({ type: 'setTrackPan', track: t.id, pan }, true)} /></Automatable>
               <div className="level">
-                <Fader label={`${t.name} volume`} value={t.gain} reset={1} onChange={(gain) => ({ type: 'setTrackGain', track: t.id, gain })} />
+                <Automatable target={{ type: 'trackGain', track: t.id }}><Fader label={`${t.name} volume`} value={t.gain} reset={1} onChange={(gain) => ({ type: 'setTrackGain', track: t.id, gain })} /></Automatable>
                 <Meter read={(s) => s.tracks[i] ?? 0} />
               </div>
               <output>{decibels(t.gain).replace(' dB', '')}</output>
@@ -61,7 +60,7 @@ export function Mixer({ project }: { project: Project }) {
       </div>
       <Strip name="Master" color={INK.cream} className="master">
         <div className="level">
-          <Fader label="Master volume" value={master_gain} reset={0.8} onChange={(gain) => ({ type: 'setMasterGain', gain })} />
+          <Automatable target={{ type: 'master' }}><Fader label="Master volume" value={master_gain} reset={0.8} onChange={(gain) => ({ type: 'setMasterGain', gain })} /></Automatable>
           <Meter read={(s) => s.peaks[0]} />
           <Meter read={(s) => s.peaks[1]} />
         </div>

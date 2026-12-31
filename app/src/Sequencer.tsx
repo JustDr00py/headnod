@@ -1,4 +1,5 @@
 import { type PointerEvent, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { decibels } from './controls'
 import { call, type Channel, edit, endGesture, type Pattern, ROOT_PITCH, STEP, update } from './store'
 import { GAP, padFor, passed, ROW, stepAt, stepX, velocities } from './steps'
 import { channelColor, INK } from './theme'
@@ -6,7 +7,6 @@ import { onTransport } from './transport'
 import { Icon, Knob } from './ui'
 
 const clamp = (x: number) => Math.min(1, Math.max(0.05, x))
-export const decibels = (gain: number) => (gain < 0.001 ? '−∞ dB' : `${(20 * Math.log10(gain)).toFixed(1)} dB`)
 
 export function Sequencer({ channels, pattern, focus, onOpenNotes, onAddSynth }: {
   channels: Channel[]; pattern: Pattern; focus: number | null; onOpenNotes: (channel: number) => void; onAddSynth: () => void

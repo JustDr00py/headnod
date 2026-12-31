@@ -14,6 +14,12 @@ fn command() -> impl Strategy<Value = Command> {
         (0usize..8, id.clone(), 0u32..9000, 0u32..9000).prop_map(|(lane, pattern, start, length)| Command::AddClip { lane, pattern, start, length }),
         id.clone().prop_map(|clip| Command::MakeUnique { clip }),
         id.clone().prop_map(|clip| Command::RemoveClip { clip }),
+        id.clone().prop_map(|clip| Command::RepeatClip { clip }),
+        (id.clone(), 0u32..9000).prop_map(|(clip, at)| Command::SplitClip { clip, at }),
+        (0u32..9000, 0u32..9000).prop_map(|(start, length)| audio(start, length, None)),
+        (id.clone(), 0u32..9000).prop_map(|(track, start)| {
+            Command::AddAutomation { target: Target::TrackGain { track }, lane: None, start, length: BAR }
+        }),
         (id.clone(), id, 0u32..32, proptest::option::of(0.0f32..1.2))
             .prop_map(|(pattern, channel, step, velocity)| Command::SetStep { pattern, channel, step, velocity }),
     ]
@@ -100,7 +106,7 @@ fn a_unique_clip_no_longer_shares_notes() {
         p.apply(&Command::AddClip { lane: 0, pattern: 1, start, length: BAR }).unwrap();
     }
     p.apply(&Command::MakeUnique { clip: p.song.clips[1].id }).unwrap();
-    let copy = p.song.clips[1].pattern;
+    let Content::Pattern(copy) = p.song.clips[1].content else { panic!() };
     p.apply(&Command::SetStep { pattern: copy, channel, step: 0, velocity: Some(1.0) }).unwrap();
     assert!(p.pattern(1).unwrap().notes.get(&channel).is_none_or(|n| n.is_empty()));
     assert_eq!(p.pattern(copy).unwrap().notes[&channel].len(), 1);
@@ -116,4 +122,82 @@ fn copies_get_their_own_names() {
     let mut names: Vec<_> = p.patterns.iter().map(|p| p.name.as_str()).collect();
     names.sort();
     assert_eq!(names, ["Pattern 1", "Pattern 1 · 2", "Pattern 1 · 3"]);
+}
+
+fn audio(start: u32, length: u32, fit: Option<u32>) -> Command {
+    let sample = SampleRef { hash: "a".into(), name: "Loop".into() };
+    Command::AddAudio { name: "Loop".into(), sample, seconds: 4.0, fit, lane: None, start, length }
+}
+
+fn sound(c: &Clip) -> Audio {
+    match c.content {
+        Content::Audio(a) => a,
+        _ => panic!("not audio"),
+    }
+}
+
+#[test]
+fn audio_shares_one_track_and_leaves_with_its_last_clip() {
+    let mut p = Project::default();
+    p.apply(&audio(0, BAR, Some(BAR))).unwrap();
+    p.apply(&audio(0, BAR, Some(BAR))).unwrap();
+    assert_eq!((p.channels.len(), p.mixer.tracks.len()), (1, 1));
+    assert_eq!(p.song.clips.iter().map(|c| c.lane).collect::<Vec<_>>(), [0, 1]);
+    let track = p.mixer.tracks[0].id;
+    p.apply(&Command::AddAutomation { target: Target::TrackGain { track }, lane: None, start: 0, length: BAR }).unwrap();
+    for _ in 0..2 {
+        p.apply(&Command::RemoveClip { clip: p.song.clips[0].id }).unwrap();
+    }
+    assert!(p.channels.is_empty() && p.mixer.tracks.is_empty() && p.song.clips.is_empty());
+}
+
+#[test]
+fn a_split_continues_where_the_first_half_stops() {
+    let mut p = Project::default();
+    // Four seconds of audio over one bar, repeated twice: the cut lands half a bar into the repeat.
+    p.apply(&audio(BAR, BAR * 2, Some(BAR))).unwrap();
+    p.apply(&Command::SplitClip { clip: p.song.clips[0].id, at: BAR * 2 + BAR / 2 }).unwrap();
+    let c = &p.song.clips;
+    assert_eq!([(c[0].start, c[0].length), (c[1].start, c[1].length)], [(BAR, BAR * 3 / 2), (BAR * 5 / 2, BAR / 2)]);
+    assert!((sound(&c[1]).offset - 2.0).abs() < 1e-9);
+    // At 120 BPM a bar lasts two seconds.
+    let mut p = Project::default();
+    p.apply(&audio(0, BAR * 2, None)).unwrap();
+    p.apply(&Command::SplitClip { clip: p.song.clips[0].id, at: BAR }).unwrap();
+    assert!((sound(&p.song.clips[1]).offset - 2.0).abs() < 1e-9);
+}
+
+#[test]
+fn failed_audio_edits_change_nothing() {
+    let mut p = Project::default();
+    p.apply(&audio(0, BAR, None)).unwrap();
+    let before = p.clone();
+    p.apply(&audio(MAX_SONG, BAR, None)).unwrap_err();
+    p.apply(&Command::SplitClip { clip: p.song.clips[0].id, at: 1 }).unwrap_err();
+    let mut clip = p.song.clips[0].clone();
+    clip.content = Content::Audio(Audio { offset: f64::NAN, ..sound(&clip) });
+    p.apply(&Command::SetClip { clip }).unwrap_err();
+    assert_eq!(p, before);
+}
+
+#[test]
+fn automation_is_linear_between_points_and_flat_outside_them() {
+    let point = |tick, value| Point { tick, value };
+    let a = Automation { target: Target::Master, points: vec![point(100, 0.0), point(200, 1.0)] };
+    assert_eq!([0.0, 100.0, 150.0, 200.0, 900.0].map(|t| a.value_at(t)), [0.0, 0.0, 0.5, 1.0, 1.0]);
+    let cutoff = Target::Synth { channel: 1, setting: SynthSetting::Cutoff };
+    for v in [40.0, 1200.0, 18_000.0] {
+        assert!((cutoff.from_position(cutoff.to_position(v)) / v - 1.0).abs() < 1e-3);
+    }
+}
+
+#[test]
+fn clips_read_back_the_same_and_older_files_still_load() {
+    let old: Clip = serde_json::from_str(r#"{"id":5,"lane":0,"pattern":1,"start":0,"length":3840}"#).unwrap();
+    assert_eq!(old.content, Content::Pattern(1));
+    let mut p = Project::default();
+    p.apply(&audio(0, BAR, Some(BAR))).unwrap();
+    p.apply(&Command::AddAutomation { target: Target::Master, lane: None, start: 0, length: BAR }).unwrap();
+    let text = serde_json::to_string(&p).unwrap();
+    assert_eq!(serde_json::from_str::<Project>(&text).unwrap(), p);
 }

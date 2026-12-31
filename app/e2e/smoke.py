@@ -1,14 +1,15 @@
 """Drives the real app through WebKitWebDriver: painting, velocity, undo, playback, patterns.
 
-Usage: python3 -I app/e2e/smoke.py [steps.png] [roll.png] [synth.png] [song.png]   (build the app first; plays silently)
+Usage: python3 -I app/e2e/smoke.py [steps.png] [roll.png] [synth.png] [song.png] [audio.png]   (build the app first; plays silently)
 """
-import base64, json, os, subprocess, sys, time, urllib.request
+import base64, json, math, os, struct, subprocess, shutil, sys, tempfile, time, urllib.request, wave
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 PORT = 4455
 driver = subprocess.Popen(["WebKitWebDriver", f"--port={PORT}"], env={**os.environ, "TAURI_AUTOMATION": "true", "TAURI_WEBVIEW_AUTOMATION": "true"})
 session = None
+folder = None
 
 
 def call(method, path, body=None):
@@ -93,7 +94,7 @@ try:
     session = call("POST", "/session", {"capabilities": {"alwaysMatch": {"webkitgtk:browserOptions": {"binary": str(ROOT / "target/release/openstudio"), "args": []}}}})["sessionId"]
     time.sleep(2)
     # The panel layout is stored with the user's own settings, so put it back afterwards.
-    layout = js("return localStorage.getItem('panels')")
+    layout = js("return [localStorage.getItem('panels'),localStorage.getItem('folder')]")
     invoke("edit", {"command": {"type": "setMasterGain", "gain": 0}, "gesture": False})
 
     drag([(0, 0)])
@@ -191,8 +192,8 @@ try:
     check("unsaved work is flagged", v["dirty"], True)
     click("Song")
     def lane(points):
-        r = js("const v=document.querySelector('.timeline'),r=v.getBoundingClientRect();return [r.x-v.scrollLeft,r.y,Number(v.dataset.zoom)]")
-        at = lambda p: {"type": "pointerMove", "duration": 40, "x": round(r[0] + p[0] * 3840 * r[2]), "y": round(r[1] + 24 + p[1] * 54 + 30)}
+        r = js("const v=document.querySelector('.timeline'),r=v.getBoundingClientRect();return [r.x-v.scrollLeft,r.y,Number(v.dataset.zoom),Number(v.dataset.lane)]")
+        at = lambda p: {"type": "pointerMove", "duration": 40, "x": round(r[0] + p[0] * 3840 * r[2]), "y": round(r[1] + 24 + p[1] * r[3] + 8)}
         moves = [at(points[0]), {"type": "pointerDown", "button": 0}, *map(at, points[1:]), {"type": "pointerUp", "button": 0}]
         call("POST", f"/session/{session}/actions", {"actions": [{"type": "pointer", "id": "mouse", "parameters": {"pointerType": "mouse"}, "actions": moves}]})
         time.sleep(0.4)
@@ -215,13 +216,56 @@ try:
     click("Stop")
     if len(sys.argv) > 4:
         Path(sys.argv[4]).write_bytes(base64.b64decode(call("GET", f"/session/{session}/screenshot")))
+    # A two-bar loop played at 95 BPM, for a project at 90.
+    folder = tempfile.mkdtemp(prefix="smoke-")
+    with wave.open(f"{folder}/Loop.wav", "wb") as w:
+        w.setparams((1, 2, 44100, 0, "NONE", ""))
+        w.writeframes(b"".join(struct.pack("<h", int(20000 * math.exp(-(i % 13926) / 3000) * math.sin(i * 0.03))) for i in range(int(44100 * 480 / 95))))
+    if js("return !!document.querySelector('.browser')"):
+        click("Sounds")
+    js("localStorage.setItem('folder',arguments[0])", folder)
+    click("Sounds")
+    time.sleep(0.5)
+    mouse = lambda steps: (call("POST", f"/session/{session}/actions", {"actions": [{"type": "pointer", "id": "mouse", "parameters": {"pointerType": "mouse"}, "actions": steps}]}), time.sleep(0.5))
+    go = lambda x, y: {"type": "pointerMove", "duration": 60, "x": round(x), "y": round(y)}
+    press_, lift = {"type": "pointerDown", "button": 0}, {"type": "pointerUp", "button": 0}
+    song = lambda: invoke("view")["project"]
+    clip = lambda kind: [c for c in song()["song"]["clips"] if kind in c]
+    file = js("const r=document.querySelector('[data-file]').getBoundingClientRect();return [r.x+20,r.y+8]")
+    lanes = js("const v=document.querySelector('.timeline'),r=v.getBoundingClientRect();return [r.x,r.y,Number(v.dataset.zoom),Number(v.dataset.lane)]")
+    spot = lambda bar, lane, y: go(lanes[0] + bar * 3840 * lanes[2], lanes[1] + 24 + lane * lanes[3] + y)
+    tracks = len(song()["mixer"]["tracks"])
+    mouse([go(*file), press_, go(file[0] + 30, file[1] + 30), spot(1.4, 3, 30), lift])
+    check("dragging a loop onto a lane fits it to the tempo", [[c["lane"], c["start"] / 3840, c["length"] / 3840, c["audio"]["fit"] / 3840] for c in clip("audio")], [[3, 1, 2, 2]])
+    check("it gets a mixer track but stays out of the beat", [len(song()["mixer"]["tracks"]) - tracks, song()["channels"][-1]["timeline"]], [1, True])
+    mouse([spot(2, 3, 8), press_, lift])
+    check("its change of speed is shown", "95% speed, −0.9 st" in js("return document.querySelector('.clipTools').textContent"), True)
+    mouse([spot(2, -0.2, 0), press_, lift])
+    click("Split")
+    check("split cuts at the playhead", [[c["start"] / 3840, c["length"] / 3840, round(c["audio"]["offset"], 2)] for c in clip("audio")], [[1, 1, 0], [2, 1, 2.53]])
+    click("Add automation")
+    click("Master volume")
+    a = clip("automation")[0]
+    check("automation starts at the playhead's bar", [a["start"] / 3840, a["length"] / 3840, a["automation"]["target"]["type"]], [2, 4, "master"])
+    mouse([spot(4, a["lane"], 40), press_, spot(4, a["lane"], lanes[3] - 4), lift])
+    points = clip("automation")[0]["automation"]["points"]
+    check("dragging the line shapes it", [len(points), points[1]["tick"] / 3840, points[1]["value"] < 0.1], [3, 2, True])
+    check("the fader is marked as automated", js("return !!document.querySelector('.master .automatable.on')"), True)
+    click("Play")
+    time.sleep(1)
+    check("audio plays", any(x > 0 for x in invoke("transport")["tracks"]), True)
+    if len(sys.argv) > 5:
+        Path(sys.argv[5]).write_bytes(base64.b64decode(call("GET", f"/session/{session}/screenshot")))
+    click("Stop")
+    invoke("undo")
+    check("undo removes only the last point", len(clip("automation")[0]["automation"]["points"]), 2)
     check("no error is shown", js("return document.querySelectorAll('.error').length"), 0)
     if len(sys.argv) > 1:
         Path(sys.argv[1]).write_bytes(base64.b64decode(call("GET", f"/session/{session}/screenshot")))
 finally:
     if session:
         try:
-            js("arguments[0]===null?localStorage.removeItem('panels'):localStorage.setItem('panels',arguments[0])", layout)
+            js("['panels','folder'].forEach((k,i)=>arguments[0][i]===null?localStorage.removeItem(k):localStorage.setItem(k,arguments[0][i]))", layout)
             time.sleep(1)
         except Exception as e:
             print("could not restore the panel layout:", e)
@@ -230,4 +274,6 @@ finally:
         except Exception as e:
             print("could not close the session:", e)
     driver.terminate()
+    if folder:
+        shutil.rmtree(folder)
 sys.exit(check.failed)

@@ -9,6 +9,8 @@ const VOICES: usize = 128;
 /// Mixer tracks past this many play but have no meter.
 const METERS: usize = 256;
 const QUEUE: usize = 64;
+/// Frames between updates of automated controls.
+const AUTOMATION_BLOCK: usize = 64;
 /// Fade for a voice that is cut short.
 const FADE_SECONDS: f32 = 0.004;
 /// How long a previewed synth note is held.
@@ -141,6 +143,12 @@ pub struct Renderer {
     played: f64,
     cursor: usize,
     started: u64,
+    /// Where playback last jumped to; audio clips fade in from there.
+    entered: f64,
+    /// Position and level of audio clips fading out where playback was before a jump.
+    leaving: Option<(f64, f32)>,
+    /// A replaced plan with audio clips still fading out: its position and level.
+    retiring: Option<(Box<Plan>, f64, f32)>,
 }
 
 pub fn new(rate: u32) -> (Controller, Renderer) {
@@ -160,6 +168,9 @@ pub fn new(rate: u32) -> (Controller, Renderer) {
         played: -1.0,
         cursor: 0,
         started: 0,
+        entered: -1.0,
+        leaving: None,
+        retiring: None,
     };
     (Controller { messages, garbage: garbage_rx, status }, renderer)
 }
@@ -167,14 +178,15 @@ pub fn new(rate: u32) -> (Controller, Renderer) {
 impl Renderer {
     /// Fills `out`. Real-time safe.
     pub fn process(&mut self, out: &mut [Frame]) {
-        // A plan is only accepted when there is room to hand the old one back.
-        while self.garbage.slots() > 0 {
+        // A plan is only accepted when there is room to hand back the old one and one still fading.
+        while self.garbage.slots() > 1 {
             match self.messages.pop() {
                 Ok(m) => self.handle(m),
                 Err(_) => break,
             }
         }
-        for chunk in out.chunks_mut(BLOCK) {
+        let automated = self.playing && self.plan.as_ref().is_some_and(|p| p.automated());
+        for chunk in out.chunks_mut(if automated { AUTOMATION_BLOCK } else { BLOCK }) {
             self.block(chunk);
         }
         let peak = out.iter().fold([0.0f32; 2], |p, f| [p[0].max(f[0].abs()), p[1].max(f[1].abs())]);
@@ -189,9 +201,14 @@ impl Renderer {
     fn handle(&mut self, m: Message) {
         match m {
             Message::Plan(mut plan) => {
-                if let Some(old) = self.plan.take() {
-                    plan.inherit(&old);
-                    let _ = self.garbage.push(old);
+                if let Some(mut old) = self.plan.take() {
+                    plan.inherit(&mut old, self.playing.then_some(self.position));
+                    self.discard();
+                    if self.playing && !old.clips.is_empty() {
+                        self.retiring = Some((old, self.position, 1.0));
+                    } else {
+                        let _ = self.garbage.push(old);
+                    }
                 }
                 if self.position >= plan.length {
                     self.position %= plan.length;
@@ -200,10 +217,16 @@ impl Renderer {
                 self.cursor = plan.events.partition_point(|e| e.tick <= self.played);
                 self.plan = Some(plan);
             }
-            Message::Play => self.playing = true,
+            Message::Play => {
+                if let Some(p) = self.plan.as_mut().filter(|p| !self.playing && p.automated()) {
+                    p.automate(Some(self.position));
+                    p.settle();
+                }
+                self.playing = true;
+            }
             Message::Stop => {
-                self.playing = false;
                 self.jump(0.0);
+                self.playing = false;
                 self.release_all();
             }
             Message::Seek(tick) => {
@@ -232,7 +255,18 @@ impl Renderer {
         }
     }
 
+    /// Hands a faded plan back to the control thread, which frees it.
+    fn discard(&mut self) {
+        if let Some((plan, ..)) = self.retiring.take() {
+            let _ = self.garbage.push(plan);
+        }
+    }
+
     fn jump(&mut self, tick: f64) {
+        if self.playing {
+            self.leaving = Some((self.position, 1.0));
+        }
+        self.entered = tick;
         self.position = tick;
         self.played = -1.0;
         self.cursor = self.plan.as_ref().map_or(0, |p| p.events.partition_point(|e| e.tick < tick));
@@ -275,6 +309,9 @@ impl Renderer {
         self.preview[..frames].fill([0.0; 2]);
         let glide = 1.0 - (-(frames as f32) / (GLIDE_SECONDS * self.rate as f32)).exp();
         if let Some(plan) = &mut self.plan {
+            if plan.automated() {
+                plan.automate(self.playing.then_some(self.position));
+            }
             for b in &mut plan.buses {
                 b.buffer[..frames].fill([0.0; 2]);
                 b.gain.prepare(glide);
@@ -288,8 +325,14 @@ impl Renderer {
         while at < frames {
             let n = self.advance(frames - at);
             self.mix_voices(at, at + n, frames);
+            if let Some(plan) = self.plan.as_mut().filter(|_| self.playing) {
+                let tick = self.position - n as f64 * plan.speed / self.rate;
+                let edge = Edge::Playing { entered: self.entered };
+                mix_clips(plan, at..at + n, frames, tick, self.rate, edge);
+            }
             at += n;
         }
+        self.mix_leaving(frames);
 
         out.copy_from_slice(&self.preview[..frames]);
         if let Some(plan) = &mut self.plan {
@@ -334,6 +377,7 @@ impl Renderer {
             self.position = (self.position - length).max(0.0);
             self.played = -1.0;
             self.cursor = 0;
+            self.entered = -1.0;
         }
         while let Some((id, source, velocity, pitch, length)) = self.plan.as_ref().and_then(|p| {
             let e = p.events.get(self.cursor).filter(|e| e.tick <= self.position + tolerance)?;
@@ -351,6 +395,37 @@ impl Renderer {
         let n = (((next - self.position) / per_frame - 1e-4).ceil() as usize).clamp(1, limit);
         self.position += n as f64 * per_frame;
         n
+    }
+
+    /// Fades out audio clips that a jump or an edit cut off.
+    fn mix_leaving(&mut self, frames: usize) {
+        let fall = frames as f32 / (FADE_SECONDS * self.rate as f32);
+        if let (Some((tick, level)), Some(plan)) = (&mut self.leaving, &mut self.plan) {
+            mix_clips(plan, 0..frames, frames, *tick, self.rate, Edge::Leaving { level: *level });
+            *tick += frames as f64 * plan.speed / self.rate;
+            *level -= fall;
+            if *level <= 0.0 {
+                self.leaving = None;
+            }
+        }
+        let Some((plan, tick, level)) = &mut self.retiring else { return };
+        for b in &mut plan.buses {
+            b.buffer[..frames].fill([0.0; 2]);
+        }
+        mix_clips(plan, 0..frames, frames, *tick, self.rate, Edge::Leaving { level: *level });
+        for (index, b) in plan.buses.iter().enumerate() {
+            // The master volume is applied to previews later.
+            let gain = if index == 0 { [1.0; 2] } else { b.gain.now };
+            for (o, x) in self.preview.iter_mut().zip(&b.buffer[..frames]) {
+                o[0] += x[0] * gain[0];
+                o[1] += x[1] * gain[1];
+            }
+        }
+        *tick += frames as f64 * plan.speed / self.rate;
+        *level -= fall;
+        if *level <= 0.0 && self.garbage.slots() > 0 {
+            self.discard();
+        }
     }
 
     fn mix_voices(&mut self, from: usize, to: usize, frames: usize) {
@@ -404,6 +479,63 @@ impl Renderer {
             };
             if v.level == 0.0 || ended {
                 *slot = None;
+            }
+        }
+    }
+}
+
+/// How audio clips start and stop within a stretch of output.
+#[derive(Clone, Copy)]
+enum Edge {
+    Playing { entered: f64 },
+    /// Falling to silence from `level`.
+    Leaving { level: f32 },
+}
+
+/// Mixes the audio clips heard from `tick` on into `range` of the block.
+fn mix_clips(plan: &mut Plan, range: std::ops::Range<usize>, frames: usize, tick: f64, rate: f64, edge: Edge) {
+    let per_frame = plan.speed / rate;
+    let fade = 1.0 / (FADE_SECONDS * rate as f32);
+    for c in &mut plan.clips {
+        // The first output frame at or after a tick, with the same tolerance that notes have.
+        let index = |t: f64| ((t - tick) / per_frame - 1e-4).ceil().clamp(0.0, range.len() as f64) as usize;
+        let (first, last) = (index(c.start), index(c.end));
+        if first >= last || (c.level == 0.0 && c.target == 0.0) {
+            continue;
+        }
+        let channel = &plan.channels[c.channel];
+        let buffer = &mut plan.buses[channel.bus].buffer[range.clone()];
+        let step = c.step * per_frame;
+        let mut position = c.frame_at(tick + first as f64 * per_frame);
+        let length = c.sample.frames.len() as f64;
+        // A clip that starts with its sample keeps its attack; one that starts partway needs a fade.
+        let from = match edge {
+            Edge::Playing { entered } if entered > c.start => Some(entered),
+            Edge::Playing { .. } if c.from > 0.0 && !c.joined[0] => Some(c.start),
+            _ => None,
+        };
+        for (i, o) in buffer.iter_mut().enumerate().take(last).skip(first) {
+            let now = tick + i as f64 * per_frame;
+            let since = |t: f64| ((now - t) / per_frame) as f32 * fade;
+            let mut k = c.level;
+            if let Some(from) = from {
+                k *= since(from).clamp(0.0, 1.0);
+            }
+            if !c.joined[1] {
+                k *= (-since(c.end)).clamp(0.0, 1.0);
+            }
+            if let Edge::Leaving { level } = edge {
+                k *= (level - i as f32 * fade).max(0.0);
+            } else if c.level != c.target {
+                c.level += (c.target - c.level).clamp(-fade, fade);
+            }
+            let x = if c.looped { c.sample.read_looped(position) } else { c.sample.read(position) };
+            let g = channel.gain.at((range.start + i) as f32 / frames as f32);
+            o[0] += x[0] * g[0] * k;
+            o[1] += x[1] * g[1] * k;
+            position += step;
+            if c.looped && position >= length {
+                position %= length;
             }
         }
     }

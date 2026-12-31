@@ -40,6 +40,9 @@ pub struct Channel {
     pub gain: f32,
     pub pan: f32,
     pub muted: bool,
+    /// Holds audio for clips in the song, so it is not offered in patterns.
+    #[serde(default)]
+    pub timeline: bool,
     /// Mixer track this channel plays through. `None` goes straight to master.
     pub track: Option<Id>,
 }

@@ -3,9 +3,9 @@
 An open-source beat-making studio for Linux, with a Rust audio engine. It has its own design, instruments
 and sounds. The name will change before release, because another open-source project already uses it.
 
-**Working now:** step sequencer with per-step velocity, patterns, swing, a synthesized boom bap kit, WAV
-browser, auto-routed mixer, undo, save and open.
-**Next:** piano roll and synth, arrangement, effects and export, crash recovery, recording.
+**Working now:** step sequencer, piano roll, synth, MIDI and computer-keyboard recording, a synthesized boom bap
+kit, WAV browser, song arrangement with audio clips and automation, auto-routed mixer, undo, save and open.
+**Next:** effects and in-app export, crash recovery, audio recording.
 
 ## Build and run
 

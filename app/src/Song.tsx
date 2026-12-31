@@ -1,34 +1,48 @@
 import { type KeyboardEvent, type PointerEvent, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { BAR, clipAt, clipNotes, LANE, moveClip, resizeClip, RULER, uses } from './song'
-import { call, type Clip, edit, type Project, STEP, update } from './store'
-import { INK, patternColor } from './theme'
+import type { SoundDrop } from './Browser'
+import { allTargets, targetColor, targetName, targetText } from './controls'
+import { BAR, clipAt, clipNotes, HEAD, laneHeight, moveClip, partAt, passLength, refit, resizeClip, RULER, speedText, uses, valueAt, withPoint } from './song'
+import { call, type Clip, edit, type Point, type Project, STEP, update, useStore } from './store'
+import { channelColor, INK, patternColor } from './theme'
 import { onTransport } from './transport'
+import { Icon, Menu } from './ui'
+import { waveOf } from './waves'
 
 const GRIDS: Record<string, number> = { Bar: BAR, '1/2 bar': BAR / 2, Beat: BAR / 4, Step: STEP }
-type Drag = { kind: 'move' | 'resize'; clip: Clip; tick: number; lane: number }
+type Drag = { kind: 'move' | 'resize' | 'point'; clip: Clip; tick: number; lane: number }
 
-export function Song({ project, pattern }: { project: Project; pattern: number }) {
+export function Song({ project, pattern, bar }: { project: Project; pattern: number; bar: () => number }) {
   const { lanes, clips } = project.song
+  const { tempo } = project
   const view = useRef<HTMLDivElement>(null)
+  const frame = useRef<HTMLDivElement>(null)
   const canvas = useRef<HTMLCanvasElement>(null)
   const drag = useRef<Drag | null>(null)
   const live = useRef<Clip | null>(null)
   const playhead = useRef(0)
   const [width, setWidth] = useState(0)
+  const [space, setSpace] = useState(0)
   const [zoom, setZoom] = useState(0.02)
   const [grid, setGrid] = useState('Bar')
   const [chosen, setChosen] = useState<number | null>(null)
   /** A clip as it looks mid-drag, shown until the engine confirms it. */
   const [draft, setDraft] = useState<Clip | null>(null)
 
+  const LANE = laneHeight(space, lanes.length)
   const snap = GRIDS[grid]!
   const height = RULER + lanes.length * LANE
   const shown = draft ? clips.map((c) => (c.id === draft.id ? draft : c)) : clips
   const selected = shown.find((c) => c.id === chosen)
   const end = Math.max(...shown.map((c) => c.start + c.length), 0)
   const extent = (Math.ceil(end / BAR) + 16) * BAR
-  const shared = selected ? uses(clips, selected.pattern) : 0
-  const named = (id: number) => project.patterns.find((p) => p.id === id)
+  const shared = selected?.pattern ? uses(clips, selected.pattern) : 0
+  const named = (id?: number) => project.patterns.find((p) => p.id === id)
+
+  /** The automation point being dragged. */
+  const held = useRef<Point | null>(null)
+  const valueY = (lane: number, value: number) => RULER + lane * LANE + HEAD + 8 + (1 - value) * (LANE - HEAD - 17)
+  const pointAt = (c: Clip, tick: number, y: number) =>
+    c.automation?.points.find((q) => Math.hypot((c.start + q.tick - tick) * zoom, valueY(c.lane, q.value) - y) < 9)
 
   const draw = () => {
     const g = canvas.current?.getContext('2d')
@@ -54,10 +68,13 @@ export function Song({ project, pattern }: { project: Project; pattern: number }
     }
     for (const c of shown) {
       const p = named(c.pattern)
+      const sound = c.audio && project.channels.find((o) => o.id === c.audio!.channel)
       const left = x(c.start) + 1
       const wide = c.length * zoom - 2
-      if (!p || left > width || left + wide < 0) continue
+      if (left > width || left + wide < 0) continue
       const top = RULER + c.lane * LANE + 2
+      const color = c.automation ? targetColor(project, c.automation.target) : sound ? channelColor(sound.id) : patternColor(c.pattern ?? 0)
+      let name = p?.name ?? sound?.name ?? ''
       g.save()
       g.globalAlpha = lanes[c.lane]?.muted ? 0.35 : 1
       g.beginPath()
@@ -65,21 +82,65 @@ export function Song({ project, pattern }: { project: Project; pattern: number }
       g.clip()
       g.fillStyle = INK.raised
       g.fillRect(left, top, wide, LANE)
-      g.fillStyle = patternColor(c.pattern)
-      g.fillRect(left, top, wide, 16)
-      const notes = clipNotes(c, p)
-      const pitches = notes.map((n) => n.pitch)
-      const [low, high] = [Math.min(...pitches), Math.max(...pitches)]
-      for (const n of notes) {
-        const y = high === low ? 0.5 : (high - n.pitch) / (high - low)
-        g.fillRect(left + n.start * zoom, top + 20 + y * (LANE - 30), Math.max(1.5, n.length * zoom - 1), 2.5)
+      g.fillStyle = color
+      if (!c.automation) g.fillRect(left, top, wide, HEAD)
+      // Where the pattern or sample starts again.
+      const again: number[] = []
+      if (p) {
+        const notes = clipNotes(c, p)
+        const pitches = notes.map((n) => n.pitch)
+        const [low, high] = [Math.min(...pitches), Math.max(...pitches)]
+        for (const n of notes) {
+          const y = high === low ? 0.5 : (high - n.pitch) / (high - low)
+          g.fillRect(left + n.start * zoom, top + 20 + y * (LANE - 30), Math.max(1.5, n.length * zoom - 1), 2.5)
+        }
+        for (let t = p.steps * STEP; t < c.length; t += p.steps * STEP) again.push(t)
+        if (uses(clips, p.id) > 1) name = `⧉${uses(clips, p.id)}  ${name}`
       }
-      // Show where the pattern starts again.
+      if (c.audio) {
+        const wave = sound?.sample ? waveOf(sound.sample.hash, () => latest.current()) : []
+        const middle = top + HEAD + (LANE - 5 - HEAD) / 2
+        const pass = passLength(c.audio, tempo)
+        const parts = wave.length / (pass * zoom)
+        for (let px = Math.max(0, Math.floor(-left)); px < Math.min(wide, width - left); px++) {
+          const part = partAt(c.audio, px / zoom, tempo)
+          if (part === null) break
+          let peak = 0
+          for (let i = Math.floor(part * wave.length), end = i + Math.max(1, parts); i < end && i < wave.length; i++) peak = Math.max(peak, wave[i]!)
+          const tall = Math.max(0.5, Math.min(1, peak) * (LANE - HEAD - 11) / 2)
+          g.fillRect(left + px, middle - tall, 1, tall * 2)
+        }
+        if (c.audio.fit) for (let t = pass * (1 - c.audio.offset / c.audio.seconds); t < c.length; t += pass) again.push(t)
+      }
+      if (c.automation) {
+        const { points, target } = c.automation
+        const y = (v: number) => valueY(c.lane, v)
+        g.beginPath()
+        g.moveTo(left, y(valueAt(points, 0)))
+        for (const q of points) if (q.tick <= c.length) g.lineTo(left + q.tick * zoom, y(q.value))
+        g.lineTo(left + wide, y(valueAt(points, c.length)))
+        g.strokeStyle = color
+        g.lineWidth = 2
+        g.stroke()
+        g.lineTo(left + wide, top + LANE)
+        g.lineTo(left, top + LANE)
+        g.save()
+        g.globalAlpha *= 0.2
+        g.fill()
+        g.restore()
+        for (const q of points) if (q.tick <= c.length) {
+          g.beginPath()
+          g.arc(Math.min(left + wide - 3, Math.max(left + 3, left + q.tick * zoom)), y(q.value), 3.5, 0, 7)
+          g.fill()
+        }
+        g.fillRect(left, top, wide, HEAD)
+        name = targetName(project, target)
+        if (held.current && draft?.id === c.id) name += `: ${targetText(target, held.current.value)}`
+      }
       g.fillStyle = '#12171b99'
-      for (let t = p.steps * STEP; t < c.length; t += p.steps * STEP) g.fillRect(left + t * zoom, top, 1.5, LANE)
+      for (const t of again) g.fillRect(left + t * zoom, top, 1.5, LANE)
       g.fillStyle = INK.base
-      const count = uses(clips, c.pattern)
-      g.fillText(count > 1 ? `⧉${count}  ${p.name}` : p.name, left + 6, top + 12)
+      g.fillText(name, left + 6, top + 12)
       g.restore()
       if (c.id === chosen) {
         g.strokeStyle = INK.cream
@@ -96,8 +157,12 @@ export function Song({ project, pattern }: { project: Project; pattern: number }
   latest.current = draw
 
   useLayoutEffect(() => {
-    const watch = new ResizeObserver(() => setWidth(view.current?.clientWidth ?? 0))
+    const watch = new ResizeObserver(() => {
+      setWidth(view.current?.clientWidth ?? 0)
+      setSpace(frame.current?.clientHeight ?? 0)
+    })
     watch.observe(view.current!)
+    watch.observe(frame.current!)
     return () => watch.disconnect()
   }, [])
   useLayoutEffect(() => {
@@ -111,12 +176,34 @@ export function Song({ project, pattern }: { project: Project; pattern: number }
     latest.current()
   }), [])
 
-  const point = (e: PointerEvent) => {
+  const point = (e: { clientX: number; clientY: number }) => {
     const box = canvas.current!.getBoundingClientRect()
-    const y = e.clientY - box.top - RULER
-    return { tick: Math.max(0, (e.clientX - box.left + view.current!.scrollLeft) / zoom), lane: Math.floor(y / LANE), ruler: y < 0 }
+    const y = e.clientY - box.top
+    const lane = Math.floor((y - RULER) / LANE)
+    return { tick: Math.max(0, (e.clientX - box.left + view.current!.scrollLeft) / zoom), lane, y, ruler: y < RULER, head: y < RULER + lane * LANE + HEAD }
   }
+  const dropped = useRef((_: Event) => {})
+  dropped.current = (e) => {
+    const { path, x, y } = (e as CustomEvent<SoundDrop>).detail
+    const p = point({ clientX: x, clientY: y })
+    if (p.lane >= 0 && p.lane < lanes.length) void update('add_audio', { path, lane: p.lane, start: Math.floor(p.tick / snap) * snap })
+  }
+  useEffect(() => {
+    const target = view.current!
+    const drop = (e: Event) => dropped.current(e)
+    target.addEventListener('sounddrop', drop)
+    return () => target.removeEventListener('sounddrop', drop)
+  }, [])
   const atEdge = (c: Clip, tick: number) => (c.start + c.length - tick) * zoom < Math.min(8, (c.length * zoom) / 3)
+
+  /** Puts the held point where the pointer is. */
+  const place = (c: Clip, p: { tick: number; y: number }): Clip => {
+    const value = Math.max(0, Math.min(1, 1 - (p.y - valueY(c.lane, 1)) / (LANE - HEAD - 17)))
+    // Points stick to the clip's end, so a fade can finish exactly there.
+    const tick = Math.max(0, Math.min(c.length, Math.round((p.tick - c.start) / STEP) * STEP))
+    held.current = { tick, value }
+    return { ...c, automation: { ...c.automation!, points: withPoint(c.automation!.points, held.current) } }
+  }
 
   const down = async (e: PointerEvent<HTMLCanvasElement>) => {
     view.current!.focus({ preventScroll: true })
@@ -124,11 +211,28 @@ export function Song({ project, pattern }: { project: Project; pattern: number }
     const p = point(e)
     if (p.ruler) return void call('seek', { tick: Math.floor(p.tick / snap) * snap })
     const hit = clipAt(shown, p.tick, p.lane)
+    const inside = hit?.automation && !p.head
+    if (inside && e.button === 2) {
+      const gone = pointAt(hit, p.tick, p.y)
+      const points = hit.automation!.points.filter((q) => q !== gone)
+      if (gone && points.length) void edit({ type: 'setClip', clip: { ...hit, automation: { ...hit.automation!, points } } })
+      return
+    }
     if (e.button === 2) return void (hit && remove(hit.id))
+    if (inside) {
+      e.currentTarget.setPointerCapture(e.pointerId)
+      setChosen(hit.id)
+      const old = pointAt(hit, p.tick, p.y)
+      const rest = { ...hit, automation: { ...hit.automation!, points: hit.automation!.points.filter((q) => q !== old) } }
+      drag.current = { kind: 'point', clip: rest, tick: p.tick, lane: p.lane }
+      live.current = place(rest, p)
+      return setDraft(live.current)
+    }
+    if (hit?.audio && e.ctrlKey) return void split(hit, Math.round(p.tick / snap) * snap)
     if (hit) {
       e.currentTarget.setPointerCapture(e.pointerId)
       setChosen(hit.id)
-      void update('select_pattern', { pattern: hit.pattern })
+      if (hit.pattern) void update('select_pattern', { pattern: hit.pattern })
       drag.current = { kind: atEdge(hit, p.tick) ? 'resize' : 'move', clip: hit, tick: p.tick, lane: p.lane }
       return
     }
@@ -142,12 +246,16 @@ export function Song({ project, pattern }: { project: Project; pattern: number }
     if (drag.current) return e.buttons === 0 ? up() : track(e)
     const p = point(e)
     const hit = p.ruler ? undefined : clipAt(shown, p.tick, p.lane)
-    e.currentTarget.style.cursor = hit ? (atEdge(hit, p.tick) ? 'ew-resize' : 'grab') : p.ruler ? 'pointer' : 'copy'
+    e.currentTarget.style.cursor = hit?.automation && !p.head ? 'crosshair' : hit ? (atEdge(hit, p.tick) ? 'ew-resize' : 'grab') : p.ruler ? 'pointer' : 'copy'
   }
   const track = (e: PointerEvent) => {
     const d = drag.current
     if (!d) return
     const p = point(e)
+    if (d.kind === 'point') {
+      live.current = place(d.clip, p)
+      return setDraft(live.current)
+    }
     const ticks = Math.round((p.tick - d.tick) / snap) * snap
     const next = d.kind === 'move' ? moveClip(d.clip, ticks, p.lane - d.lane, lanes.length) : resizeClip(d.clip, ticks, snap)
     live.current = next
@@ -158,15 +266,20 @@ export function Song({ project, pattern }: { project: Project; pattern: number }
     const next = live.current
     drag.current = null
     live.current = null
+    held.current = null
     if (!d || !next) return
-    const changed = next.start !== d.clip.start || next.lane !== d.clip.lane || next.length !== d.clip.length
+    const changed = d.kind === 'point' || next.start !== d.clip.start || next.lane !== d.clip.lane || next.length !== d.clip.length
     const done = () => setDraft((c) => (c === next ? null : c))
     if (changed) void edit({ type: 'setClip', clip: next }).then(done)
     else done()
   }
 
   const remove = (clip: number) => void edit({ type: 'removeClip', clip })
-  const repeat = (c: Clip) => void edit({ type: 'addClip', lane: c.lane, pattern: c.pattern, start: c.start + c.length, length: c.length })
+  const repeat = (c: Clip) => void edit({ type: 'repeatClip', clip: c.id })
+  const split = (c: Clip, at: number) => {
+    if (at < c.start + STEP || at > c.start + c.length - STEP) useStore.setState({ error: 'To split a clip, click the bar numbers above it to put the playhead inside it, or Ctrl+click where you want the cut.' })
+    else void edit({ type: 'splitClip', clip: c.id, at })
+  }
   const onKey = (e: KeyboardEvent) => {
     if (!selected) return
     if (e.key === 'Delete' || e.key === 'Backspace') remove(selected.id)
@@ -181,21 +294,33 @@ export function Song({ project, pattern }: { project: Project; pattern: number }
         <label>Snap<select value={grid} onChange={(e) => setGrid(e.target.value)}>{Object.keys(GRIDS).map((n) => <option key={n}>{n}</option>)}</select></label>
         <label>Zoom<input type="range" aria-label="Zoom" min={0.006} max={0.12} step={0.002} value={zoom} onChange={(e) => setZoom(Number(e.target.value))} /></label>
         <button onClick={() => edit({ type: 'addLane' })}>+ Lane</button>
+        <Menu label="Add automation" content={allTargets(project).map((target) => ({
+          name: targetName(project, target), run: () => edit({ type: 'addAutomation', target, lane: null, start: bar(), length: 4 * BAR }),
+        }))}><Icon name="plus" />Automation</Menu>
       </div>
       {/* Always present, so selecting a clip cannot shift the timeline during a drag. */}
       <div className="clipTools">
         {!selected && <span className="hint">Select a clip to edit, repeat or remove it.</span>}
         {selected && <>
-          <button onClick={() => update('edit_pattern', { pattern: selected.pattern })}>Edit notes</button>
+          {selected.pattern && <button onClick={() => update('edit_pattern', { pattern: selected.pattern })}>Edit notes</button>}
+          {selected.audio && <select aria-label="Fit" title="Speeds the sound up or slows it down to last this long, as a sampler does" value={selected.audio.fit ?? ''}
+            onChange={(e) => edit({ type: 'setClip', clip: refit(selected, e.target.value ? Number(e.target.value) : null, tempo) })}>
+            <option value="">Original speed</option>
+            {[...new Set([BAR / 2, BAR, 2 * BAR, 4 * BAR, 8 * BAR, 16 * BAR, ...(selected.audio.fit ? [selected.audio.fit] : [])])].sort((a, b) => a - b)
+              .map((t) => <option key={t} value={t}>Fit to {t === BAR / 2 ? '½ bar' : t === BAR ? '1 bar' : `${t / BAR} bars`}</option>)}
+          </select>}
+          {selected.audio && <button title="Cut at the playhead (or Ctrl+click the clip)" onClick={() => split(selected, Math.round(playhead.current / STEP) * STEP)}>Split</button>}
           <button title="Repeat straight after (Ctrl+D)" onClick={() => repeat(selected)}>Repeat clip</button>
           <button onClick={() => remove(selected.id)}>Remove clip</button>
-          {shared > 1 ? <>
+          {selected.audio && <span className="hint">{speedText(selected.audio, tempo)}</span>}
+          {selected.automation && <span className="hint">Click the line to add a point, drag to shape it, right-click a point to delete it.</span>}
+          {selected.pattern && (shared > 1 ? <>
             <button className="on" onClick={() => edit({ type: 'makeUnique', clip: selected.id })}>Make unique</button>
             <span className="linked">⧉ {shared} clips share these notes. Editing one changes them all.</span>
-          </> : <span className="hint">Only this clip uses these notes.</span>}
+          </> : <span className="hint">Only this clip uses these notes.</span>)}
         </>}
       </div>
-      <div className="arrange">
+      <div className="arrange" ref={frame}>
         <div className="lanes" style={{ paddingTop: RULER }}>
           {lanes.map((l, i) => (
             <div key={i} className={l.muted ? 'muted' : ''} style={{ height: LANE }}>
@@ -205,13 +330,13 @@ export function Song({ project, pattern }: { project: Project; pattern: number }
             </div>
           ))}
         </div>
-        <div className="timeline" ref={view} tabIndex={0} aria-label="Song timeline" data-zoom={zoom} onScroll={draw} onKeyDown={onKey}>
+        <div className="timeline" ref={view} tabIndex={0} aria-label="Song timeline" data-zoom={zoom} data-lane={LANE} onScroll={draw} onKeyDown={onKey}>
           <canvas ref={canvas} style={{ width, height }} onPointerDown={down} onPointerMove={move} onPointerCancel={up}
             onPointerUp={(e) => { track(e); up() }} onLostPointerCapture={up} onContextMenu={(e) => e.preventDefault()} />
           <div style={{ width: extent * zoom, height: 1 }} />
         </div>
       </div>
-      <p className="hint">Click a lane to place the chosen pattern · drag to move · drag the right edge to loop · right-click to remove · click bar numbers to jump</p>
+      <p className="hint">Click a lane to place the chosen pattern · drag to move · drag the right edge to loop · right-click to remove · click bar numbers to jump · Ctrl+click audio to split it</p>
     </section>
   )
 }

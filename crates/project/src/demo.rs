@@ -1,5 +1,5 @@
 use crate::Bank;
-use model::{BAR, Command, EditError, Note, Project, ROOT_PITCH, STEP};
+use model::{BAR, Clip, Command, Content, EditError, Note, Project, ROOT_PITCH, STEP, Target};
 use std::error::Error;
 
 /// An empty pattern with the starter kit loaded.
@@ -67,6 +67,11 @@ pub fn demo(bank: &mut Bank) -> Result<Project, Box<dyn Error>> {
     }
     for (lane, pattern, start, bars) in [(0, intro, 0, 2), (1, 1, 2, 8), (0, intro, 10, 2)] {
         p.apply(&Command::AddClip { lane, pattern, start: start * BAR, length: bars * BAR })?;
+    }
+    // Fade out over the last two bars.
+    p.apply(&Command::AddAutomation { target: Target::Master, lane: Some(2), start: 10 * BAR, length: 2 * BAR })?;
+    if let Some(Clip { content: Content::Automation(a), .. }) = p.song.clips.last_mut() {
+        a.points[1].value = 0.0;
     }
     Ok(p)
 }

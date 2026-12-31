@@ -229,3 +229,144 @@ fn track_meters_follow_their_own_track() {
     assert!((peaks[0] - 0.5).abs() < 0.01 && peaks[1] == 0.0, "{peaks:?}");
     assert_eq!(c.status.take_track_peaks(2), [0.0, 0.0]);
 }
+
+/// A project whose only sound is an audio clip, with everything at unity gain.
+fn audio(start: u32, length: u32, seconds: f64, fit: Option<u32>) -> Project {
+    let mut p = Project::default();
+    let sample = SampleRef { hash: "x".into(), name: "x".into() };
+    p.apply(&AddAudio { name: "Loop".into(), sample, seconds, fit, lane: None, start, length }).unwrap();
+    p.apply(&SetChannelGain { channel: p.channels[0].id, gain: 1.0 }).unwrap();
+    p.apply(&SetMasterGain { gain: 1.0 }).unwrap();
+    p
+}
+
+fn song(p: &Project, s: &Arc<Sample>) -> Plan {
+    Plan::compile(p, Scene::Song, |_| Some(s.clone())).unwrap()
+}
+
+/// Rises from 0 to 1, so the level tells which part of the sample is playing.
+fn ramp(frames: usize) -> Arc<Sample> {
+    Arc::new(Sample { rate: RATE, frames: (0..frames).map(|i| [i as f32 / frames as f32; 2]).collect() })
+}
+
+/// Adds a master volume clip that goes from one control position to another.
+fn fade(p: &mut Project, start: u32, from: f32, to: f32) {
+    p.apply(&AddAutomation { target: Target::Master, lane: None, start, length: BAR }).unwrap();
+    let mut clip = p.song.clips.last().unwrap().clone();
+    let Content::Automation(a) = &mut clip.content else { panic!() };
+    (a.points[0].value, a.points[1].value) = (from, to);
+    p.apply(&SetClip { clip }).unwrap();
+}
+
+#[test]
+fn audio_clips_start_on_the_exact_frame_and_play_at_recorded_speed() {
+    // At 120 BPM a bar is 96,000 frames.
+    let s = ramp(48_000);
+    let out = render_offline(song(&audio(BAR, BAR, 1.0, None), &s), RATE, 1);
+    assert!(out[..96_000].iter().all(|f| f[0] == 0.0));
+    for i in [1, 1000, 47_000] {
+        assert!((out[96_000 + i][0] - s.frames[i][0]).abs() < 1e-4, "{i}");
+    }
+    assert!(out[96_000 + 48_010..].iter().all(|f| f[0].abs() < 1e-4));
+}
+
+#[test]
+fn fitted_audio_changes_speed_and_repeats() {
+    // One second made to last a bar, which is two seconds, then repeated.
+    let out = render_offline(song(&audio(0, BAR * 2, 1.0, Some(BAR)), &ramp(48_000)), RATE, 1);
+    for (at, level) in [(24_000, 0.25), (72_000, 0.75), (96_000 + 24_000, 0.25)] {
+        assert!((out[at][0] - level).abs() < 1e-3, "{at}: {}", out[at][0]);
+    }
+}
+
+#[test]
+fn seeking_into_a_clip_plays_the_right_part_of_it() {
+    let (mut c, mut r) = new(RATE);
+    c.set_plan(song(&audio(0, BAR, 2.0, None), &ramp(96_000))).unwrap();
+    c.seek(BAR as f64 / 2.0).unwrap();
+    c.play().unwrap();
+    let mut out = vec![[0.0; 2]; 2000];
+    r.process(&mut out);
+    assert!(out[0][0] < 0.01, "fades in, so it does not click");
+    assert!((out[1000][0] - 49_000.0 / 96_000.0).abs() < 1e-3);
+}
+
+#[test]
+fn splitting_a_clip_does_not_change_the_sound() {
+    let mut p = audio(0, BAR * 2, 1.7, Some(BAR));
+    let s = Arc::new(Sample { rate: RATE, frames: (0..81_600).map(|i| [(i as f32 * 0.05).sin(); 2]).collect() });
+    let whole = render_offline(song(&p, &s), RATE, 1);
+    p.apply(&SplitClip { clip: p.song.clips[0].id, at: BAR + STEP }).unwrap();
+    let split = render_offline(song(&p, &s), RATE, 1);
+    let worst = whole.iter().zip(&split).map(|(a, b)| (a[0] - b[0]).abs()).fold(0.0, f32::max);
+    assert!(worst < 1e-3, "{worst}");
+}
+
+#[test]
+fn stopping_seeking_muting_and_deleting_audio_do_not_click() {
+    let p = audio(0, BAR, 2.0, None);
+    let s = sample(96_000);
+    // A click is a big jump between neighbouring frames.
+    let act = |f: &dyn Fn(&mut engine::Controller)| {
+        let (mut c, mut r) = new(RATE);
+        c.set_plan(song(&p, &s)).unwrap();
+        c.play().unwrap();
+        let mut out = vec![[0.0; 2]; 4000];
+        r.process(&mut out[..2000]);
+        f(&mut c);
+        out[2000..].chunks_mut(256).for_each(|b| r.process(b));
+        let jump = out[1000..].windows(2).map(|w| (w[1][0] - w[0][0]).abs()).fold(0.0, f32::max);
+        (jump, out[3999][0])
+    };
+    let mut muted = p.clone();
+    muted.apply(&SetLaneMuted { lane: 0, muted: true }).unwrap();
+    let mut gone = p.clone();
+    gone.apply(&RemoveClip { clip: p.song.clips[0].id }).unwrap();
+    let results = [
+        ("stop", act(&|c| c.stop().unwrap()), 0.0),
+        ("seek", act(&|c| c.seek(BAR as f64 / 2.0).unwrap()), 1.0),
+        ("mute", act(&|c| c.set_plan(song(&muted, &s)).unwrap()), 0.0),
+        ("delete", act(&|c| c.set_plan(song(&gone, &s)).unwrap()), 0.0),
+        ("same", act(&|c| c.set_plan(song(&p, &s)).unwrap()), 1.0),
+        ("pattern", act(&|c| c.set_plan(plan(&p, &s)).unwrap()), 0.0),
+    ];
+    for (name, (jump, end), wanted) in results {
+        assert!(jump < 0.02, "{name} jumps by {jump}");
+        assert!((end - wanted).abs() < 1e-3, "{name} ends at {end}");
+    }
+}
+
+#[test]
+fn automation_moves_a_control_then_leaves_it_there() {
+    let mut p = audio(0, BAR * 4, 8.0, None);
+    fade(&mut p, BAR, 0.0, 0.5);
+    let out = render_offline(song(&p, &sample(384_000)), RATE, 1);
+    // Half of the fader's travel is a gain of 0.75. Before the clip, the fader's own setting holds.
+    for (at, level) in [(48_000, 1.0), (96_000 + 48_000, 0.375), (192_000 + 48_000, 0.75)] {
+        assert!((out[at][0] - level).abs() < 0.01, "{at}: {}", out[at][0]);
+    }
+}
+
+#[test]
+fn a_song_can_fade_in_from_silence() {
+    let mut p = audio(0, BAR, 2.0, None);
+    fade(&mut p, 0, 0.0, 0.5);
+    let out = render_offline(song(&p, &sample(96_000)), RATE, 1);
+    assert!(out[..100].iter().all(|f| f[0] < 0.01), "{}", out[0][0]);
+}
+
+#[test]
+fn audio_and_automation_never_allocate_while_playing() {
+    let mut p = audio(0, BAR, 2.0, Some(BAR));
+    p.apply(&AddAutomation { target: Target::TrackPan { track: p.mixer.tracks[0].id }, lane: None, start: 0, length: BAR }).unwrap();
+    let s = ramp(96_000);
+    let (mut c, mut r) = new(RATE);
+    let mut out = vec![[0.0; 2]; 256];
+    c.play().unwrap();
+    for i in 0..40 {
+        c.set_plan(if i % 3 == 0 { plan(&p, &s) } else { song(&p, &s) }).unwrap();
+        c.seek((i * 90) as f64).unwrap();
+        assert_no_alloc(|| r.process(&mut out));
+        assert_no_alloc(|| r.process(&mut out));
+    }
+}

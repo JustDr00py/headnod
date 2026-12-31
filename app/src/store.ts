@@ -10,9 +10,16 @@ export interface Synth {
   wave: Wave; detune: number; sub: number; noise: number; cutoff: number; resonance: number
   sweep: number; sweep_decay: number; attack: number; decay: number; sustain: number; release: number
 }
-export interface Channel { synth: Synth | null; id: number; name: string; sample: { hash: string; name: string } | null; gain: number; pan: number; muted: boolean; track: number | null }
+export interface Channel { synth: Synth | null; id: number; name: string; sample: { hash: string; name: string } | null; gain: number; pan: number; muted: boolean; timeline: boolean; track: number | null }
 export interface Pattern { id: number; name: string; steps: number; notes: Record<string, Note[]> }
-export interface Clip { id: number; lane: number; pattern: number; start: number; length: number }
+export interface Audio { channel: number; seconds: number; offset: number; fit: number | null }
+export interface Point { tick: number; value: number }
+export type Target =
+  | { type: 'master' }
+  | { type: 'trackGain' | 'trackPan'; track: number }
+  | { type: 'synth'; channel: number; setting: Exclude<keyof Synth, 'wave'> }
+/** Holds exactly one of a pattern, audio or automation. */
+export interface Clip { id: number; lane: number; start: number; length: number; pattern?: number; audio?: Audio; automation?: { target: Target; points: Point[] } }
 export interface Track { id: number; name: string; gain: number; pan: number; muted: boolean; solo: boolean }
 export interface Project { name: string; tempo: number; swing: number; channels: Channel[]; patterns: Pattern[]; song: { lanes: { name: string; muted: boolean }[]; clips: Clip[] }; mixer: { master_gain: number; tracks: Track[] } }
 export interface View {
@@ -40,7 +47,10 @@ export type Command =
   | { type: 'removePattern'; pattern: number }
   | { type: 'setPatternSteps'; pattern: number; steps: number }
   | { type: 'addClip'; lane: number; pattern: number; start: number; length: number }
+  | { type: 'addAutomation'; target: Target; lane: number | null; start: number; length: number }
   | { type: 'setClip'; clip: Clip }
+  | { type: 'repeatClip'; clip: number }
+  | { type: 'splitClip'; clip: number; at: number }
   | { type: 'removeClip'; clip: number }
   | { type: 'makeUnique'; clip: number }
   | { type: 'addLane' }
@@ -66,8 +76,8 @@ export function togglePanel(name: keyof Panels) {
   useStore.setState({ panels })
 }
 
-export const useStore = create<{ view: View | null; error: string | null; typing: boolean; panels: Panels }>(() => ({
-  view: null, error: null, typing: false, panels: { browser: (globalThis.innerWidth ?? 0) >= 1200, mixer: true, synth: true, ...saved() },
+export const useStore = create<{ view: View | null; error: string | null; typing: boolean; panels: Panels; automate: { target: Target; x: number; y: number } | null }>(() => ({
+  view: null, error: null, typing: false, automate: null, panels: { browser: (globalThis.innerWidth ?? 0) >= 1200, mixer: true, synth: true, ...saved() },
 }))
 
 /** Calls the backend, showing any failure to the user. */

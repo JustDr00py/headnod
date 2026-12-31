@@ -1,5 +1,5 @@
 use crate::project::*;
-use crate::song::{Clip, Lane, MAX_LANES};
+use crate::song::{Audio, Automation, Clip, Content, Point, Target};
 use crate::synth::Synth;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -37,7 +37,15 @@ pub enum Command {
     /// Sets one sequencer step, or clears it when `velocity` is `None`.
     SetStep { pattern: Id, channel: Id, step: u32, velocity: Option<f32> },
     AddClip { lane: usize, pattern: Id, start: u32, length: u32 },
-    /// Moves or resizes the clip with the same id.
+    /// Puts audio on the timeline with its own mixer track, which clips of the same audio share.
+    AddAudio { name: String, sample: SampleRef, seconds: f64, fit: Option<u32>, lane: Option<usize>, start: u32, length: u32 },
+    /// Adds a flat line at the control's current value.
+    AddAutomation { target: Target, lane: Option<usize>, start: u32, length: u32 },
+    /// Copies a clip to straight after it.
+    RepeatClip { clip: Id },
+    /// Cuts an audio clip in two at a tick of the song.
+    SplitClip { clip: Id, at: u32 },
+    /// Replaces the clip with the same id.
     SetClip { clip: Clip },
     RemoveClip { clip: Id },
     /// Gives a clip its own copy of its pattern, so editing it leaves the other clips alone.
@@ -56,6 +64,8 @@ pub enum EditError {
     Range(&'static str),
     #[error("a project needs at least one pattern")]
     LastPattern,
+    #[error("only audio clips can be split")]
+    NotAudio,
 }
 
 pub(crate) fn check(value: f32, min: f32, max: f32, what: &'static str) -> Result<f32, EditError> {
@@ -95,12 +105,25 @@ impl Project {
         Ok(id)
     }
 
-    fn add_channel(&mut self, name: &str, sample: Option<SampleRef>, synth: Option<Synth>) {
+    pub(crate) fn add_channel(&mut self, name: &str, sample: Option<SampleRef>, synth: Option<Synth>) -> Id {
         let (id, track) = (self.new_id(), self.new_id());
         self.mixer.tracks.push(Track { id: track, name: name.into(), gain: 1.0, pan: 0.0, muted: false, solo: false });
         self.channels.push(Channel {
-            id, name: name.into(), sample, synth, gain: 0.8, pan: 0.0, muted: false, track: Some(track),
+            id, name: name.into(), sample, synth, gain: 0.8, pan: 0.0, muted: false, timeline: false, track: Some(track),
         });
+        id
+    }
+
+    /// Also removes its mixer track if nothing else uses it.
+    pub(crate) fn remove_channel(&mut self, channel: Id) {
+        let track = self.channel(channel).and_then(|c| c.track);
+        self.channels.retain(|c| c.id != channel);
+        for p in &mut self.patterns {
+            p.notes.remove(&channel);
+        }
+        if !self.channels.iter().any(|c| c.track == track) {
+            self.mixer.tracks.retain(|t| Some(t.id) != track);
+        }
     }
 
     /// Applies one edit. On error the project is unchanged.
@@ -116,7 +139,9 @@ impl Project {
             }
             SetSwing { amount } => self.swing = check(*amount, 0.0, 1.0, "swing")?,
             SetMasterGain { gain } => self.mixer.master_gain = check(*gain, 0.0, 2.0, "gain")?,
-            AddChannel { name, sample } => self.add_channel(name, sample.clone(), None),
+            AddChannel { name, sample } => {
+                self.add_channel(name, sample.clone(), None);
+            }
             AddSynth { name, synth } => {
                 synth.check()?;
                 self.add_channel(name, None, Some(*synth));
@@ -126,14 +151,9 @@ impl Project {
                 self.channel_mut(*channel)?.synth = Some(*synth);
             }
             RemoveChannel { channel } => {
-                let track = self.channel_mut(*channel)?.track;
-                self.channels.retain(|c| c.id != *channel);
-                for p in &mut self.patterns {
-                    p.notes.remove(channel);
-                }
-                if !self.channels.iter().any(|c| c.track == track) {
-                    self.mixer.tracks.retain(|t| Some(t.id) != track);
-                }
+                self.channel_mut(*channel)?;
+                self.remove_channel(*channel);
+                self.prune();
             }
             RenameChannel { channel, name } => self.channel_mut(*channel)?.name = name.clone(),
             SetChannelSample { channel, sample } => self.channel_mut(*channel)?.sample = sample.clone(),
@@ -165,7 +185,7 @@ impl Project {
                     return Err(EditError::LastPattern);
                 }
                 self.patterns.retain(|p| p.id != *pattern);
-                self.song.clips.retain(|c| c.pattern != *pattern);
+                self.prune();
             }
             SetPatternSteps { pattern, steps } => {
                 if !(1..=MAX_STEPS).contains(steps) {
@@ -200,34 +220,44 @@ impl Project {
                 }
             }
             AddClip { lane, pattern, start, length } => {
-                let clip = Clip { id: self.next_id, lane: *lane, pattern: *pattern, start: *start, length: *length };
-                if !self.clip_fits(&clip) {
-                    return Err(EditError::Range("clip"));
-                }
-                self.new_id();
-                self.song.clips.push(clip);
+                self.place(Some(*lane), *start, *length, Content::Pattern(*pattern))?;
             }
+            AddAudio { name, sample, seconds, fit, lane, start, length } => {
+                // The channel is made before the clip can be checked, so work on a copy.
+                let mut next = self.clone();
+                let channel = next.timeline_channel(name, sample);
+                let audio = Audio { channel, seconds: *seconds, offset: 0.0, fit: *fit };
+                next.place(*lane, *start, *length, Content::Audio(audio))?;
+                *self = next;
+            }
+            AddAutomation { target, lane, start, length } => {
+                let value = target.to_position(self.control(target).ok_or(EditError::Range("control"))?);
+                let points = vec![Point { tick: 0, value }, Point { tick: (*length).max(1), value }];
+                self.place(*lane, *start, *length, Content::Automation(Automation { target: *target, points }))?;
+            }
+            RepeatClip { clip } => {
+                let c = self.clip_mut(*clip)?.clone();
+                self.place(Some(c.lane), c.start + c.length, c.length, c.content)?;
+            }
+            SplitClip { clip, at } => self.split(*clip, *at)?,
             SetClip { clip } => {
                 if !self.clip_fits(clip) {
                     return Err(EditError::Range("clip"));
                 }
-                *self.clip_mut(clip.id)? = *clip;
+                *self.clip_mut(clip.id)? = clip.clone();
+                self.prune();
             }
             RemoveClip { clip } => {
                 self.clip_mut(*clip)?;
                 self.song.clips.retain(|c| c.id != *clip);
+                self.prune();
             }
             MakeUnique { clip } => {
-                let pattern = self.clip_mut(*clip)?.pattern;
+                let Content::Pattern(pattern) = self.clip_mut(*clip)?.content else { return Err(EditError::Range("clip")) };
                 let copy = self.copy_pattern(pattern)?;
-                self.clip_mut(*clip)?.pattern = copy;
+                self.clip_mut(*clip)?.content = Content::Pattern(copy);
             }
-            AddLane => {
-                if self.song.lanes.len() >= MAX_LANES {
-                    return Err(EditError::Range("number of lanes"));
-                }
-                self.song.lanes.push(Lane::numbered(self.song.lanes.len() + 1));
-            }
+            AddLane => self.song.add_lane()?,
             SetLaneMuted { lane, muted } => {
                 self.song.lanes.get_mut(*lane).ok_or(EditError::Range("lane"))?.muted = *muted;
             }

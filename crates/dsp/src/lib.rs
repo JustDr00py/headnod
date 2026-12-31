@@ -19,20 +19,34 @@ impl Sample {
     /// Reads between frames with cubic Hermite interpolation; silent outside the sample.
     #[inline]
     pub fn read(&self, position: f64) -> Frame {
-        let i = position as usize;
-        let t = (position - i as f64) as f32;
-        let at = |k: usize| self.frames.get(k).copied().unwrap_or([0.0; 2]);
-        if t == 0.0 {
-            return at(i);
-        }
-        let (a, b, c, d) = (if i == 0 { [0.0; 2] } else { at(i - 1) }, at(i), at(i + 1), at(i + 2));
-        std::array::from_fn(|s| {
-            let c1 = 0.5 * (c[s] - a[s]);
-            let c2 = a[s] - 2.5 * b[s] + 2.0 * c[s] - 0.5 * d[s];
-            let c3 = 0.5 * (d[s] - a[s]) + 1.5 * (b[s] - c[s]);
-            ((c3 * t + c2) * t + c1) * t + b[s]
-        })
+        interpolate(position, |k| usize::try_from(k).ok().and_then(|k| self.frames.get(k)).copied().unwrap_or([0.0; 2]))
     }
+
+    /// Like `read`, but the sample repeats without a gap where it starts again.
+    #[inline]
+    pub fn read_looped(&self, position: f64) -> Frame {
+        let n = self.frames.len() as i64;
+        if n == 0 {
+            return [0.0; 2];
+        }
+        interpolate(position, |k| self.frames[k.rem_euclid(n) as usize])
+    }
+}
+
+#[inline]
+fn interpolate(position: f64, at: impl Fn(i64) -> Frame) -> Frame {
+    let i = position as i64;
+    let t = (position - i as f64) as f32;
+    if t == 0.0 {
+        return at(i);
+    }
+    let (a, b, c, d) = (at(i - 1), at(i), at(i + 1), at(i + 2));
+    std::array::from_fn(|s| {
+        let c1 = 0.5 * (c[s] - a[s]);
+        let c2 = a[s] - 2.5 * b[s] + 2.0 * c[s] - 0.5 * d[s];
+        let c3 = 0.5 * (d[s] - a[s]) + 1.5 * (b[s] - c[s]);
+        ((c3 * t + c2) * t + c1) * t + b[s]
+    })
 }
 
 /// Equal-power pan, unity at centre. `pan` runs from -1 (left) to 1 (right).
