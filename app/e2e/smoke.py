@@ -1,6 +1,6 @@
 """Drives the real app through WebKitWebDriver: painting, velocity, undo, playback, patterns, crash recovery.
 
-Usage: python3 -I app/e2e/smoke.py [steps.png] [roll.png] [synth.png] [song.png] [audio.png] [effects.png] [recover.png] [versions.png] [palette.png] [shared.png] [record.png] [takes.png] [hear.png] [sound.png] [drop.png] [layer.png] [layers.png] [instrument.png] [library.png] [shelf.png] [kit.png] [eq.png] [punch.png] [part.png] [font.png] [guide.png] [plugins.png] [yours.png] [pads.png] [chop.png] [synth.png]
+Usage: python3 -I app/e2e/smoke.py [steps.png] [roll.png] [synth.png] [song.png] [audio.png] [effects.png] [recover.png] [versions.png] [palette.png] [shared.png] [record.png] [takes.png] [hear.png] [sound.png] [drop.png] [layer.png] [layers.png] [instrument.png] [library.png] [shelf.png] [kit.png] [eq.png] [punch.png] [part.png] [font.png] [guide.png] [plugins.png] [yours.png] [pads.png] [chop.png] [external.png] [knob.png]
 (build the app first, the cli package for its demo project, and the example test_plugin of the plugins package; plays silently)
 """
 import threading
@@ -362,6 +362,34 @@ try:
             check("until it is lifted", [m[0] for m in what_it_gets(lambda: send_pads(176, 64, 0))], [130])
             check("the wheels move it", what_it_gets(lambda: (send_pads(224, 0, 96), send_pads(176, 1, 127))), [[226, 0, 96], [178, 1, 127]])
             what_it_gets(lambda: (send_pads(224, 0, 64), send_pads(176, 1, 0)))
+            right_click = lambda find: (js(find + ".dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:300,clientY:300}))"), time.sleep(0.2))
+            FADER = "[...document.querySelectorAll('.mixer .automatable')].find((e)=>e.querySelector('[aria-label=\"Kick volume\"]'))"
+            volume = lambda: round(invoke("view")["project"]["mixer"]["tracks"][0]["gain"], 2)
+            right_click(FADER)
+            click("Link a MIDI knob")
+            time.sleep(0.2)
+            check("linking asks for a knob", js("return document.querySelector('.popup')?.textContent"), "Turn a knob on your controller to link it to Kick volume.")
+            if len(sys.argv) > 32:
+                Path(sys.argv[32]).write_bytes(base64.b64decode(call("GET", f"/session/{session}/screenshot")))
+            send_pads(178, 21, 127)
+            time.sleep(0.4)
+            check("the first one that turns is linked", [js(f"return !!{FADER}.querySelector('i.linked')"), js("return !document.querySelector('.popup')"), invoke("view")["project"]["knobs"][0]["knob"]], [True, True, {"channel": 2, "number": 21}])
+            check("which is said until it is dismissed", js("return document.querySelector('.error.info span')?.textContent"), "The knob now moves Kick volume. It takes over once you turn it past where the control is.")
+            js("document.querySelector('.error.info button').click()")
+            old = volume()
+            send_pads(178, 21, 120)
+            time.sleep(0.2)
+            check("it does not make the volume jump", volume(), old)
+            for value in range(110, 19, -10):
+                send_pads(178, 21, value)
+            time.sleep(0.2)
+            check("but takes over when it gets there", volume(), round(20 / 127 * 1.5, 2))
+            click("Undo")
+            check("one undo takes the whole turn back", volume(), old)
+            right_click(FADER)
+            click("Unlink the MIDI knob")
+            time.sleep(0.3)
+            check("it can be unlinked", [invoke("view")["project"].get("knobs", []), js(f"return !!{FADER}.querySelector('i.linked')")], [[], False])
         finally:
             controller2.stdin.close()
             controller2.wait()
@@ -372,7 +400,7 @@ try:
                 break
             time.sleep(0.1)
         check("unplugging it is noticed", js("return document.querySelector('.instrument .hint').textContent"), "Connect it by USB and switch it on.")
-        for _ in range(12):
+        for _ in range(16):
             if invoke("view")["project"] == before_synth:
                 break
             click("Undo")
@@ -585,7 +613,7 @@ try:
         Path(sys.argv[6]).write_bytes(base64.b64decode(call("GET", f"/session/{session}/screenshot")))
     click("Bypass Reverb")
     check("an effect can be bypassed", chain()[0]["on"], False)
-    check("no error is shown", js("return document.querySelectorAll('.error').length"), 0)
+    check("no error is shown", js("return [...document.querySelectorAll('.error')].map((e)=>e.textContent)"), [])
     if len(sys.argv) > 1:
         Path(sys.argv[1]).write_bytes(base64.b64decode(call("GET", f"/session/{session}/screenshot")))
 
@@ -1441,7 +1469,7 @@ try:
     check("double-clicking a band removes it", eq()["values"]["on2"], 0)
     press("\ue00c")
     check("Escape closes the EQ", js("return document.querySelectorAll('.eq').length"), 0)
-    check("no error is shown at the end", js("return document.querySelectorAll('.error').length"), 0)
+    check("no error is shown at the end", js("return [...document.querySelectorAll('.error')].map((e)=>e.textContent)"), [])
 finally:
     if session:
         try:

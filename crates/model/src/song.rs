@@ -212,6 +212,16 @@ impl Target {
     }
 }
 
+impl Target {
+    /// Whether both are the same control, whatever a plugin says about it now.
+    pub fn is(&self, other: &Target) -> bool {
+        match (self, other) {
+            (Target::Plugin { owner: a, setting: x, .. }, Target::Plugin { owner: b, setting: y, .. }) => (a, x) == (b, y),
+            _ => self == other,
+        }
+    }
+}
+
 impl Lane {
     fn numbered(n: usize) -> Self {
         Self { name: format!("Lane {n}"), muted: false }
@@ -269,6 +279,11 @@ impl Project {
                 Some(p.values.get(setting).map_or(*default, |v| *v as f32).clamp(*min, *max))
             }
         }
+    }
+
+    /// Where a control is, from 0 to 1.
+    pub fn control_position(&self, target: &Target) -> Option<f32> {
+        self.control(target).map(|v| target.to_position(v))
     }
 
     pub(crate) fn clip_fits(&self, c: &Clip) -> bool {
@@ -403,6 +418,9 @@ impl Project {
         }
         // Removing a sound removes its mixer track, which may have been automated.
         self.drop_broken_clips();
+        let mut knobs = std::mem::take(&mut self.knobs);
+        knobs.retain(|l| self.control(&l.target).is_some());
+        self.knobs = knobs;
     }
 
     fn drop_broken_clips(&mut self) {

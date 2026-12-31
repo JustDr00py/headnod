@@ -638,3 +638,34 @@ fn external_synths_are_rows_like_others() {
     p.apply(&Command::ReplaceSound { channel, name: "Kick".into(), sample: SampleRef { hash: "x".into(), name: "Kick".into() } }).unwrap();
     assert_eq!(p.channels[0].external, None);
 }
+
+#[test]
+fn knobs_move_what_they_are_linked_to() {
+    let mut p = Project::default();
+    p.apply(&Command::AddSynth { name: "Bass".into(), synth: Synth::default() }).unwrap();
+    let (channel, track) = (p.channels[0].id, p.channels[0].track.unwrap());
+    p.apply(&Command::AddEffect { track: Some(track), kind: EffectKind::Drive }).unwrap();
+    let effect = p.mixer.tracks[0].effects[0].id;
+    let name = EffectKind::Drive.params()[0].name.to_string();
+    let targets = [
+        Target::Master, Target::TrackGain { track }, Target::TrackPan { track }, Target::Effect { effect, kind: EffectKind::Drive, name },
+        Target::Synth { channel, setting: SynthSetting::Cutoff },
+    ];
+    for (number, target) in targets.iter().enumerate() {
+        p.apply(&Command::LinkKnob { knob: MidiKnob { channel: 0, number: number as u8 }, target: target.clone() }).unwrap();
+        for position in [0.0, 0.3, 1.0] {
+            p.apply(&Command::TurnControl { target: target.clone(), position }).unwrap();
+            assert!((p.control_position(target).unwrap() - position).abs() < 1e-4, "{target:?}");
+        }
+        assert!(p.apply(&Command::TurnControl { target: target.clone(), position: f32::NAN }).is_err());
+    }
+    // A knob moves one control, and a control has one knob.
+    p.apply(&Command::LinkKnob { knob: MidiKnob { channel: 0, number: 0 }, target: targets[1].clone() }).unwrap();
+    assert_eq!(p.knobs.len(), 4);
+    p.apply(&Command::UnlinkKnob { target: targets[1].clone() }).unwrap();
+    assert_eq!(p.knobs.len(), 3);
+    p.apply(&Command::RemoveChannel { channel }).unwrap();
+    assert!(p.knobs.is_empty(), "their controls are gone");
+    let gone = Command::LinkKnob { knob: MidiKnob { channel: 0, number: 0 }, target: targets[1].clone() };
+    assert!(p.apply(&gone).is_err());
+}

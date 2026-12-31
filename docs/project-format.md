@@ -25,6 +25,9 @@ For one of the instruments in a SoundFont, the path goes on with its bank and pr
 Instruments can be very large, so they are not copied into the project.
 A `path` that starts with `library:/` is inside the Sound Library, wherever that is on this computer. `key` is the pitch that new steps use.
 
+`knobs` links knobs of a MIDI controller, by MIDI channel and controller number, to controls. The `target` is as in
+automation.
+
 A channel with `external` plays a synthesizer connected by MIDI: `port` is what the system calls it, and `channel` and
 `preset` count from 0.
 

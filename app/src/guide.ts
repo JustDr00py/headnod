@@ -130,6 +130,7 @@ export const GUIDE: Chapter[] = [
       ] },
       { title: 'Play it yourself', lines: [
         'A MIDI keyboard works as soon as you plug it in. It plays the sound that you clicked last.',
+        'To use the knobs and faders of a controller, right-click a control in Headnod, choose **Link a MIDI knob** and turn the one you want. It takes over once you turn it past where the control is, so that nothing jumps.',
         'Its sustain pedal, pitch wheel and mod wheel work too. The mod wheel adds vibrato. Notes are recorded as long as the pedal holds them, but wheel movements are not recorded.',
         'Without one, turn on **Keyboard** at the bottom. [[Z]] to [[M]] and [[Q]] to [[U]] play notes, and [[[]] and [[]]] change the octave.',
         'Press the red button, and what you play is added to the pattern. **Tidy timing** moves it onto the nearest step.',

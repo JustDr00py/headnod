@@ -4,7 +4,7 @@ use engine::external::Externals;
 use engine::midi::{self, Midi, MidiNote};
 use engine::record::{Input, Side, skip_frames};
 use engine::{Arrival, Look, Controller, Plan, Rack, Scene, Seen, Trouble};
-use model::{Audio, BAR, Command, Content, External, History, Id, Layout, MAX_SONG, MAX_TAKES, Note, PPQ, Part, Project, STEP, Takes, recorded_length, recorded_start, until_heard};
+use model::{Audio, BAR, Command, Content, External, History, Id, Layout, MAX_SONG, MAX_TAKES, MidiKnob, Note, PPQ, Part, Project, STEP, Takes, Target, recorded_length, recorded_start, until_heard};
 use project::{Bank, Recording, Unsaved, Version};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -162,6 +162,12 @@ pub struct Session {
     kept: HashSet<Key>,
     /// A keyboard's pitch and mod wheels.
     wheels: (f32, f32),
+    /// The control that the next knob is linked to.
+    linking: Option<Target>,
+    /// Where knobs are now, for those that turned since the last time and those before.
+    turned: HashMap<MidiKnob, f32>,
+    knobs: HashMap<MidiKnob, f32>,
+    last_turn: Option<Instant>,
     /// Synthesizers outside, once the app is ready to look for them, the rows that they play, and those that are connected.
     externals: Option<Externals>,
     outside: HashMap<Id, External>,
@@ -214,6 +220,8 @@ pub struct View {
     keyboards: Vec<String>,
     /// What the system calls the MIDI outputs that are connected.
     synths: Vec<String>,
+    /// The control that the next knob is linked to.
+    linking: Option<Target>,
     pads: PadSetup,
     can_undo: bool,
     can_redo: bool,
@@ -240,6 +248,12 @@ pub struct Found {
     project: Project,
     /// Seconds of a recording that was in progress.
     recording: Option<f64>,
+}
+
+/// Whether a knob moves a control that is at `at`. A knob that is somewhere else has to be turned past it first, so that
+/// nothing jumps.
+fn takes_over(at: f32, before: Option<f32>, now: f32) -> bool {
+    (now - at).abs() < 0.03 || before.is_some_and(|b| (b - at).abs() < 0.01 || (b < at) != (now < at))
 }
 
 /// Ticks that a sample was most likely played for, if a small change of speed makes it fit whole bars.
@@ -338,7 +352,7 @@ impl Session {
         };
         let mut s = Self {
             history: History::default(), output, sound, silent, path: None, audio_error, bank: Bank::default(), rack, heard: HashSet::new(), pattern: 1,
-            song: false, focus: None, held: HashMap::new(), pedal: false, kept: HashSet::new(), wheels: (0.0, 0.0), externals: None, outside: HashMap::new(), synths: vec![], waiting: vec![], pads: Pads::default(), struck: vec![], pieces: vec![], recording: false, input: None, taking: None, hear: None, cycle: None, metronome: false,
+            song: false, focus: None, held: HashMap::new(), pedal: false, kept: HashSet::new(), wheels: (0.0, 0.0), linking: None, turned: HashMap::new(), knobs: HashMap::new(), last_turn: None, externals: None, outside: HashMap::new(), synths: vec![], waiting: vec![], pads: Pads::default(), struck: vec![], pieces: vec![], recording: false, input: None, taking: None, hear: None, cycle: None, metronome: false,
             tidy: true, keyboards: vec![],
             saved: Project::default(), unsaved: vec![], unprotected: None, not_opened: None, revision: 0,
         };
@@ -386,6 +400,7 @@ impl Session {
             tidy: self.tidy,
             keyboards: self.keyboards.clone(),
             synths: self.synths.clone(),
+            linking: self.linking.clone(),
             pads: PadSetup { known: self.pads.keys.len(), learning: self.pads.learning.as_ref().map(Vec::len) },
             can_undo: self.history.can_undo(),
             can_redo: self.history.can_redo(),
@@ -595,6 +610,9 @@ impl Session {
                 self.wheels.0 = amount;
                 self.turn_wheels();
             }
+            Midi::Control { channel, number, value } if number != midi::PEDAL && (self.linking.is_some() || self.link(MidiKnob { channel, number }).is_some()) => {
+                self.turned.insert(MidiKnob { channel, number }, value);
+            }
             Midi::Control { number: midi::WHEEL, value, .. } => {
                 self.wheels.1 = value;
                 self.turn_wheels();
@@ -608,6 +626,41 @@ impl Session {
             Midi::Control { .. } => {}
         }
         Ok(false)
+    }
+
+    fn link(&self, knob: MidiKnob) -> Option<&Target> {
+        self.history.project().knobs.iter().find(|l| l.knob == knob).map(|l| &l.target)
+    }
+
+    /// The next knob that turns is linked to a control. `None` cancels that.
+    pub fn link_knob(&mut self, target: Option<Target>) -> View {
+        self.linking = target;
+        self.view()
+    }
+
+    /// Moves the controls whose knobs turned. They send a lot, so this is done for many messages at a time.
+    pub fn turn_knobs(&mut self) -> Result<bool, String> {
+        let mut changed = false;
+        for (knob, now) in std::mem::take(&mut self.turned) {
+            let before = self.knobs.insert(knob, now);
+            if let Some(target) = self.linking.take() {
+                self.edit(Command::LinkKnob { knob, target }, false)?;
+                changed = true;
+                continue;
+            }
+            let Some(target) = self.link(knob).cloned() else { continue };
+            let Some(at) = self.history.project().control_position(&target) else { continue };
+            if !takes_over(at, before, now) || at == now {
+                continue;
+            }
+            // Turning it again later is another step for undo.
+            if self.last_turn.replace(Instant::now()).is_none_or(|t| t.elapsed() > Duration::from_secs(1)) {
+                self.history.end_gesture();
+            }
+            self.edit(Command::TurnControl { target, position: now }, true)?;
+            changed = true;
+        }
+        Ok(changed)
     }
 
     fn turn_wheels(&mut self) {
@@ -1343,6 +1396,14 @@ mod tests {
             assert_eq!(Sound::load(&file), Sound { output: None, buffer: expected }, "{text}");
         }
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn knobs_take_over_without_a_jump() {
+        assert!(!takes_over(0.5, None, 0.9) && !takes_over(0.5, Some(0.9), 0.8));
+        assert!(takes_over(0.5, Some(0.9), 0.4) && takes_over(0.5, Some(0.1), 0.6), "turned past it");
+        assert!(takes_over(0.5, None, 0.52), "already there");
+        assert!(takes_over(0.5, Some(0.5), 0.9), "it moved it last, however fast it turns");
     }
 
     #[test]

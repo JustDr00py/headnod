@@ -1,5 +1,5 @@
 use crate::command::{EditError, check};
-use crate::{Effect, Plugin, Song, Synth};
+use crate::{Effect, Plugin, Song, Synth, Target};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -27,7 +27,23 @@ pub struct Project {
     #[serde(default)]
     pub song: Song,
     pub mixer: Mixer,
+    /// Knobs of a MIDI controller that move controls.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub knobs: Vec<Link>,
     pub next_id: Id,
+}
+
+/// A knob, fader or wheel of a MIDI controller, by its MIDI channel from 0 to 15 and its number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct MidiKnob {
+    pub channel: u8,
+    pub number: u8,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Link {
+    pub knob: MidiKnob,
+    pub target: Target,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -217,6 +233,7 @@ impl Default for Project {
             patterns: vec![Pattern { id: 1, name: "Pattern 1".into(), steps: 16, notes: BTreeMap::new() }],
             song: Song::default(),
             mixer: Mixer { master_gain: 0.8, tracks: vec![], effects: vec![] },
+            knobs: vec![],
             next_id: 2,
         }
     }

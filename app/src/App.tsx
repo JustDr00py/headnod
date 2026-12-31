@@ -37,6 +37,13 @@ import { Icon, Knob, Menu } from './ui'
 let playing = false
 /** Where the playhead was last seen in the song. */
 let songPosition = 0
+// Once a knob is linked, there is nothing more to choose.
+useStore.subscribe(({ view }, { view: before }) => {
+  const target = before?.linking
+  if (!target || !view || view.linking) return
+  if (view.project.knobs?.some((k) => sameTarget(k.target, target)))
+    useStore.setState({ automate: null, info: `The knob now moves ${targetName(view.project, target)}. It takes over once you turn it past where the control is.` })
+})
 const songBar = () => Math.floor(songPosition / BAR) * BAR
 const toggle = () => (playing ? update('stop') : call('play'))
 const create = (demo: boolean) => update('new_project', { demo })
@@ -222,6 +229,11 @@ export function App() {
   const beats = project.channels.filter((c) => !c.timeline)
   const addToSong = (path: string) => void update('add_audio', { path, lane: null, start: songBar() })
   const isAutomated = (target: Target) => project.song.clips.some((c) => c.automation && sameTarget(c.automation.target, target))
+  const isLinked = (target: Target) => !!project.knobs?.some((k) => sameTarget(k.target, target))
+  const closeControl = () => {
+    useStore.setState({ automate: null })
+    if (view.linking) void update('link_knob', { target: null })
+  }
   const showAutomation = async (target: Target) => {
     useStore.setState({ automate: null })
     if (!isAutomated(target)) await edit({ type: 'addAutomation', target, lane: null, start: songBar(), length: 4 * BAR })
@@ -316,11 +328,17 @@ export function App() {
       </main>
       {panels.guide && <Guide visit={visit} />}
       {panels.mixer && <Mixer project={project} />}
-      {automate && <div className="shade" onPointerDown={() => useStore.setState({ automate: null })} onContextMenu={(e) => e.preventDefault()}>
-        <div className="popup" role="menu" style={{ left: Math.min(automate.x, innerWidth - 260), top: Math.min(automate.y, innerHeight - 60) }} onPointerDown={(e) => e.stopPropagation()}>
+      {automate && <div className="shade" onPointerDown={closeControl} onContextMenu={(e) => e.preventDefault()}>
+        <div className="popup" role="menu" style={{ left: Math.min(automate.x, innerWidth - 260), top: Math.min(automate.y, innerHeight - 100) }} onPointerDown={(e) => e.stopPropagation()}>
+          {view.linking ? <p role="status">Turn a knob on your controller to link it to {targetName(project, automate.target)}.</p> : <>
           <button role="menuitem" autoFocus onKeyDown={(e) => e.key === 'Escape' && useStore.setState({ automate: null })} onClick={() => showAutomation(automate.target)}>
             {isAutomated(automate.target) ? 'Show automation in the song' : `Automate ${targetName(project, automate.target)}`}
           </button>
+          {isLinked(automate.target)
+            ? <button role="menuitem" onClick={() => { void edit({ type: 'unlinkKnob', target: automate.target }); useStore.setState({ automate: null }) }}>Unlink the MIDI knob</button>
+            : <button role="menuitem" disabled={!view.keyboards.length} title={view.keyboards.length ? undefined : 'Connect a MIDI controller first'}
+              onClick={() => update('link_knob', { target: automate.target })}>Link a MIDI knob</button>}
+          </>}
         </div>
       </div>}
       {dialog === 'recover' && unsaved.length > 0 && <Recover unsaved={unsaved} onClose={() => setDialog(null)} />}

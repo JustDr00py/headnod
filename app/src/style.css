@@ -224,9 +224,11 @@ button.solo.on { background: #f2d06b; }
 /* Automation and dragging */
 .popup { max-height: 60vh; overflow-y: auto; }
 .popup button { flex: none; }
+.popup p { max-width: 240px; padding: 8px 10px; }
 .shade { position: fixed; inset: 0; z-index: 20; }
 .automatable { position: relative; display: flex; height: 100%; }
 .knob, .strip > .automatable { height: auto; }
+.automatable > i.linked { right: auto; left: 0; background: var(--mint); }
 .automatable > i { position: absolute; top: 0; right: 0; width: 7px; height: 7px; border-radius: 50%; background: var(--coral); }
 .dragged { position: fixed; z-index: 30; padding: 4px 10px; border-radius: 6px; background: var(--cream); color: var(--base); pointer-events: none; }
 .browser p { margin-bottom: 8px; font-size: 12px; }

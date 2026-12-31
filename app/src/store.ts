@@ -44,9 +44,11 @@ export interface Param { name: string; label: string; min: number; max: number; 
 export interface EffectSpec { kind: string; label: string; params: Param[] }
 /** A shared track holds effects that other tracks feed through their `sends`, by its id. */
 export interface Track { shared: boolean; sends: Record<string, number>; effects: Effect[]; id: number; name: string; gain: number; pan: number; muted: boolean; solo: boolean }
-export interface Project { name: string; tempo: number; swing: number; channels: Channel[]; patterns: Pattern[]; song: { lanes: { name: string; muted: boolean }[]; clips: Clip[] }; mixer: { effects: Effect[]; master_gain: number; tracks: Track[] } }
+/** A knob of a MIDI controller that moves a control. */
+export interface Link { knob: { channel: number; number: number }; target: Target }
+export interface Project { /** Missing if there are none. */ knobs?: Link[]; name: string; tempo: number; swing: number; channels: Channel[]; patterns: Pattern[]; song: { lanes: { name: string; muted: boolean }[]; clips: Clip[] }; mixer: { effects: Effect[]; master_gain: number; tracks: Track[] } }
 export interface View {
-  project: Project; pattern: number; song: boolean; focus: number | null; recording: boolean; /** Where the audio being recorded starts. */ taking: number | null; /** The part of a clip being recorded again. */ punch: [number, number] | null; /** The part of the song that repeats, in ticks. */ cycle: [number, number] | null; /** The open audio input; empty for the default one. */ input: string | null; /** The track the input is heard through, 0 for none, null if not heard. */ hear: number | null; metronome: boolean; tidy: boolean; /** MIDI outputs that are connected. */ synths: string[]; keyboards: string[]; /** How many pads a controller was set up for, and how many were hit so far while that happens. */ pads: { known: number; learning: number | null }; canUndo: boolean; canRedo: boolean; dirty: boolean
+  project: Project; pattern: number; song: boolean; focus: number | null; recording: boolean; /** Where the audio being recorded starts. */ taking: number | null; /** The part of a clip being recorded again. */ punch: [number, number] | null; /** The part of the song that repeats, in ticks. */ cycle: [number, number] | null; /** The open audio input; empty for the default one. */ input: string | null; /** The track the input is heard through, 0 for none, null if not heard. */ hear: number | null; metronome: boolean; tidy: boolean; /** MIDI outputs that are connected. */ synths: string[]; /** The control that the next knob is linked to. */ linking: Target | null; keyboards: string[]; /** How many pads a controller was set up for, and how many were hit so far while that happens. */ pads: { known: number; learning: number | null }; canUndo: boolean; canRedo: boolean; dirty: boolean
   /** A missing output is the system's default one. */ sound: { output: string | null; buffer: number }; path: string | null; missing: string[]; /** Those that have a window of their own. */ windows: number[]; /** Those that are not playing, by the channel or effect that uses them. */ plugins: Record<string, Trouble>; audioError: string | null; warning: string | null; unsaved: number; revision: number
 }
 export interface DeviceInfo { id: string; name: string }
@@ -77,6 +79,7 @@ export type Command =
   | { type: 'setPluginChannel'; channel: number; id: string; name: string }
   | { type: 'addPluginEffect'; track: number | null; id: string; name: string }
   | { type: 'setPluginValue'; owner: number; setting: number; value: number }
+  | { type: 'unlinkKnob'; target: Target }
   | { type: 'addExternal'; name: string; external: External }
   | { type: 'setExternal'; channel: number; external: External }
   | { type: 'removeChannel'; channel: number }

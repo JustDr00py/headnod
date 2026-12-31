@@ -42,6 +42,11 @@ pub enum Command {
     SetInstrument { channel: Id, instrument: Instrument },
     /// Adds a channel that a plugin plays.
     AddPluginChannel { id: String, name: String },
+    /// Lets a knob of a MIDI controller move a control, in place of what either was linked to before.
+    LinkKnob { knob: MidiKnob, target: Target },
+    UnlinkKnob { target: Target },
+    /// Moves a control to a position from 0 to 1.
+    TurnControl { target: Target, position: f32 },
     AddExternal { name: String, external: External },
     SetExternal { channel: Id, external: External },
     /// Changes what a channel plays to a plugin.
@@ -349,6 +354,31 @@ impl Project {
             AddPluginChannel { id, name } => {
                 let channel = self.add_channel(name, None, None);
                 self.channel_mut(channel)?.plugin = Some(Plugin::new(id, name));
+            }
+            LinkKnob { knob, target } => {
+                if knob.channel > 15 || knob.number > 127 || self.control(target).is_none() {
+                    return Err(EditError::Range("knob"));
+                }
+                self.knobs.retain(|l| l.knob != *knob && !l.target.is(target));
+                self.knobs.push(Link { knob: *knob, target: target.clone() });
+            }
+            UnlinkKnob { target } => self.knobs.retain(|l| !l.target.is(target)),
+            TurnControl { target, position } => {
+                self.control(target).ok_or(EditError::Range("control"))?;
+                let value = target.from_position(check(*position, 0.0, 1.0, "position")?);
+                self.apply(&match target {
+                    Target::Master => SetMasterGain { gain: value },
+                    Target::TrackGain { track } => SetTrackGain { track: *track, gain: value },
+                    Target::TrackPan { track } => SetTrackPan { track: *track, pan: value },
+                    Target::TrackSend { track, to } => SetSend { track: *track, to: *to, amount: value },
+                    Target::Effect { effect, name, .. } => SetEffect { effect: *effect, name: name.clone(), value },
+                    Target::Plugin { owner, setting, .. } => SetPluginValue { owner: *owner, setting: *setting, value: value as f64 },
+                    Target::Synth { channel, setting } => {
+                        let mut synth = self.channel(*channel).and_then(|c| c.synth).ok_or(EditError::Range("control"))?;
+                        synth.set(*setting, value);
+                        SetSynth { channel: *channel, synth }
+                    }
+                })?;
             }
             AddExternal { name, external } => {
                 external.check()?;
