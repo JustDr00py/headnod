@@ -287,3 +287,19 @@ dialog p.problem { color: var(--coral); }
 .instrument { flex: none; display: flex; align-items: center; gap: 12px; padding: 6px 10px; background: var(--panel); border-radius: 8px; font-size: 12px; }
 .instrument .hint { flex: 1; min-width: 0; }
 .browser li small { margin-left: 6px; color: var(--soft); font-size: 10px; }
+
+/* Sound Library */
+.browser header { flex-wrap: wrap; gap: 8px; }
+.browser .tabs { flex: 1 1 100%; }
+.browser header > button { flex: 1; }
+.browser .tabs button { flex: 1; padding: 4px 6px; }
+dialog.library { width: min(760px, 94vw); height: 80vh; }
+.library .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.library .chips button[aria-pressed=true] { background: var(--mint); color: var(--base); }
+.library ul { flex: 1; }
+.library li div span { white-space: normal; }
+.library li .about { font-size: 13px; color: var(--cream); }
+.library li .problem { color: var(--coral); }
+.library li progress { width: 110px; accent-color: var(--mint); }
+.library footer { align-items: center; justify-content: space-between; }
+.library li i { font-style: normal; white-space: nowrap; }

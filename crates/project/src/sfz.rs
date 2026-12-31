@@ -535,6 +535,7 @@ fn read_all(paths: &[PathBuf]) -> Result<HashMap<&PathBuf, Recording>, Error> {
 
 /// Reads an instrument and all of its recordings.
 pub fn read_instrument(path: &Path) -> Result<Instrument, Error> {
+    let path = &crate::on_disk(path);
     let mut p = Parser {
         folder: path.parent().unwrap_or(Path::new("")).into(),
         defines: vec![], text: 0, header: String::new(), levels: Default::default(), path: String::new(), shift: [0; 2],

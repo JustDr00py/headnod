@@ -264,3 +264,14 @@ fn flac_files_are_read() {
     // A 441 Hz sine at half volume, so its first peak is 25 frames in.
     assert!((s.frames[25][0] - 0.5).abs() < 0.01 && (s.frames[75][1] + 0.5).abs() < 0.01);
 }
+
+#[test]
+fn library_instruments_are_found_wherever_the_library_is() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("kit")).unwrap();
+    wav(&dir.path().join("kit/hit.wav"), &[1.0; 10]);
+    std::fs::write(dir.path().join("kit/Kit.sfz"), "<region> sample=hit.wav key=36").unwrap();
+    project::set_library(dir.path().into());
+    assert_eq!(project::read_instrument(Path::new("library:/kit/Kit.sfz")).unwrap().usual_key(), 36);
+    assert!(project::read_instrument(Path::new("library:/other/Kit.sfz")).is_err());
+}

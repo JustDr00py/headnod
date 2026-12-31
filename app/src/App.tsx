@@ -15,6 +15,7 @@ import { PRESETS } from './presets'
 import { Roll } from './Roll'
 import { recordPressed } from './RecordBar'
 import { Recover, Versions } from './Safety'
+import { Library } from './Library'
 import { SoundSettings } from './SoundSettings'
 import { Sequencer } from './Sequencer'
 import { BAR } from './song'
@@ -112,7 +113,7 @@ function Transport({ view }: { view: View }) {
 }
 
 export function App() {
-  const { view, error, typing, panels, automate, info, effects } = useStore()
+  const { view, error, typing, panels, automate, info, effects, library } = useStore()
   const [notes, setNotes] = useState(false)
   const [dialog, setDialog] = useState<'recover' | 'versions' | 'sound' | null>(null)
   const [unsaved, setUnsaved] = useState<Unsaved[]>([])
@@ -137,6 +138,7 @@ export function App() {
     addEventListener('keydown', shortcut)
     const stopKeys = computerKeys()
     const changes = listen('changed', () => update('view'))
+    const installs = listen<string | null>('library', ({ payload }) => payload && !useStore.getState().library && useStore.setState({ info: `${payload} is installed. Find it in Sounds, under Library.` }))
     // Files dragged in from other programs. The position is called physical, but on Linux it is in page pixels.
     const files = getCurrentWebview().onDragDropEvent(({ payload: p }) => {
       if (p.type === 'leave' || document.querySelector('dialog[open]')) return dragLeave()
@@ -153,6 +155,7 @@ export function App() {
       removeEventListener('keydown', shortcut)
       stopKeys()
       void changes.then((stop) => stop())
+      void installs.then((stop) => stop())
     }
   }, [])
   if (!view || !effects.length) return error ? <p className="error">{error}</p> : null
@@ -193,6 +196,7 @@ export function App() {
     ...(unsaved.length ? [{ name: 'Recover unsaved work…', run: () => setDialog('recover') }] : []),
     { name: 'Export song as WAV…', run: () => exportAudio(false) },
     { name: 'Export each track as WAV…', run: () => exportAudio(true) },
+    { name: 'Sound Library…', run: () => useStore.setState({ library: true }) },
     { name: 'Sound settings…', run: () => setDialog('sound') },
     { name: 'Open the demo', run: () => create(true) },
   ]
@@ -261,6 +265,7 @@ export function App() {
       {dialog === 'recover' && unsaved.length > 0 && <Recover unsaved={unsaved} onClose={() => setDialog(null)} />}
       {dialog === 'versions' && <Versions view={view} onClose={() => setDialog(null)} />}
       {dialog === 'sound' && <SoundSettings view={view} toggle={toggle} onClose={() => setDialog(null)} />}
+      {library && <Library onClose={() => useStore.setState({ library: false })} />}
       {palette && <Palette actions={palette} extra={withNumber} onClose={() => setPalette(null)} />}
       <footer className="status">
         <button className={panels.browser ? 'on' : ''} aria-pressed={panels.browser} onClick={() => togglePanel('browser')}><Icon name="folder" />Sounds</button>

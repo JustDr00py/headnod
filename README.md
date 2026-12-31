@@ -13,11 +13,12 @@ A crash loses at most the last moments of a recording in progress.
 Hearing yourself while recording, plain or through any mixer track.
 A choice of sound output and buffer size.
 Dropping WAV files on the beat, from the browser or a file manager, to replace, layer or add sounds.
+A Sound Library of free drums, basses, keys, strings and winds, downloaded only when you ask, checked, and easy to remove.
 SFZ instruments, and FLAC, OGG, MP3 and AIFF files as well as WAV.
 Layers: up to six sounds on one row, each with its own level, tuning and start time.
 An AppImage, which runs on most Linux systems without installing anything.
 A Flatpak, with sound, recording and MIDI keyboards working inside its sandbox.
-**Next:** a library for downloading instruments.
+**Next:** a real drum kit built in.
 
 ## Build and run
 

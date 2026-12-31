@@ -8,14 +8,14 @@ const length = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)
 const summary = (p: Project) =>
   `${Math.round(p.tempo)} BPM · ${count(p.channels.length, 'sound')} · ${count(p.patterns.length, 'pattern')} · ${count(p.song.clips.length, 'song clip')}`
 
-export function Dialog({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+export function Dialog({ title, className, onClose, children }: { title: string; className?: string; onClose: () => void; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null)
   useEffect(() => {
     ref.current?.showModal()
     // Otherwise the first button is focused, which may be the one that deletes.
     ref.current?.querySelector<HTMLElement>('button.on')?.focus()
   }, [])
-  return <dialog ref={ref} aria-label={title} onClose={onClose}><h2>{title}</h2>{children}</dialog>
+  return <dialog ref={ref} className={className} aria-label={title} onClose={onClose}><h2>{title}</h2>{children}</dialog>
 }
 
 /** Offers work that was not saved because the app stopped unexpectedly. */

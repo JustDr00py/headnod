@@ -580,11 +580,29 @@ impl Session {
     pub fn use_instrument(&mut self, path: &Path, channel: Option<Id>) -> Result<View, String> {
         self.release_keys()?;
         let key = self.instrument(path).ok_or("That instrument is not loaded.")?.usual_key();
-        let instrument = model::Instrument { path: path.to_string_lossy().into_owned(), name: file_name(path), key };
+        let instrument = model::Instrument { path: path.to_string_lossy().into_owned(), name: library::program_name(&path.to_string_lossy()).map_or_else(|| file_name(path), Into::into), key };
         self.edit(match channel {
             Some(channel) => Command::SetInstrument { channel, instrument },
             None => Command::AddInstrument { instrument },
         }, false)
+    }
+
+    /// Whether the project plays something whose path starts like this.
+    pub fn plays_from(&self, start: &str) -> bool {
+        self.history.project().channels.iter().filter_map(|c| c.instrument.as_ref()).any(|i| i.path.starts_with(start))
+    }
+
+    /// The instruments that the project needs from a place, and that are not loaded.
+    pub fn lost_from(&self, start: &str) -> Vec<PathBuf> {
+        let used = self.history.project().channels.iter().filter_map(|c| c.instrument.as_ref());
+        used.filter(|i| i.path.starts_with(start) && self.bank.instrument(&i.path).is_none()).map(|i| PathBuf::from(&i.path)).collect()
+    }
+
+    /// Lets the project play instruments that were loaded after it was opened.
+    pub fn found_instruments(&mut self) {
+        if let Err(e) = self.refresh() {
+            eprintln!("the found instruments cannot be heard: {e}");
+        }
     }
 
     pub fn hear_instrument(&mut self, path: &Path) -> Result<(), String> {

@@ -2,6 +2,7 @@
 mod export;
 mod session;
 
+use ::library::{Library, Pack, Progress};
 use engine::device;
 use engine::midi::{self, MidiNote};
 use engine::record::{self, Input, Side};
@@ -9,8 +10,9 @@ use model::{Command, EffectKind, Id, Param};
 use project::{Recovery, Version};
 use serde::Serialize;
 use session::{Found, Session, Sound, View};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
@@ -271,10 +273,36 @@ struct Listing {
     parent: Option<PathBuf>,
     folders: Vec<String>,
     files: Vec<String>,
+    /// Better names for some of the folders and files.
+    labels: HashMap<String, String>,
 }
 
 #[tauri::command]
-async fn browse(path: PathBuf) -> Reply<Listing> {
+async fn browse(shelf: State<'_, Shelf>, path: PathBuf) -> Reply<Listing> {
+    list(&shelf, path)
+}
+
+/// Lists a folder, or part of the Sound Library if the path starts with `library:`.
+fn list(shelf: &Shelf, path: PathBuf) -> Reply<Listing> {
+    if let Some(inside) = path.to_str().and_then(|p| p.strip_prefix(project::LIBRARY)) {
+        let mut labels = HashMap::new();
+        let mut named = |(key, name): (&String, &String)| {
+            labels.insert(key.clone(), name.clone());
+            key.clone()
+        };
+        let there = |p: &&Pack| shelf.library.as_ref().is_some_and(|l| l.installed(p));
+        // One that was removed shows the rest of the library instead.
+        return Ok(match ::library::pack(inside.trim_matches('/')).filter(there) {
+            Some(p) => {
+                let files = p.programs.iter().map(|(file, name)| named((file, name))).collect();
+                Listing { path, parent: Some(project::LIBRARY.into()), folders: vec![], files, labels }
+            }
+            None => {
+                let folders = ::library::packs().iter().filter(there).map(|p| named((&p.id, &p.title))).collect();
+                Listing { path: project::LIBRARY.into(), parent: None, folders, files: vec![], labels }
+            }
+        });
+    }
     let (mut folders, mut files) = (vec![], vec![]);
     for entry in std::fs::read_dir(&path).map_err(text)?.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
@@ -289,15 +317,114 @@ async fn browse(path: PathBuf) -> Reply<Listing> {
     }
     folders.sort_by_key(|n| n.to_lowercase());
     files.sort_by_key(|n| n.to_lowercase());
-    Ok(Listing { parent: path.parent().map(Into::into), path, folders, files })
+    Ok(Listing { parent: path.parent().map(Into::into), path, folders, files, labels: HashMap::new() })
 }
 
 #[tauri::command]
-async fn pick_sample_folder(app: AppHandle) -> Reply<Option<Listing>> {
+async fn pick_sample_folder(app: AppHandle, shelf: State<'_, Shelf>) -> Reply<Option<Listing>> {
     match app.dialog().file().set_title("Choose a sample folder").blocking_pick_folder() {
-        Some(p) => browse(p.into_path().map_err(text)?).await.map(Some),
+        Some(p) => list(&shelf, p.into_path().map_err(text)?).map(Some),
         None => Ok(None),
     }
+}
+
+/// The Sound Library, and what is happening to it.
+struct Shelf {
+    /// Empty in benchmarks.
+    library: Option<Library>,
+    /// Downloads in progress.
+    jobs: Mutex<HashMap<&'static str, Arc<Progress>>>,
+    /// Why the last download of a pack failed.
+    failed: Mutex<HashMap<&'static str, String>>,
+}
+
+#[derive(Serialize)]
+struct PackInfo {
+    #[serde(flatten)]
+    pack: &'static Pack,
+    installed: bool,
+    /// Bytes so far, while downloading.
+    received: Option<u64>,
+    error: Option<String>,
+    /// Whether the open project plays it.
+    used: bool,
+}
+
+fn place_of(pack: &Pack) -> String {
+    format!("{}/{}/", project::LIBRARY, pack.id)
+}
+
+fn find_pack(id: &str) -> Reply<&'static Pack> {
+    ::library::pack(id).ok_or_else(|| "The Sound Library does not have that.".into())
+}
+
+#[tauri::command]
+fn library(s: Shared, shelf: State<Shelf>) -> Vec<PackInfo> {
+    let s = lock(&s);
+    let jobs = shelf.jobs.lock().unwrap_or_else(|e| e.into_inner());
+    let failed = shelf.failed.lock().unwrap_or_else(|e| e.into_inner());
+    ::library::packs().iter().map(|pack| PackInfo {
+        pack,
+        installed: shelf.library.as_ref().is_some_and(|l| l.installed(pack)),
+        received: jobs.get(pack.id.as_str()).map(|j| j.received()),
+        error: failed.get(pack.id.as_str()).cloned(),
+        used: s.plays_from(&place_of(pack)),
+    }).collect()
+}
+
+/// Starts a download. The `library` event tells when it ends.
+#[tauri::command]
+fn install_pack(app: AppHandle, shelf: State<Shelf>, id: String) -> Reply<()> {
+    let pack = find_pack(&id)?;
+    let progress = Arc::new(Progress::default());
+    {
+        let mut jobs = shelf.jobs.lock().unwrap_or_else(|e| e.into_inner());
+        if jobs.contains_key(pack.id.as_str()) {
+            return Ok(());
+        }
+        jobs.insert(&pack.id, progress.clone());
+    }
+    shelf.failed.lock().unwrap_or_else(|e| e.into_inner()).remove(pack.id.as_str());
+    std::thread::spawn(move || {
+        let shelf: State<Shelf> = app.state();
+        let result = shelf.library.as_ref().map_or(Ok(()), |l| l.install(pack, &progress));
+        if result.is_ok() {
+            // The open project may have been waiting for it.
+            let s: Shared = app.state();
+            let lost = lock(&s).lost_from(&place_of(pack));
+            for path in &lost {
+                if let Err(e) = load_instrument(&s, path) {
+                    eprintln!("{} was not loaded: {e}", path.display());
+                }
+            }
+            if !lost.is_empty() {
+                lock(&s).found_instruments();
+                let _ = app.emit("changed", ());
+            }
+        }
+        let installed = result.is_ok();
+        if let Err(e) = result && !matches!(e, ::library::Error::Cancelled) {
+            shelf.failed.lock().unwrap_or_else(|e| e.into_inner()).insert(&pack.id, e.to_string());
+        }
+        shelf.jobs.lock().unwrap_or_else(|e| e.into_inner()).remove(pack.id.as_str());
+        let _ = app.emit("library", installed.then_some(&pack.title));
+    });
+    Ok(())
+}
+
+#[tauri::command]
+fn cancel_pack(shelf: State<Shelf>, id: String) {
+    if let Some(job) = shelf.jobs.lock().unwrap_or_else(|e| e.into_inner()).get(id.as_str()) {
+        job.cancel();
+    }
+}
+
+#[tauri::command]
+async fn remove_pack(app: AppHandle, shelf: State<'_, Shelf>, id: String) -> Reply<()> {
+    let pack = find_pack(&id)?;
+    let result = shelf.library.as_ref().map_or(Ok(()), |l| l.remove(pack));
+    let _ = app.emit("library", None::<&str>);
+    result.map_err(text)
 }
 
 fn is_instrument(path: &Path) -> bool {
@@ -596,6 +723,12 @@ fn main() {
             let data = if bench { None } else { Some(test_data.map_or_else(usual, Ok)?) };
             let window_data = data.as_ref().map(|d| d.join("window"));
             let sound_file = data.as_ref().map(|d| d.join("sound.json"));
+            let library = data.as_ref().map(|d| d.join("library"));
+            // Before a project is opened, because it may need instruments from there.
+            if let Some(folder) = &library {
+                project::set_library(folder.clone());
+            }
+            app.manage(Shelf { library: library.map(Library::new), jobs: Mutex::default(), failed: Mutex::default() });
             let mut session = Session::new(bench, bench || demo, sound_file.as_deref().map(Sound::load).unwrap_or_default())?;
             if let Some(path) = std::env::args_os().skip(1).find(|a| !a.to_string_lossy().starts_with('-')) {
                 session.open_first(path.into());
@@ -663,7 +796,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             view, edit, end_gesture, undo, redo, select_pattern, play, stop, set_song, edit_pattern, seek, record, inputs, outputs, set_sound, set_input, set_hear, set_side, record_audio, set_loop, set_metronome, set_tidy, focus_channel,
-            release_keys, key, transport, preview_channel, browse,
+            release_keys, key, transport, preview_channel, browse, library, install_pack, cancel_pack, remove_pack,
             pick_sample_folder, preview_file, add_file, replace_sound, instrument_info, add_layer, add_audio, waveform, effects, export, new_project, open_project, save_project, versions, save_version, restore_version,
             unsaved, recover, forget_unsaved, bench_done
         ])

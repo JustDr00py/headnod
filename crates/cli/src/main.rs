@@ -9,6 +9,7 @@ const USAGE: &str = "usage:
   cli demo <project-folder>             create a demo beat
   cli render <project-folder> <out.wav> render the song, or the first pattern four times
   cli check-instrument <file.sfz> [out.wav] load an instrument, and play each of its keys
+  cli library <folder> <pack>...        download packs of the Sound Library into a folder
   cli check-audio [seconds] [buffer] [output] list outputs, and silently test playback
   cli check-recording <input> [seconds] measure how well a recording of the output lines up
   cli check-delay <input> <buffer> [output] play an input back for five seconds";
@@ -37,6 +38,19 @@ fn main() -> Result<(), Box<dyn Error>> {
             let peak = frames.as_flattened().iter().fold(0.0f32, |m, x| m.max(x.abs()));
             println!("{:.2} s, peak {:.1} dBFS", frames.len() as f32 / 48_000.0, 20.0 * peak.log10());
             project::write_wav(Path::new(out), &dsp::Sample { rate: 48_000, frames })?;
+        }
+        ["library", folder, ref ids @ ..] => {
+            let library = library::Library::new(folder.into());
+            for id in ids {
+                let pack = library::pack(id).ok_or_else(|| format!("there is no pack called {id}"))?;
+                let progress = Default::default();
+                library.install(pack, &progress).map_err(|e| format!("{id}: {e}"))?;
+                println!("{id}: {} bytes downloaded, {} expected", progress.received(), pack.download);
+                for (file, name) in &pack.programs {
+                    let i = project::read_instrument(&library.folder(pack).join(file)).map_err(|e| format!("{id}, {name}: {e}"))?;
+                    println!("  {name}: {} keys, steps play {}", i.keys().count(), i.usual_key());
+                }
+            }
         }
         ["check-instrument", path, ref rest @ ..] => {
             let started = std::time::Instant::now();

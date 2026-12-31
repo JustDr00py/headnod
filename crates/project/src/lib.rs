@@ -16,8 +16,8 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
-use std::path::Path;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -36,6 +36,23 @@ pub enum Error {
     TooNew(u32),
     #[error("project.json contains an invalid sample reference")]
     BadReference,
+}
+
+/// How a project refers to instruments from the Sound Library, wherever that is on this computer.
+pub const LIBRARY: &str = "library:";
+static LIBRARY_FOLDER: OnceLock<PathBuf> = OnceLock::new();
+
+/// Says where the Sound Library is. Only the first call counts.
+pub fn set_library(folder: PathBuf) {
+    let _ = LIBRARY_FOLDER.set(folder);
+}
+
+/// Where an instrument's file is, for example for `library:/flute/Ixox Flute.sfz`.
+fn on_disk(path: &Path) -> PathBuf {
+    match (path.to_str().and_then(|p| p.strip_prefix(LIBRARY)), LIBRARY_FOLDER.get()) {
+        (Some(inside), Some(folder)) => folder.join(inside.trim_start_matches('/')),
+        _ => path.into(),
+    }
 }
 
 /// Decoded audio by content hash. Nothing is removed while the app runs, so the audio thread

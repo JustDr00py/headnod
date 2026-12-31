@@ -44,7 +44,15 @@ export interface DeviceInfo { id: string; name: string }
 /** Work left by a crash. */
 export interface Unsaved { id: number; time: number; path: string | null; project: Project; /** Seconds of a recording that was in progress. */ recording: number | null }
 export interface Version { id: string; time: number; name: string | null; project: Project }
-export interface Listing { path: string; parent: string | null; folders: string[]; files: string[] }
+export interface Listing { path: string; parent: string | null; folders: string[]; files: string[]; /** Better names for some of them. */ labels: Record<string, string> }
+
+/** Something in the Sound Library. */
+export interface Pack {
+  id: string; title: string; about: string; group: string; download: number; size: number; licence: string; credit: string
+  installed: boolean; /** Bytes so far, while downloading. */ received: number | null; error: string | null; /** Whether this project plays it. */ used: boolean
+}
+/** How the backend names the Sound Library when browsing. */
+export const LIBRARY = 'library:'
 
 /** Mirrors the Rust `Command` type. */
 export type Command =
@@ -108,9 +116,15 @@ export function togglePanel(name: keyof Panels) {
   useStore.setState({ panels })
 }
 
-export const useStore = create<{ view: View | null; error: string | null; typing: boolean; effects: EffectSpec[]; info: string | null; panels: Panels; /** Whose effects are showing. */ rack: number | 'master' | null; automate: { target: Target; x: number; y: number } | null }>(() => ({
-  view: null, error: null, typing: false, effects: [], info: null, rack: null, automate: null, panels: { browser: (globalThis.innerWidth ?? 0) >= 1200, mixer: true, synth: true, layers: false, ...saved() },
+export const useStore = create<{ /** Whether the Sound Library is open. */ library: boolean; /** A place that the sound browser should go to. */ goTo: string | null; view: View | null; error: string | null; typing: boolean; effects: EffectSpec[]; info: string | null; panels: Panels; /** Whose effects are showing. */ rack: number | 'master' | null; automate: { target: Target; x: number; y: number } | null }>(() => ({
+  library: false, goTo: null, view: null, error: null, typing: false, effects: [], info: null, rack: null, automate: null, panels: { browser: (globalThis.innerWidth ?? 0) >= 1200, mixer: true, synth: true, layers: false, ...saved() },
 }))
+
+/** Shows a place in the sound browser, opening it if it is hidden. */
+export function browseTo(place: string) {
+  if (!useStore.getState().panels.browser) togglePanel('browser')
+  useStore.setState({ library: false, goTo: place })
+}
 
 /** Shows one track's effects, opening the mixer if it is hidden. */
 export function setRack(rack: number | 'master' | null) {
@@ -130,11 +144,11 @@ export async function withFile(path: string, run: () => Promise<unknown>) {
 }
 
 /** Calls the backend, showing any failure to the user. */
-export async function call<T>(name: string, args?: Record<string, unknown>): Promise<T | undefined> {
+export async function call<T>(name: string, args?: Record<string, unknown>, failed = (error: string) => useStore.setState({ error })): Promise<T | undefined> {
   try {
     return await invoke<T>(name, args)
   } catch (e) {
-    useStore.setState({ error: String(e) })
+    failed(String(e))
     return undefined
   }
 }

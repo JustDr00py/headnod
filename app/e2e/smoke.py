@@ -1,6 +1,6 @@
 """Drives the real app through WebKitWebDriver: painting, velocity, undo, playback, patterns, crash recovery.
 
-Usage: python3 -I app/e2e/smoke.py [steps.png] [roll.png] [synth.png] [song.png] [audio.png] [effects.png] [recover.png] [versions.png] [palette.png] [shared.png] [record.png] [takes.png] [hear.png] [sound.png] [drop.png] [layer.png] [layers.png] [instrument.png]
+Usage: python3 -I app/e2e/smoke.py [steps.png] [roll.png] [synth.png] [song.png] [audio.png] [effects.png] [recover.png] [versions.png] [palette.png] [shared.png] [record.png] [takes.png] [hear.png] [sound.png] [drop.png] [layer.png] [layers.png] [instrument.png] [library.png] [shelf.png]
 (build the app first, and the cli package for its demo project; plays silently)
 """
 import base64, json, math, os, signal, struct, subprocess, shutil, sys, tempfile, time, urllib.request, wave
@@ -266,7 +266,7 @@ try:
         w.writeframes(b"".join(struct.pack("<h", int(20000 * math.exp(-(i % 13926) / 3000) * math.sin(i * 0.03))) for i in range(int(44100 * 480 / 95))))
     if js("return !!document.querySelector('.browser')"):
         click("Sounds")
-    js("localStorage.setItem('folder',arguments[0])", folder)
+    js("localStorage.setItem('folder',arguments[0]);localStorage.setItem('browsing',arguments[0])", folder)
     click("Sounds")
     time.sleep(0.5)
     mouse = lambda steps: (call("POST", f"/session/{session}/actions", {"actions": [{"type": "pointer", "id": "mouse", "parameters": {"pointerType": "mouse"}, "actions": steps}]}), time.sleep(0.5))
@@ -726,6 +726,62 @@ try:
     for _ in range(3):
         invoke("undo")
     check("adding one can be undone", song() == whole, True)
+    # The Sound Library. This downloads 9 MB from GitHub, and the start of something bigger.
+    packs = lambda: {p["id"]: p for p in invoke("library")}
+    row = lambda pack, script: js(f"const r=document.querySelector(`[data-pack=\"{pack}\"]`);{script}")
+    def wait_for(done, seconds=60):
+        end = time.time() + seconds
+        while not done() and time.time() < end:
+            time.sleep(0.2)
+        return done()
+    js("[...document.querySelectorAll('.browser [role=tab]')][0].click()")
+    time.sleep(0.4)
+    check("the panel's buttons fit", js("const h=document.querySelector('.browser header');return h.scrollWidth<=h.clientWidth"), True)
+    check("an empty library says what to do", "No instruments are installed yet" in js("return document.querySelector('.browser').textContent"), True)
+    js("document.querySelector('.browser header>button').click()")
+    time.sleep(0.5)
+    check("the library lists instruments with their size and licence", [js("return document.querySelectorAll('.library li').length") > 10, "9 MB to download" in row("flute", "return r.textContent"), "CC BY 4.0" in row("flute", "return r.textContent")], [True, True, True])
+    js("[...document.querySelectorAll('.library .chips button')].find((b)=>b.textContent==='Wind').click()")
+    time.sleep(0.2)
+    check("they can be narrowed down by kind", js("return [...document.querySelectorAll('.library li b')].map((b)=>b.textContent)"), ["Solo saxophones", "Bear Sax", "Ixox Flute"])
+    row("saxophones", "r.querySelector('button').click()")
+    wait_for(lambda: (packs()["saxophones"]["received"] or 0) > 0, 20)
+    if len(sys.argv) > 19:
+        time.sleep(0.5)
+        Path(sys.argv[19]).write_bytes(base64.b64decode(call("GET", f"/session/{session}/screenshot")))
+    row("saxophones", "r.querySelector('button').click()")
+    stopped = wait_for(lambda: packs()["saxophones"]["received"] is None, 5)
+    check("a download can be cancelled", [stopped, packs()["saxophones"]["installed"], packs()["saxophones"]["error"], [f for f in os.listdir(f"{data}/library") if not f.startswith(".lock")]], [True, False, None, []])
+    # As if a project from another computer had been opened.
+    edit(type="addInstrument", instrument={"path": "library:/flute/Ixox Flute.sfz", "name": "Flute", "key": 60})
+    before = invoke("view")["missing"]
+    row("flute", "r.querySelector('button').click()")
+    check("a pack can be installed", [wait_for(lambda: packs()["flute"]["installed"]), packs()["flute"]["error"]], [True, None])
+    check("a project that was missing it can play again", [before, wait_for(lambda: invoke("view")["missing"] == [], 5), invoke("preview_channel", {"channel": song()["channels"][-1]["id"], "pitch": 60})], [["Flute"], True, None])
+    invoke("undo")
+    wait_for(lambda: row("flute", "return r.textContent.includes('Show')"), 3)
+    row("flute", "r.querySelector('button.on').click()")
+    time.sleep(0.6)
+    check("Show lists its instruments by name", js("return [document.querySelectorAll('dialog').length,...[...document.querySelectorAll('.browser [data-file]')].map((b)=>b.textContent)]"), [0, "Flute"])
+    js("document.querySelector('.browser [aria-label=\"Add Flute\"]').click()")
+    time.sleep(1)
+    flute = song()["channels"][-1]
+    check("projects do not depend on where the library is", [flute["name"], flute["instrument"]["path"]], ["Flute", "library:/flute/Ixox Flute.sfz"])
+    if len(sys.argv) > 20:
+        Path(sys.argv[20]).write_bytes(base64.b64decode(call("GET", f"/session/{session}/screenshot")))
+    js("document.querySelector('.browser header>button').click()")
+    time.sleep(0.4)
+    row("flute", "r.querySelector('button').click()")
+    time.sleep(0.2)
+    check("removing one in use says so", [packs()["flute"]["installed"], "This project plays it" in row("flute", "return r.textContent")], [True, True])
+    row("flute", "r.querySelector('button').click()")
+    check("it is removed on the second press", [wait_for(lambda: not packs()["flute"]["installed"], 5), os.path.exists(f"{data}/library/flute")], [True, False])
+    js("document.querySelector('.library footer button').click()")
+    invoke("undo")
+    check("adding from the library can be undone", song() == whole, True)
+    js("[...document.querySelectorAll('.browser [role=tab]')][1].click()")
+    time.sleep(0.4)
+    check("Folders goes back to the last folder", js("return document.querySelectorAll('.browser [data-file=\"zKit.sfz\"]').length"), 1)
     # Sound settings. A second virtual output stands in for a pair of headphones.
     other = f"other{os.getpid()}"
     extra.append(subprocess.run(["pactl", "load-module", "module-null-sink", f"sink_name={other}"], capture_output=True, text=True, check=True).stdout.strip())

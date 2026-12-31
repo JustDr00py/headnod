@@ -15,7 +15,8 @@ A channel with `synth` settings plays the built-in synth instead of its sample. 
 load.
 
 A channel with an `instrument` plays an SFZ file, found by its `path` on disk, instead of a sample or synth.
-Instruments can be very large, so they are not copied into the project. `key` is the pitch that new steps use.
+Instruments can be very large, so they are not copied into the project.
+A `path` that starts with `library:/` is inside the Sound Library, wherever that is on this computer. `key` is the pitch that new steps use.
 
 A channel can play several samples on every note: its own `sample`, played by `shape`, and `layers`, each with a
 `sample` and a `shape`. A shape has a `gain`, a `tune` in semitones, a `delay` in seconds, and `muted`. A negative
