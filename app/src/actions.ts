@@ -1,3 +1,4 @@
+import { chop } from './Chop'
 import { allTargets, feeds, targetName } from './controls'
 import { setTyping } from './keys'
 import { type Action, localActions } from './palette'
@@ -66,6 +67,8 @@ export function allActions(view: View, shell: Shell): Action[] {
       shell.show('Beat')
       useStore.setState({ renaming: `channel${c.id}` })
     })
+    if (c.sample && !c.synth) add('Sound', `Chop ${c.name} into pieces`, () => chop({ ...c.sample!, channel: c.id }))
+    if (c.group === c.id) add('Sound', `Remove all pieces from ${c.name} on`, () => edit({ type: 'removePieces', group: c.id }))
     add('Sound', `Remove ${c.name}`, () => edit({ type: 'removeChannel', channel: c.id }))
   }
 

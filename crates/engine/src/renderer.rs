@@ -644,12 +644,20 @@ impl Renderer {
 
     /// Cuts a channel's earlier notes when a new one starts, except those written to overlap it
     /// and synth notes, which have a release of their own. A repeated pitch always restarts.
+    /// Also stops the other channels of its group.
     fn release_finished(&mut self, channel: Id, pitch: u8) {
         for slot in &mut self.voices {
             // A plugin has to hear the end of a note before the same one starts again.
             if let Some(Voice { sound: Sound::Plugin(unit), .. }) = slot.as_ref().filter(|v| v.channel == Some(channel) && v.pitch == pitch) {
                 unit.note_off(self.frame, pitch);
                 *slot = None;
+            }
+        }
+        let channels = self.plan.as_ref().map_or(&[][..], |p| &p.channels);
+        let group = |id: Id| channels.iter().find(|c| c.id == id)?.group;
+        if let Some(own) = group(channel) {
+            for v in self.voices.iter_mut().flatten().filter(|v| v.channel.is_some_and(|c| c != channel && group(c) == Some(own))) {
+                v.releasing = true;
             }
         }
         for v in self.voices.iter_mut().flatten().filter(|v| v.channel == Some(channel)) {

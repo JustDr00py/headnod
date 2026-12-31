@@ -1021,3 +1021,48 @@ fn sharing_the_work_never_allocates() {
         assert_no_alloc(|| r.process(&mut out));
     }
 }
+
+/// A loop of one bar at 120 BPM, cut unevenly into four pieces.
+fn chopped(layout: bool) -> (Project, impl Fn(&str) -> Option<Arc<Sample>>) {
+    let frames = (0..96000).map(|i| [0.3 + 0.2 * (i as f32 / 96000.0); 2]).collect();
+    let whole = Sample { rate: RATE, frames };
+    let cuts = [0.0, 0.5, 0.75, 1.25, 2.0];
+    let pieces: Vec<_> = cuts.windows(2).map(|c| Arc::new(dsp::chop::piece(&whole, c[0], c[1]))).collect();
+    let whole = Arc::new(whole);
+    let mut p = clicks(&[0]);
+    let refs = (0..4).map(|i| SampleRef { hash: i.to_string(), name: format!("Loop {}", i + 1) }).collect();
+    let layout = layout.then(|| Layout { pattern: 1, length: BAR, starts: vec![0, 960, 1440, 2400] });
+    let mute = Some(p.channels[0].id);
+    p.apply(&AddPieces { name: "Loop".into(), pieces: refs, layout, mute }).unwrap();
+    (p, move |h: &str| if h == "x" { Some(whole.clone()) } else { pieces.get(h.parse::<usize>().ok()?).cloned() })
+}
+
+#[test]
+fn a_chopped_loop_laid_out_sounds_like_the_loop() {
+    let (mut p, find) = chopped(true);
+    let chopped = render_offline(Plan::compile(&p, Scene::Pattern(1), &find).unwrap(), RATE, 1);
+    let group = p.channels[1].group.unwrap();
+    p.apply(&RemovePieces { group }).unwrap();
+    assert_eq!((p.channels.len(), p.mixer.tracks.len()), (1, 1));
+    let loop_ = p.channels[0].id;
+    p.apply(&SetChannelMuted { channel: loop_, muted: false }).unwrap();
+    // New rows are quieter than the test's own.
+    p.apply(&SetChannelGain { channel: loop_, gain: CHANNEL_GAIN * 0.8 }).unwrap();
+    let whole = render_offline(Plan::compile(&p, Scene::Pattern(1), &find).unwrap(), RATE, 1);
+    let near = |i: usize| [0usize, 24000, 36000, 60000, 96000].iter().any(|c| c.abs_diff(i) < 250);
+    for i in (0..96000).filter(|i| !near(*i)) {
+        assert!((chopped[i][0] - whole[i][0]).abs() < 1e-4, "{i}: {} {}", chopped[i][0], whole[i][0]);
+    }
+}
+
+#[test]
+fn pieces_of_a_loop_stop_each_other() {
+    let (mut p, find) = chopped(false);
+    let ids: Vec<_> = p.channels[1..].iter().map(|c| c.id).collect();
+    // The last piece lasts six steps, and the second one three.
+    p.apply(&SetStep { pattern: 1, channel: ids[3], step: 0, velocity: Some(1.0) }).unwrap();
+    p.apply(&SetStep { pattern: 1, channel: ids[1], step: 1, velocity: Some(1.0) }).unwrap();
+    let out = render_offline(Plan::compile(&p, Scene::Pattern(1), &find).unwrap(), RATE, 1);
+    assert!(out[5900][0] > 0.1 && out[12000][0] > 0.1);
+    assert_eq!(out[20000][0], 0.0, "the longer one must not go on underneath");
+}

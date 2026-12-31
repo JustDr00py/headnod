@@ -11,6 +11,7 @@ import { InstrumentPanel } from './InstrumentPanel'
 import { pluginNotice, PluginPanel, PluginStrip } from './PluginPanel'
 import { LayerPanel } from './LayerPanel'
 import { computerKeys, setTyping } from './keys'
+import { Chop } from './Chop'
 import { Mixer } from './Mixer'
 import { NameField } from './NameField'
 import { PadPanel } from './PadPanel'
@@ -135,7 +136,7 @@ function Transport({ view }: { view: View }) {
 }
 
 export function App() {
-  const { view, error, typing, panels, automate, info, effects, library, eq, plugin } = useStore()
+  const { view, error, typing, panels, automate, info, effects, library, eq, plugin, chopping } = useStore()
   const [notes, setNotes] = useState(false)
   const [dialog, setDialog] = useState<'recover' | 'versions' | 'sound' | null>(null)
   const [unsaved, setUnsaved] = useState<Unsaved[]>([])
@@ -322,6 +323,7 @@ export function App() {
       {dialog === 'recover' && unsaved.length > 0 && <Recover unsaved={unsaved} onClose={() => setDialog(null)} />}
       {dialog === 'versions' && <Versions view={view} onClose={() => setDialog(null)} />}
       {dialog === 'sound' && <SoundSettings view={view} toggle={toggle} onClose={() => setDialog(null)} />}
+      {chopping && <Chop {...chopping} view={view} />}
       {library && <Library onClose={() => useStore.setState({ library: false })} />}
       {palette && <Palette actions={palette} extra={withNumber} onClose={() => setPalette(null)} />}
       <footer className="status">

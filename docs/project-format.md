@@ -25,6 +25,8 @@ For one of the instruments in a SoundFont, the path goes on with its bank and pr
 Instruments can be very large, so they are not copied into the project.
 A `path` that starts with `library:/` is inside the Sound Library, wherever that is on this computer. `key` is the pitch that new steps use.
 
+Channels with the same `group` stop each other, as the pieces of a chopped loop do. The pieces are samples of their own.
+
 A channel can play several samples on every note: its own `sample`, played by `shape`, and `layers`, each with a
 `sample` and a `shape`. A shape has a `gain`, a `tune` in semitones, a `delay` in seconds, and `muted`. A negative
 delay skips that much of the sample's start. Audio clips ignore all of this.

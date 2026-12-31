@@ -33,6 +33,10 @@ pub enum Command {
     SetChannelSample { channel: Id, sample: Option<SampleRef> },
     /// Changes what a channel plays, and its name to match. Its notes, level and effects stay.
     ReplaceSound { channel: Id, name: String, sample: SampleRef },
+    /// Adds a channel for each piece of a loop. They share a mixer track and stop each other. A loop that is laid out in a
+    /// pattern repeats to fill it, and the channel it came from is muted, if there is one.
+    AddPieces { name: String, pieces: Vec<SampleRef>, layout: Option<Layout>, mute: Option<Id> },
+    RemovePieces { group: Id },
     AddInstrument { instrument: Instrument },
     /// Changes what a channel plays to an instrument, or which key its steps play.
     SetInstrument { channel: Id, instrument: Instrument },
@@ -181,10 +185,14 @@ impl Project {
     pub(crate) fn add_channel(&mut self, name: &str, sample: Option<SampleRef>, synth: Option<Synth>) -> Id {
         let (id, track) = (self.new_id(), self.new_id());
         self.mixer.tracks.push(Track { id: track, name: name.into(), gain: 1.0, pan: 0.0, muted: false, solo: false, ..Track::default() });
-        self.channels.push(Channel {
-            id, name: name.into(), sample, shape: Shape::default(), layers: vec![], synth, instrument: None, plugin: None, gain: CHANNEL_GAIN, pan: 0.0, muted: false, timeline: false, track: Some(track),
-        });
+        self.push_channel(id, name, sample, synth, track);
         id
+    }
+
+    fn push_channel(&mut self, id: Id, name: &str, sample: Option<SampleRef>, synth: Option<Synth>, track: Id) {
+        self.channels.push(Channel {
+            id, name: name.into(), sample, shape: Shape::default(), layers: vec![], synth, instrument: None, plugin: None, gain: CHANNEL_GAIN, pan: 0.0, muted: false, timeline: false, group: None, track: Some(track),
+        });
     }
 
     /// Follows a sound's new name, unless the user named the track or other sounds use it.
@@ -268,6 +276,50 @@ impl Project {
                 self.rename_track(track, &old, name);
                 self.move_steps(*channel, was, ROOT_PITCH);
                 // A synth's settings may have been automated.
+                self.prune();
+            }
+            AddPieces { name, pieces, layout, mute } => {
+                if !(1..=MAX_PIECES).contains(&pieces.len()) {
+                    return Err(EditError::Range("number of pieces"));
+                }
+                if let Some(l) = layout {
+                    self.pattern_mut(l.pattern)?;
+                    let inside = l.starts.last().is_some_and(|s| *s < l.length) && l.starts.is_sorted_by(|a, b| a < b);
+                    if l.starts.len() != pieces.len() || !inside || l.length > MAX_STEPS * STEP {
+                        return Err(EditError::Range("layout"));
+                    }
+                }
+                if let Some(id) = mute {
+                    self.channel_mut(*id)?.muted = true;
+                }
+                let first = self.add_channel(&pieces[0].name, Some(pieces[0].clone()), None);
+                let track = self.mixer.tracks.last_mut().expect("the channel's own");
+                track.name = name.clone();
+                let track = track.id;
+                let mut ids = vec![first];
+                for p in &pieces[1..] {
+                    let id = self.new_id();
+                    self.push_channel(id, &p.name, Some(p.clone()), None, track);
+                    ids.push(id);
+                }
+                self.channels.iter_mut().filter(|c| ids.contains(&c.id)).for_each(|c| c.group = Some(first));
+                if let Some(Layout { pattern, length, starts }) = layout {
+                    let p = self.pattern_mut(*pattern)?;
+                    p.steps = p.steps.max(length.div_ceil(STEP));
+                    let end = p.steps * STEP;
+                    for (i, id) in ids.iter().enumerate() {
+                        let long = starts.get(i + 1).unwrap_or(length) - starts[i];
+                        let notes = (starts[i]..end).step_by(*length as usize).map(|start| Note { start, length: long, pitch: ROOT_PITCH, velocity: 0.8 });
+                        p.notes.insert(*id, notes.collect());
+                    }
+                }
+            }
+            RemovePieces { group } => {
+                let gone: Vec<Id> = self.channels.iter().filter(|c| c.group == Some(*group)).map(|c| c.id).collect();
+                if gone.is_empty() {
+                    return Err(EditError::Missing("loop", *group));
+                }
+                gone.into_iter().for_each(|c| self.remove_channel(c));
                 self.prune();
             }
             AddInstrument { instrument } => {

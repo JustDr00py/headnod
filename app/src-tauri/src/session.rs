@@ -3,7 +3,7 @@ use engine::device::{self, Output};
 use engine::midi::MidiNote;
 use engine::record::{Input, Side, skip_frames};
 use engine::{Arrival, Look, Controller, Plan, Rack, Scene, Seen, Trouble};
-use model::{Audio, BAR, Command, Content, History, Id, MAX_SONG, MAX_TAKES, Note, PPQ, Part, Project, STEP, Takes, recorded_length, recorded_start, until_heard};
+use model::{Audio, BAR, Command, Content, History, Id, Layout, MAX_SONG, MAX_TAKES, Note, PPQ, Part, Project, STEP, Takes, recorded_length, recorded_start, until_heard};
 use project::{Bank, Recording, Unsaved, Version};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -75,8 +75,8 @@ enum Key {
 #[derive(Default)]
 struct Pads {
     open: bool,
-    /// Which rows they play, in steps of `PADS`.
-    bank: usize,
+    /// The channels they play. The first rows of the beat if they were never shown.
+    rows: Vec<Id>,
     /// The MIDI channel and note of each pad on the user's controller, if it was set up.
     keys: Vec<(u8, u8)>,
     /// Those hit so far while setting it up.
@@ -160,6 +160,8 @@ pub struct Session {
     pads: Pads,
     /// Channels played since the interface last asked.
     struck: Vec<Id>,
+    /// Parts of samples that were heard last.
+    pieces: Vec<Arc<dsp::Sample>>,
     recording: bool,
     /// The open audio input and its id, which is empty for the default one.
     pub input: Option<(String, Input)>,
@@ -324,7 +326,7 @@ impl Session {
         };
         let mut s = Self {
             history: History::default(), output, sound, silent, path: None, audio_error, bank: Bank::default(), rack, heard: HashSet::new(), pattern: 1,
-            song: false, focus: None, held: HashMap::new(), waiting: vec![], pads: Pads::default(), struck: vec![], recording: false, input: None, taking: None, hear: None, cycle: None, metronome: false,
+            song: false, focus: None, held: HashMap::new(), waiting: vec![], pads: Pads::default(), struck: vec![], pieces: vec![], recording: false, input: None, taking: None, hear: None, cycle: None, metronome: false,
             tidy: true, keyboards: vec![],
             saved: Project::default(), unsaved: vec![], unprotected: None, not_opened: None, revision: 0,
         };
@@ -576,9 +578,14 @@ impl Session {
             }
             at
         } else {
-            self.pads.place((channel, pitch)).map(|p| p + self.pads.bank * PADS)
+            self.pads.place((channel, pitch))
         };
-        let row = pad.and_then(|p| self.history.project().channels.iter().filter(|c| !c.timeline).nth(p)).map(|c| (c.id, c.step_pitch()));
+        let project = self.history.project();
+        let row = pad.and_then(|p| match &self.pads.rows[..] {
+            [] => project.channels.iter().filter(|c| !c.timeline).nth(p),
+            rows => rows.get(p).and_then(|id| project.channel(*id)),
+        });
+        let row = row.map(|c| (c.id, c.step_pitch()));
         let changed = match (row, self.focus) {
             (Some((id, pitch)), _) => self.press(key, id, pitch, velocity)?,
             // Keys that only might be pads still play the selected sound where there is no row.
@@ -588,11 +595,12 @@ impl Session {
         Ok(changed || learned)
     }
 
-    /// Tells which rows the pads on screen play, if they are there.
-    pub fn show_pads(&mut self, open: bool, bank: usize) -> Result<View, String> {
-        (self.pads.open, self.pads.bank) = (open, bank);
-        if !open {
-            self.pads.learning = None;
+    /// Tells which channels the pads on screen play. A controller that was set up keeps playing them once they are hidden.
+    pub fn show_pads(&mut self, rows: Option<Vec<Id>>) -> Result<View, String> {
+        self.pads.open = rows.is_some();
+        match rows {
+            Some(rows) => self.pads.rows = rows,
+            None => self.pads.learning = None,
         }
         self.release_keys()
     }
@@ -960,6 +968,34 @@ impl Session {
         let name = file_name(path);
         let sample = Some(self.bank.add(&name, sample));
         self.edit(Command::AddChannel { name, sample }, false)
+    }
+
+    /// Plays a part of a sample, in seconds.
+    pub fn hear_piece(&mut self, hash: &str, from: f64, to: f64) -> Result<(), String> {
+        let sample = self.bank.get(hash).ok_or("This sound's file is missing.")?;
+        let piece = Arc::new(dsp::chop::piece(&sample, from, to));
+        // Kept for a while, because the audio thread must not be the one to free them.
+        self.pieces.push(piece.clone());
+        if self.pieces.len() > 16 {
+            self.pieces.remove(0);
+        }
+        self.audio()?.preview(piece, model::ROOT_PITCH).map_err(|e| e.to_string())
+    }
+
+    /// Makes a row of each piece between cuts, in seconds. With `bars`, lays them out in the current pattern as a loop of that length.
+    pub fn chop(&mut self, hash: &str, name: &str, cuts: &[f64], bars: Option<u32>, mute: Option<Id>) -> Result<View, String> {
+        let sample = self.bank.get(hash).ok_or("This sound's file is missing.")?;
+        let whole = sample.frames.len() as f64 / sample.rate as f64;
+        if cuts.is_empty() || cuts.len() > model::MAX_PIECES || !cuts.is_sorted_by(|a, b| a + 0.01 <= *b) || cuts[0] < 0.0 || cuts[cuts.len() - 1] >= whole {
+            return Err("These cuts are too close together.".into());
+        }
+        let ends = cuts[1..].iter().copied().chain([whole]);
+        let pieces = cuts.iter().zip(ends).enumerate().map(|(i, (from, to))| self.bank.add(&format!("{name} {}", i + 1), dsp::chop::piece(&sample, *from, to))).collect();
+        let layout = bars.map(|bars| {
+            let length = bars * BAR;
+            Layout { pattern: self.pattern, length, starts: cuts.iter().map(|c| (c / whole * length as f64) as u32).collect() }
+        });
+        self.edit(Command::AddPieces { name: name.into(), pieces, mute: mute.filter(|_| layout.is_some()), layout }, false)
     }
 
     pub fn instrument(&self, path: &Path) -> Option<Arc<Instrument>> {

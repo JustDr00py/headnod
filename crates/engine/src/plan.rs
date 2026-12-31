@@ -236,6 +236,8 @@ pub(crate) struct Event {
 
 pub(crate) struct PlanChannel {
     pub id: Id,
+    /// Channels of one group stop each other.
+    pub group: Option<Id>,
     /// For audio clips, which play the sample as it is.
     pub sample: Option<Arc<Sample>>,
     pub layers: Layers,
@@ -458,6 +460,7 @@ impl Plan {
             let on = !c.muted && (!solo || track.is_some());
             PlanChannel {
                 id: c.id,
+                group: c.group,
                 sample: c.sample.as_ref().and_then(|s| find.sample(&s.hash)),
                 layers: layers(c, &find),
                 synth: c.synth,

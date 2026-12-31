@@ -596,3 +596,30 @@ fn a_track_follows_its_row_until_it_has_its_own_name() {
     }
     assert_eq!(names(&p), ("Thud".into(), "Low end".into()));
 }
+
+#[test]
+fn pieces_share_a_track_and_fill_the_pattern() {
+    let mut p = Project::default();
+    p.apply(&Command::AddChannel { name: "Break".into(), sample: None }).unwrap();
+    let source = p.channels[0].id;
+    let pieces: Vec<_> = (1..=3).map(|i| SampleRef { hash: i.to_string(), name: format!("Break {i}") }).collect();
+    let add = |pieces: &[SampleRef], length, starts: &[u32]| Command::AddPieces {
+        name: "Break".into(), pieces: pieces.to_vec(), layout: Some(Layout { pattern: 1, length, starts: starts.to_vec() }), mute: Some(source),
+    };
+    let before = p.clone();
+    for bad in [add(&[], 960, &[]), add(&pieces, 960, &[0, 480]), add(&pieces, 960, &[0, 480, 480]), add(&pieces, 960, &[0, 480, 960]), add(&pieces, 999_999, &[0, 1, 2])] {
+        assert!(p.apply(&bad).is_err());
+        assert_eq!(p, before, "nothing may change");
+    }
+    p.apply(&add(&pieces, 1920, &[0, 500, 960])).unwrap();
+    assert_eq!((p.channels.len(), p.mixer.tracks.len(), p.channels[0].muted), (4, 2, true));
+    assert!(p.channels[1..].iter().all(|c| c.group == p.channels[1].group && c.track == p.channels[1].track));
+    let second: Vec<_> = p.patterns[0].notes[&p.channels[2].id].iter().map(|n| (n.start, n.length)).collect();
+    assert_eq!(second, [(500, 460), (2420, 460)], "a half-bar loop plays twice in a bar");
+    p.apply(&add(&pieces, 7680, &[0, 500, 960])).unwrap();
+    assert_eq!(p.patterns[0].steps, 32, "a longer loop makes room");
+    let group = p.channels[1].group.unwrap();
+    p.apply(&Command::RemovePieces { group }).unwrap();
+    assert_eq!((p.channels.len(), p.mixer.tracks.len()), (4, 2));
+    assert!(p.apply(&Command::RemovePieces { group }).is_err());
+}

@@ -8,27 +8,34 @@ import { onTransport } from './transport'
 export const PADS = 16
 /** Pads from left to right and top to bottom, with the first one at the bottom left, as on a drum machine. */
 const PLACES = [12, 13, 14, 15, 8, 9, 10, 11, 4, 5, 6, 7, 0, 1, 2, 3]
+/** Rows of the beat sixteen at a time. The pieces of each chopped loop have pads of their own. */
+export function padBanks(channels: Channel[]): { name: string; rows: Channel[] }[] {
+  // The beat comes first, even without rows.
+  const lists = [undefined, ...new Set(channels.flatMap((c) => c.group ?? []))].map((group) => channels.filter((c) => c.group === group))
+  return lists.flatMap((rows) => Array.from({ length: Math.max(1, Math.ceil(rows.length / PADS)) }, (_, i) => rows.slice(i * PADS, (i + 1) * PADS)))
+    .map((rows) => ({ name: rows.length ? `${rows[0]!.name} to ${rows.at(-1)!.name}` : 'The beat', rows }))
+}
 const release = (channel: number) => void call('pad', { channel, velocity: null })
 
 /** Sixteen pads that play the rows of the beat, from the mouse, the computer keyboard or a MIDI controller. */
 export function PadPanel({ channels, pads: { known, learning }, keyboards }: { channels: Channel[] } & Pick<View, 'pads' | 'keyboards'>) {
   const typing = useStore((s) => s.typing)
-  const [chosen, setBank] = useState(0)
+  const chosen = useStore((s) => s.bank)
   const [aim, setAim] = useState<number | null>(null)
   const zone = useRef<HTMLElement>(null)
-  const banks = Math.max(1, Math.ceil(channels.length / PADS))
+  const banks = padBanks(channels)
   // Removing rows can take the last bank away.
-  const bank = Math.min(chosen, banks - 1)
-  const rows = channels.slice(bank * PADS, (bank + 1) * PADS)
+  const bank = Math.min(chosen, banks.length - 1)
+  const { rows } = banks[bank]!
   const ids = rows.map((c) => c.id)
   const same = ids.join()
-  useEffect(() => useStore.setState({ pads: ids }), [same])
   useEffect(() => {
-    void update('show_pads', { open: true, bank })
-  }, [bank])
+    useStore.setState({ pads: ids })
+    void update('show_pads', { rows: ids })
+  }, [same])
   useEffect(() => () => {
     useStore.setState({ pads: null })
-    void update('show_pads', { open: false, bank: 0 })
+    void update('show_pads', { rows: null })
   }, [])
   useEffect(() => onTransport((t) => {
     for (const id of t.struck) zone.current?.querySelector(`[data-channel="${id}"] i`)?.animate([{ opacity: 0.75 }, { opacity: 0 }], { duration: 260, easing: 'ease-out' })
@@ -64,8 +71,8 @@ export function PadPanel({ channels, pads: { known, learning }, keyboards }: { c
     <section ref={zone} className="pads" aria-label="Drum pads">
       <header>
         <strong>Pads</strong>
-        {banks > 1 && <div className="tabs" role="group" aria-label="Pad bank">
-          {Array.from({ length: banks }, (_, i) => <button key={i} aria-pressed={i === bank} className={i === bank ? 'on' : ''} title={`Rows ${i * PADS + 1} to ${(i + 1) * PADS}`} onClick={() => setBank(i)}>{String.fromCharCode(65 + i)}</button>)}
+        {banks.length > 1 && <div className="tabs" role="group" aria-label="Pad bank">
+          {banks.map(({ name }, i) => <button key={i} aria-pressed={i === bank} className={i === bank ? 'on' : ''} title={name} onClick={() => useStore.setState({ bank: i })}>{String.fromCharCode(65 + i)}</button>)}
         </div>}
         <button className="quiet" aria-label="Close pads" onClick={() => togglePanel('pads')}>×</button>
       </header>
@@ -73,7 +80,7 @@ export function PadPanel({ channels, pads: { known, learning }, keyboards }: { c
         {PLACES.map((i) => {
           const c = rows[i]
           const wanted = learning === i ? ' wanted' : ''
-          const key = <kbd>{typing ? i + 1 + bank * PADS : PAD_KEYS[i]!.at(-1)}</kbd>
+          const key = <kbd>{typing ? i + 1 : PAD_KEYS[i]!.at(-1)}</kbd>
           return c
             ? <button key={i} data-pad={i} data-channel={c.id} className={`pad${wanted}${c.muted ? ' muted' : ''}${aim === i ? ' target' : ''}`} style={{ '--tint': channelColor(c.id) }} title={`${c.name}. Hit it higher up to play louder.`}
                 onPointerDown={(e) => down(e, c.id)} onPointerUp={() => release(c.id)} onPointerCancel={() => release(c.id)}

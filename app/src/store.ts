@@ -22,7 +22,7 @@ export interface SampleRef { hash: string; name: string }
 /** How one sample of a channel plays. Tuning is in semitones, delay in seconds. */
 export interface Shape { gain: number; tune: number; delay: number; muted: boolean }
 /** `sample` played by `shape`, and `layers` along with it. */
-export interface Channel { plugin?: Plugin; instrument: Instrument | null; synth: Synth | null; id: number; name: string; sample: SampleRef | null; shape: Shape; layers: { sample: SampleRef; shape: Shape }[]; gain: number; pan: number; muted: boolean; timeline: boolean; track: number | null }
+export interface Channel { plugin?: Plugin; instrument: Instrument | null; synth: Synth | null; id: number; name: string; sample: SampleRef | null; shape: Shape; layers: { sample: SampleRef; shape: Shape }[]; gain: number; pan: number; muted: boolean; timeline: boolean; /** Channels of one group stop each other, as pieces of a loop do. */ group?: number; track: number | null }
 export interface Pattern { id: number; name: string; steps: number; notes: Record<string, Note[]> }
 export interface Audio { channel: number; seconds: number; offset: number; fit: number | null; takes?: TakeList }
 /** Takes of one loop, one after another in the sample. Each part lasts until the next. Times are seconds within a take. */
@@ -99,6 +99,7 @@ export type Command =
   | { type: 'moveEffect'; effect: number; later: boolean }
   | { type: 'addPattern'; name: string }
   | { type: 'duplicatePattern'; pattern: number }
+  | { type: 'removePieces'; group: number }
   | { type: 'renamePattern'; pattern: number; name: string }
   | { type: 'removePattern'; pattern: number }
   | { type: 'setPatternSteps'; pattern: number; steps: number }
@@ -146,8 +147,8 @@ export function togglePanel(name: keyof Panels) {
 /** What can be renamed where it is shown. */
 export type Named = 'pattern' | 'channel' | 'track'
 
-export const useStore = create<{ /** The EQ whose graph is open. */ eq: number | null; /** The channels that the pads on screen play, while they are there. */ pads: number[] | null; /** What has its name typed right now, such as pattern1. */ renaming: `${Named}${number}` | null; /** The channel or effect whose plugin settings are open. */ plugin: number | null; /** What is on this computer. */ plugins: PluginKind[]; /** Whether the Sound Library is open. */ library: boolean; /** A place that the sound browser should go to. */ goTo: string | null; view: View | null; error: string | null; typing: boolean; effects: EffectSpec[]; info: string | null; panels: Panels; /** Whose effects are showing. */ rack: number | 'master' | null; automate: { target: Target; x: number; y: number } | null }>(() => ({
-  eq: null, pads: null, renaming: null, plugin: null, plugins: [], library: false, goTo: null, view: null, error: null, typing: false, effects: [], info: null, rack: null, automate: null, panels: { browser: (globalThis.innerWidth ?? 0) >= 1200, mixer: true, synth: true, layers: false, guide: false, pads: false, ...saved() },
+export const useStore = create<{ /** The EQ whose graph is open. */ eq: number | null; /** The loop being chopped. */ chopping: { hash: string; name: string; channel: number | null } | null; /** Which rows the pads show. */ bank: number; /** The channels that the pads on screen play, while they are there. */ pads: number[] | null; /** What has its name typed right now, such as pattern1. */ renaming: `${Named}${number}` | null; /** The channel or effect whose plugin settings are open. */ plugin: number | null; /** What is on this computer. */ plugins: PluginKind[]; /** Whether the Sound Library is open. */ library: boolean; /** A place that the sound browser should go to. */ goTo: string | null; view: View | null; error: string | null; typing: boolean; effects: EffectSpec[]; info: string | null; panels: Panels; /** Whose effects are showing. */ rack: number | 'master' | null; automate: { target: Target; x: number; y: number } | null }>(() => ({
+  eq: null, chopping: null, bank: 0, pads: null, renaming: null, plugin: null, plugins: [], library: false, goTo: null, view: null, error: null, typing: false, effects: [], info: null, rack: null, automate: null, panels: { browser: (globalThis.innerWidth ?? 0) >= 1200, mixer: true, synth: true, layers: false, guide: false, pads: false, ...saved() },
 }))
 
 /** Shows a place in the sound browser, opening it if it is hidden. */

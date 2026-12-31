@@ -1,3 +1,4 @@
+import { chop } from './Chop'
 import { useLayoutEffect, useReducer, useRef } from 'react'
 import { decibels } from './controls'
 import { call, type Channel, edit, ROOT_PITCH, type SampleRef, type Shape, togglePanel, update, useStore } from './store'
@@ -63,13 +64,21 @@ export function LayerPanel({ channel }: { channel: Channel }) {
       {open ? '▾' : '▸'} {channel.name} · {layers.length === 1 ? '1 sound' : `${layers.length} layers`}
     </button>
   )
-  if (!open) return <div className="layers">{toggle}</div>
+  const { group } = channel
+  const header = (
+    <header>
+      {toggle}
+      <button className="quiet" title="Cut a loop into pieces to play from the pads" onClick={() => chop({ ...channel.sample!, channel: channel.id })}>Chop…</button>
+      {group !== undefined && <button className="quiet" title="Removes every piece of this loop" onClick={() => edit({ type: 'removePieces', group })}>Remove all pieces</button>}
+    </header>
+  )
+  if (!open) return <div className="layers">{header}</div>
   const color = channelColor(channel.id)
   const longest = Math.max(...layers.map((l) => l.shape.delay + waveSeconds(l.sample.hash) / speed(l.shape)))
   const seconds = Math.min(SHOWN, Math.max(0.05, longest))
   return (
     <div className="layers" role="group" aria-label={`${channel.name} layers`}>
-      {toggle}
+      {header}
       {layers.map(({ sample, shape }, layer) => {
         const set = (next: Partial<Shape>, gesture = true) => edit({ type: 'setLayer', channel: channel.id, layer, shape: { ...shape, ...next } }, gesture)
         return (

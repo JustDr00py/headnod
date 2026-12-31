@@ -55,8 +55,24 @@ pub struct Channel {
     /// Holds audio for clips in the song, so it is not offered in patterns.
     #[serde(default)]
     pub timeline: bool,
+    /// Channels of one group stop each other, as the pieces of a chopped loop do.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<Id>,
     /// Mixer track this channel plays through. `None` goes straight to master.
     pub track: Option<Id>,
+}
+
+/// Most pieces a loop is chopped into.
+pub const MAX_PIECES: usize = 32;
+
+/// Where the pieces of a loop go in a pattern so that it plays as before.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Layout {
+    pub pattern: Id,
+    /// Ticks that the whole loop lasts.
+    pub length: u32,
+    /// Where each piece starts.
+    pub starts: Vec<u32>,
 }
 
 /// A sampled instrument. It can be far bigger than a project, so it stays where it is on disk.

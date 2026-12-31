@@ -1,6 +1,6 @@
 """Drives the real app through WebKitWebDriver: painting, velocity, undo, playback, patterns, crash recovery.
 
-Usage: python3 -I app/e2e/smoke.py [steps.png] [roll.png] [synth.png] [song.png] [audio.png] [effects.png] [recover.png] [versions.png] [palette.png] [shared.png] [record.png] [takes.png] [hear.png] [sound.png] [drop.png] [layer.png] [layers.png] [instrument.png] [library.png] [shelf.png] [kit.png] [eq.png] [punch.png] [part.png] [font.png] [guide.png] [plugins.png] [yours.png] [pads.png]
+Usage: python3 -I app/e2e/smoke.py [steps.png] [roll.png] [synth.png] [song.png] [audio.png] [effects.png] [recover.png] [versions.png] [palette.png] [shared.png] [record.png] [takes.png] [hear.png] [sound.png] [drop.png] [layer.png] [layers.png] [instrument.png] [library.png] [shelf.png] [kit.png] [eq.png] [punch.png] [part.png] [font.png] [guide.png] [plugins.png] [yours.png] [pads.png] [chop.png]
 (build the app first, the cli package for its demo project, and the example test_plugin of the plugins package; plays silently)
 """
 import base64, json, math, os, signal, struct, subprocess, shutil, sys, tempfile, time, urllib.request, wave, zipfile
@@ -291,6 +291,49 @@ try:
         check("it can be forgotten", invoke("view")["pads"], {"known": 0, "learning": None})
     finally:
         controller.kill()
+    # A loop of one bar with hits on steps 1, 5, 7 and 13. The last one is a quiet, high one.
+    beat = 60 / invoke("view")["project"]["tempo"]
+    struck = [(0, 60, 0.8), (1, 1800, 0.6), (1.5, 60, 0.7), (3, 7000, 0.3)]
+    sound = [sum(v * math.exp(-14 * (t - b * beat)) * math.cos(math.tau * f * (t - b * beat)) for b, f, v in struck if t >= b * beat) for t in (i / 24000 for i in range(round(4 * beat * 24000)))]
+    with wave.open(str(Path(data, "Break.wav")), "wb") as w:
+        w.setparams((1, 2, 24000, 0, "NONE", ""))
+        w.writeframes(b"".join(struct.pack("<h", round(max(-1, min(1, x)) * 32000)) for x in sound))
+    before_chop = invoke("view")["project"]
+    invoke("add_file", {"path": str(Path(data, "Break.wav"))})
+    source = invoke("view")["project"]["channels"][-1]
+    # Any edit from the app itself shows the new row.
+    click("Forget it") if js("return document.querySelector('.pads').textContent.includes('Forget it')") else click("Set up a controller")
+    click("Cancel") if js("return !!document.querySelector('.pads [role=status]')") else None
+    js("[...document.querySelectorAll('.name .sound')].find((b)=>b.textContent==='Break').click()")
+    time.sleep(0.4)
+    click("Chop…")
+    time.sleep(0.5)
+    cut_into = lambda: js("return document.querySelector('.chop canvas')?.ariaLabel")
+    check("a loop is cut at its hits, and its length is recognised", [cut_into(), js("return document.querySelector('.chop label select[value], .chop label:last-child select').value")], ["Break, cut into 4 pieces", "1"])
+    x, y, w, h = js("const r=document.querySelector('.chop canvas').getBoundingClientRect();return [r.x,r.y,r.width,r.height]")
+    point = lambda part: {"type": "pointerMove", "duration": 40, "x": round(x + w * part), "y": round(y + h / 2)}
+    pointer = lambda *steps: (call("POST", f"/session/{session}/actions", {"actions": [{"type": "pointer", "id": "mouse", "parameters": {"pointerType": "mouse"}, "actions": list(steps)}]}), time.sleep(0.3))
+    down_, up_ = {"type": "pointerDown", "button": 0}, {"type": "pointerUp", "button": 0}
+    pointer(point(0.9), down_, up_, down_, up_)
+    check("a double-click adds a cut", cut_into(), "Break, cut into 5 pieces")
+    pointer(point(0.9), down_, point(0.8), up_)
+    if len(sys.argv) > 30:
+        Path(sys.argv[30]).write_bytes(base64.b64decode(call("GET", f"/session/{session}/screenshot")))
+    click("Make 5 pieces")
+    time.sleep(0.4)
+    p = invoke("view")["project"]
+    made = [c for c in p["channels"] if c.get("group")]
+    check("each piece is a row, on one shared track", [[c["name"] for c in made], len({c["track"] for c in made}), len(p["mixer"]["tracks"]) - len(before_chop["mixer"]["tracks"])], [[f"Break {i}" for i in range(1, 6)], 1, 2])
+    placed = [p["patterns"][0]["notes"][str(c["id"])][0]["start"] for c in made]
+    check("they play where they were in the loop", [abs(a - b) < 40 for a, b in zip(placed, [0, 960, 1440, 2880, 3072])], [True] * 5)
+    check("the loop itself is muted", next(c for c in p["channels"] if c["id"] == source["id"])["muted"], True)
+    check("and the pieces are on the pads", js("return [12,13,14,15,8,9].map((i)=>document.querySelectorAll('.pad')[i].querySelector('span')?.textContent??'')"), [*(f"Break {i}" for i in range(1, 6)), ""])
+    rows = [c for c in p["channels"] if not c["timeline"]]
+    check("where the keys play them", recorded(lambda: (hold("x", True), time.sleep(0.1), hold("x", False)))[0][0], rows.index(made[1]))
+    click("Undo")
+    check("one undo takes all pieces away", [c for c in invoke("view")["project"]["channels"] if c.get("group")], [])
+    click("Undo")
+    check("and another the loop", invoke("view")["project"], before_chop)
     click("Close pads")
     check("the pads close", js("return !!document.querySelector('.pads')"), False)
 

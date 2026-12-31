@@ -44,6 +44,12 @@ export const GUIDE: Chapter[] = [
         'A MIDI pad controller works when you plug it in. If its pads play the wrong rows, press **Set up a controller** and hit each pad once.',
         'Press the red button to record what you play into the pattern.',
       ] },
+      { title: 'Chop a loop', lines: [
+        'Drop a loop on the beat, click its name, and press **Chop…** below the steps. An audio clip in **Song** has the same button.',
+        'Choose whether to cut at the hits or into equal parts. Drag the lines until every piece starts right.',
+        'Each piece gets a row and a pad. A new piece stops the one before it, and they share one mixer track.',
+        '**Place in** puts the pieces in the pattern so that the loop plays as before. Then move the steps around to flip it.',
+      ] },
       { title: 'Patterns', lines: [
         'A pattern is one loop, 8 to 64 steps long. A song is made of patterns.',
         'Double-click a pattern to give it a name, such as Verse or Hook.',
