@@ -18,6 +18,7 @@ A built-in kit of recorded drums, free to use in anything.
 A Sound Library of free drums, basses, keys, strings and winds, downloaded only when you ask, checked, and easy to remove.
 Your own instruments and sample packs in the library too, from an archive, a folder or a link.
 CLAP and VST3 plugins, as instruments and effects, each in a process of its own so that a crash cannot take the song with it. Their own windows open too, and what you change there is saved and can be undone. When a plugin needs time to work, everything else waits for it.
+Rows that play a hardware synth over MIDI, in time with the rest. Sustain pedal, pitch wheel and mod wheel.
 Drum pads for the rows of a beat, played by mouse, computer keys or a MIDI pad controller, whichever notes it sends.
 A chopper that cuts a loop at its hits or into equal parts, with a row and a pad for each piece.
 SFZ instruments and SoundFonts (SF2 and SF3), and FLAC, OGG, MP3 and AIFF files as well as WAV.

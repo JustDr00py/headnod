@@ -12,6 +12,8 @@ use vst3::{Class, ComPtr, ComRef, ComWrapper, uid};
 
 const VOLUME: TUID = uid(0x48454144, 0x4E4F4454, 0x45535431, 0x564F4C55);
 const TONE: TUID = uid(0x48454144, 0x4E4F4454, 0x45535431, 0x544F4E45);
+/// The same tone with a controller, which says what a keyboard's wheels move.
+const WHEELED: TUID = uid(0x48454144, 0x4E4F4454, 0x45535431, 0x57484545);
 const CONTROLLER: TUID = uid(0x48454144, 0x4E4F4454, 0x45535431, 0x434F4E54);
 
 const LEVEL: u32 = 7;
@@ -21,6 +23,8 @@ const MODE: u32 = 3;
 const TOLD: u32 = 5;
 const METER: u32 = 9;
 const WHEEL: u32 = 100;
+/// Hidden from the host's list.
+const BEND: u32 = 101;
 
 fn narrow(from: &str, to: &mut [c_char]) {
     to.iter_mut().zip(from.bytes()).for_each(|(t, f)| *t = f as c_char);
@@ -31,7 +35,10 @@ fn wide(from: &str, to: &mut [TChar]) {
 
 struct Component {
     tone: bool,
+    controlled: bool,
     level: AtomicU64,
+    /// 0.5 in the middle.
+    bend: AtomicU64,
     mode: AtomicU64,
     host: RefCell<Option<ComPtr<IHostApplication>>>,
     other: RefCell<Option<ComPtr<IConnectionPoint>>>,
@@ -46,9 +53,9 @@ impl Class for Component {
 }
 
 impl Component {
-    fn new(tone: bool) -> Self {
+    fn new(tone: bool, controlled: bool) -> Self {
         Self {
-            tone, level: AtomicU64::new(1f64.to_bits()), mode: AtomicU64::new(0), host: RefCell::default(), other: RefCell::default(),
+            tone, controlled, level: AtomicU64::new(1f64.to_bits()), bend: AtomicU64::new(0.5f64.to_bits()), mode: AtomicU64::new(0), host: RefCell::default(), other: RefCell::default(),
             line: RefCell::new(vec![[0.0; 2]; 480]), at: Cell::new(0), key: Cell::new(None), phase: Cell::new(0.0),
         }
     }
@@ -85,7 +92,7 @@ impl IConnectionPointTrait for Component {
 
 impl IComponentTrait for Component {
     unsafe fn getControllerClassId(&self, id: *mut TUID) -> tresult {
-        if self.tone {
+        if !self.controlled {
             return kNotImplemented;
         }
         unsafe { *id = CONTROLLER };
@@ -190,7 +197,7 @@ impl IAudioProcessorTrait for Component {
             let mut loudest = 0.0f32;
             for i in 0..data.numSamples {
                 for c in changes.iter().filter(|c| c.0 == i) {
-                    if c.1 == LEVEL { &self.level } else { &self.mode }.store(c.2.to_bits(), Relaxed);
+                    match c.1 { LEVEL => &self.level, BEND => &self.bend, _ => &self.mode }.store(c.2.to_bits(), Relaxed);
                 }
                 for e in 0..events.getEventCount() {
                     let mut event: Event = std::mem::zeroed();
@@ -217,7 +224,7 @@ impl IAudioProcessorTrait for Component {
                 }
                 self.at.set((self.at.get() + 1) % 480);
                 if let Some((key, _)) = self.key.get() {
-                    self.phase.set((self.phase.get() + 440.0 * 2f64.powf((key as f64 - 69.0) / 12.0) / 48_000.0).fract());
+                    self.phase.set((self.phase.get() + 440.0 * 2f64.powf((key as f64 + f64::from_bits(self.bend.load(Relaxed)) * 4.0 - 2.0 - 69.0) / 12.0) / 48_000.0).fract());
                 }
             }
             if let Some(results) = ComRef::from_raw(data.outputParameterChanges).filter(|_| !self.tone) {
@@ -274,10 +281,13 @@ impl IConnectionPointTrait for Controller {
 }
 impl IMidiMappingTrait for Controller {
     unsafe fn getMidiControllerAssignment(&self, _: i32, channel: i16, number: CtrlNumber, id: *mut ParamID) -> tresult {
-        if (channel, number) != (0, 1) {
-            return kResultFalse;
-        }
-        unsafe { *id = WHEEL };
+        unsafe {
+            *id = match (channel, number) {
+                (0, 1) => WHEEL,
+                (0, 129) => BEND,
+                _ => return kResultFalse,
+            }
+        };
         kResultOk
     }
 }
@@ -489,7 +499,7 @@ impl IPluginFactoryTrait for Factory {
         kResultOk
     }
     unsafe fn countClasses(&self) -> i32 {
-        3
+        4
     }
     unsafe fn getClassInfo(&self, _: i32, _: *mut PClassInfo) -> tresult {
         kNotImplemented
@@ -497,7 +507,7 @@ impl IPluginFactoryTrait for Factory {
     unsafe fn createInstance(&self, cid: FIDString, _: FIDString, to: *mut *mut c_void) -> tresult {
         let cid = unsafe { *cid.cast::<TUID>() };
         let made = match cid {
-            VOLUME | TONE => ComWrapper::new(Component::new(cid == TONE)).to_com_ptr::<IComponent>().unwrap().into_raw().cast(),
+            VOLUME | TONE | WHEELED => ComWrapper::new(Component::new(cid != VOLUME, cid != TONE)).to_com_ptr::<IComponent>().unwrap().into_raw().cast(),
             CONTROLLER => ComWrapper::new(Controller::default()).to_com_ptr::<IEditController>().unwrap().into_raw().cast(),
             _ => return kInvalidArgument,
         };
@@ -510,6 +520,7 @@ impl IPluginFactory2Trait for Factory {
         let info = unsafe { &mut *info };
         let (cid, category, name, sort) = [
             (CONTROLLER, "Component Controller Class", "Controller", ""), (VOLUME, "Audio Module Class", "Test volume", "Fx|Tools"), (TONE, "Audio Module Class", "Test tone", "Instrument|Synth"),
+            (WHEELED, "Audio Module Class", "Test wheels", "Instrument|Synth"),
         ][i as usize];
         info.cid = cid;
         narrow(category, &mut info.category);

@@ -42,6 +42,8 @@ pub enum Command {
     SetInstrument { channel: Id, instrument: Instrument },
     /// Adds a channel that a plugin plays.
     AddPluginChannel { id: String, name: String },
+    AddExternal { name: String, external: External },
+    SetExternal { channel: Id, external: External },
     /// Changes what a channel plays to a plugin.
     SetPluginChannel { channel: Id, id: String, name: String },
     /// Adds a plugin to the end of a track's chain, or to master.
@@ -191,7 +193,7 @@ impl Project {
 
     fn push_channel(&mut self, id: Id, name: &str, sample: Option<SampleRef>, synth: Option<Synth>, track: Id) {
         self.channels.push(Channel {
-            id, name: name.into(), sample, shape: Shape::default(), layers: vec![], synth, instrument: None, plugin: None, gain: CHANNEL_GAIN, pan: 0.0, muted: false, timeline: false, group: None, track: Some(track),
+            id, name: name.into(), sample, shape: Shape::default(), layers: vec![], synth, instrument: None, plugin: None, external: None, gain: CHANNEL_GAIN, pan: 0.0, muted: false, timeline: false, group: None, track: Some(track),
         });
     }
 
@@ -270,7 +272,7 @@ impl Project {
                 }
                 (c.sample, c.synth, c.shape, c.layers) = (Some(sample.clone()), None, Shape::default(), vec![]);
                 let was = c.step_pitch();
-                (c.instrument, c.plugin) = (None, None);
+                (c.instrument, c.plugin, c.external) = (None, None, None);
                 let old = std::mem::replace(&mut c.name, name.clone());
                 let track = c.track;
                 self.rename_track(track, &old, name);
@@ -336,7 +338,7 @@ impl Project {
                 let was = c.step_pitch();
                 let same = c.instrument.as_ref().is_some_and(|i| i.path == instrument.path);
                 (c.sample, c.synth, c.shape, c.layers) = (None, None, Shape::default(), vec![]);
-                (c.instrument, c.plugin) = (Some(instrument.clone()), None);
+                (c.instrument, c.plugin, c.external) = (Some(instrument.clone()), None, None);
                 if !same {
                     let (old, track) = (std::mem::replace(&mut c.name, instrument.name.clone()), c.track);
                     self.rename_track(track, &old, &instrument.name);
@@ -348,6 +350,15 @@ impl Project {
                 let channel = self.add_channel(name, None, None);
                 self.channel_mut(channel)?.plugin = Some(Plugin::new(id, name));
             }
+            AddExternal { name, external } => {
+                external.check()?;
+                let channel = self.add_channel(typed(name)?, None, None);
+                self.channel_mut(channel)?.external = Some(external.clone());
+            }
+            SetExternal { channel, external } => {
+                external.check()?;
+                *self.channel_mut(*channel)?.external.as_mut().ok_or(EditError::Missing("synthesizer", *channel))? = external.clone();
+            }
             SetPluginChannel { channel, id, name } => {
                 let c = self.channel_mut(*channel)?;
                 if c.timeline {
@@ -355,6 +366,7 @@ impl Project {
                 }
                 let was = c.step_pitch();
                 (c.sample, c.synth, c.shape, c.layers, c.instrument) = (None, None, Shape::default(), vec![], None);
+                c.external = None;
                 c.plugin = Some(Plugin::new(id, name));
                 let (old, track) = (std::mem::replace(&mut c.name, name.clone()), c.track);
                 self.rename_track(track, &old, name);

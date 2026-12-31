@@ -1,9 +1,10 @@
 use dsp::instrument::Instrument;
 use engine::device::{self, Output};
-use engine::midi::MidiNote;
+use engine::external::Externals;
+use engine::midi::{self, Midi, MidiNote};
 use engine::record::{Input, Side, skip_frames};
 use engine::{Arrival, Look, Controller, Plan, Rack, Scene, Seen, Trouble};
-use model::{Audio, BAR, Command, Content, History, Id, Layout, MAX_SONG, MAX_TAKES, Note, PPQ, Part, Project, STEP, Takes, recorded_length, recorded_start, until_heard};
+use model::{Audio, BAR, Command, Content, External, History, Id, Layout, MAX_SONG, MAX_TAKES, Note, PPQ, Part, Project, STEP, Takes, recorded_length, recorded_start, until_heard};
 use project::{Bank, Recording, Unsaved, Version};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -156,6 +157,15 @@ pub struct Session {
     /// The channel that keyboards play.
     focus: Option<Id>,
     held: HashMap<Key, Held>,
+    /// The sustain pedal, and the keys that only it still holds.
+    pedal: bool,
+    kept: HashSet<Key>,
+    /// A keyboard's pitch and mod wheels.
+    wheels: (f32, f32),
+    /// Synthesizers outside, once the app is ready to look for them, the rows that they play, and those that are connected.
+    externals: Option<Externals>,
+    outside: HashMap<Id, External>,
+    pub synths: Vec<String>,
     waiting: Vec<Waiting>,
     pads: Pads,
     /// Channels played since the interface last asked.
@@ -202,6 +212,8 @@ pub struct View {
     metronome: bool,
     tidy: bool,
     keyboards: Vec<String>,
+    /// What the system calls the MIDI outputs that are connected.
+    synths: Vec<String>,
     pads: PadSetup,
     can_undo: bool,
     can_redo: bool,
@@ -326,7 +338,7 @@ impl Session {
         };
         let mut s = Self {
             history: History::default(), output, sound, silent, path: None, audio_error, bank: Bank::default(), rack, heard: HashSet::new(), pattern: 1,
-            song: false, focus: None, held: HashMap::new(), waiting: vec![], pads: Pads::default(), struck: vec![], pieces: vec![], recording: false, input: None, taking: None, hear: None, cycle: None, metronome: false,
+            song: false, focus: None, held: HashMap::new(), pedal: false, kept: HashSet::new(), wheels: (0.0, 0.0), externals: None, outside: HashMap::new(), synths: vec![], waiting: vec![], pads: Pads::default(), struck: vec![], pieces: vec![], recording: false, input: None, taking: None, hear: None, cycle: None, metronome: false,
             tidy: true, keyboards: vec![],
             saved: Project::default(), unsaved: vec![], unprotected: None, not_opened: None, revision: 0,
         };
@@ -373,6 +385,7 @@ impl Session {
             metronome: self.metronome,
             tidy: self.tidy,
             keyboards: self.keyboards.clone(),
+            synths: self.synths.clone(),
             pads: PadSetup { known: self.pads.keys.len(), learning: self.pads.learning.as_ref().map(Vec::len) },
             can_undo: self.history.can_undo(),
             can_redo: self.history.can_redo(),
@@ -393,6 +406,13 @@ impl Session {
     fn refresh(&mut self) -> Result<View, String> {
         for i in self.history.project().channels.iter().filter_map(|c| c.instrument.as_ref()) {
             self.heard.remove(&i.path);
+        }
+        let outside: HashMap<_, _> = self.history.project().channels.iter().filter_map(|c| Some((c.id, c.external.clone()?))).collect();
+        if outside != self.outside {
+            self.outside = outside;
+            if let Some(e) = &self.externals {
+                e.set(self.outside.clone());
+            }
         }
         let rate = self.rate();
         let p = self.history.project();
@@ -540,6 +560,10 @@ impl Session {
     pub fn set_focus(&mut self, channel: Id) -> View {
         if self.history.project().channel(channel).is_some() {
             self.focus = Some(channel);
+            // They stay where they are on the keyboard.
+            if self.wheels != (0.0, 0.0) {
+                self.turn_wheels();
+            }
         }
         self.view()
     }
@@ -547,7 +571,7 @@ impl Session {
     /// Plays the selected sound from the computer keyboard. Returns whether the project changed, as all of these do.
     pub fn type_key(&mut self, pitch: u8, down: bool) -> Result<bool, String> {
         match self.focus {
-            Some(channel) if down => self.press(Key::Typed(pitch), channel, pitch, 0.8),
+            Some(channel) if down => self.press(Key::Typed(pitch), channel, pitch, 0.8, None),
             _ => self.let_go(Key::Typed(pitch)),
         }
     }
@@ -557,15 +581,77 @@ impl Session {
         match (velocity, self.history.project().channel(channel)) {
             (Some(v), Some(c)) => {
                 let pitch = c.step_pitch();
-                self.press(Key::Pad(channel), channel, pitch, v.clamp(0.0, 1.0))
+                self.press(Key::Pad(channel), channel, pitch, v.clamp(0.0, 1.0), None)
             }
             _ => self.let_go(Key::Pad(channel)),
         }
     }
 
-    pub fn midi(&mut self, MidiNote { channel, pitch, velocity }: MidiNote) -> Result<bool, String> {
+    /// Something done on the keyboard called `from`.
+    pub fn midi(&mut self, from: &str, message: Midi) -> Result<bool, String> {
+        match message {
+            Midi::Note(note) => return self.midi_note(from, note),
+            Midi::Bend(amount) => {
+                self.wheels.0 = amount;
+                self.turn_wheels();
+            }
+            Midi::Control { number: midi::WHEEL, value, .. } => {
+                self.wheels.1 = value;
+                self.turn_wheels();
+            }
+            Midi::Control { number: midi::PEDAL, value, .. } => {
+                self.pedal = value >= 0.5;
+                if !self.pedal {
+                    return self.lift_pedal();
+                }
+            }
+            Midi::Control { .. } => {}
+        }
+        Ok(false)
+    }
+
+    fn turn_wheels(&mut self) {
+        let (bend, wheel) = self.wheels;
+        if let (Some(id), Some((c, _))) = (self.focus, &mut self.output) {
+            // They move often, so one step that gets lost does not matter.
+            let _ = c.wheels(id, bend, wheel);
+        }
+    }
+
+    /// Ends the notes that only the pedal held.
+    fn lift_pedal(&mut self) -> Result<bool, String> {
+        let mut changed = false;
+        for key in std::mem::take(&mut self.kept) {
+            changed |= self.let_go(key)?;
+        }
+        Ok(changed)
+    }
+
+    /// Tells the engine's side of synthesizers outside what plays them.
+    pub fn use_externals(&mut self, externals: Externals) {
+        if let Some(orders) = self.output.as_mut().and_then(|(c, _)| c.take_orders()) {
+            externals.follow(orders);
+        }
+        externals.set(self.outside.clone());
+        self.externals = Some(externals);
+    }
+
+    /// Ends all notes on synthesizers outside, which would go on without the app.
+    pub fn silence_externals(&self) {
+        if let Some(e) = &self.externals {
+            e.silence();
+        }
+    }
+
+    fn midi_note(&mut self, from: &str, MidiNote { channel, pitch, velocity }: MidiNote) -> Result<bool, String> {
         let key = Key::Midi(channel, pitch);
-        let Some(velocity) = velocity else { return self.let_go(key) };
+        let Some(velocity) = velocity else {
+            if self.pedal && self.held.contains_key(&key) {
+                self.kept.insert(key);
+                return Ok(false);
+            }
+            return self.let_go(key);
+        };
         let mut learned = false;
         let pad = if let Some(hit) = &mut self.pads.learning {
             learned = !hit.contains(&(channel, pitch));
@@ -587,9 +673,9 @@ impl Session {
         });
         let row = row.map(|c| (c.id, c.step_pitch()));
         let changed = match (row, self.focus) {
-            (Some((id, pitch)), _) => self.press(key, id, pitch, velocity)?,
+            (Some((id, pitch)), _) => self.press(key, id, pitch, velocity, Some(from))?,
             // Keys that only might be pads still play the selected sound where there is no row.
-            (None, Some(id)) if !learned && (pad.is_none() || self.pads.keys.is_empty()) => self.press(key, id, pitch, velocity)?,
+            (None, Some(id)) if !learned && (pad.is_none() || self.pads.keys.is_empty()) => self.press(key, id, pitch, velocity, Some(from))?,
             _ => false,
         };
         Ok(changed || learned)
@@ -640,14 +726,20 @@ impl Session {
         std::mem::take(&mut self.struck)
     }
 
-    fn press(&mut self, key: Key, channel: Id, pitch: u8, velocity: f32) -> Result<bool, String> {
+    /// `from` is the MIDI keyboard that it was played on, if any.
+    fn press(&mut self, key: Key, channel: Id, pitch: u8, velocity: f32, from: Option<&str>) -> Result<bool, String> {
+        self.kept.remove(&key);
         // Something else may already hold this note.
         let same = self.held.iter().filter(|(k, h)| **k == key || (h.channel, h.pitch) == (channel, pitch)).map(|(k, _)| *k).collect::<Vec<_>>();
         let mut changed = false;
         for k in same {
             changed |= self.let_go(k)?;
         }
-        self.audio()?.note_on(channel, pitch, velocity).map_err(|e| e.to_string())?;
+        // A synthesizer with keys has already played its own notes.
+        let sounds = from.is_some() && self.outside.get(&channel).map(|e| e.port.as_str()) == from;
+        if !sounds {
+            self.audio()?.note_on(channel, pitch, velocity).map_err(|e| e.to_string())?;
+        }
         if !self.struck.contains(&channel) {
             self.struck.push(channel);
         }
@@ -700,6 +792,7 @@ impl Session {
     }
 
     pub fn release_keys(&mut self) -> Result<View, String> {
+        self.kept.clear();
         for key in self.held.keys().copied().collect::<Vec<_>>() {
             self.let_go(key)?;
         }
@@ -750,6 +843,9 @@ impl Session {
     pub fn use_sound(&mut self, output: Option<(Controller, Output)>, sound: Sound, paused: &Paused) -> Result<View, String> {
         self.audio_error = output.is_none().then(|| "No sound: the output could not be opened. Choose another in Sound settings.".into());
         self.output = output;
+        if let (Some(e), Some(orders)) = (&self.externals, self.output.as_mut().and_then(|(c, _)| c.take_orders())) {
+            e.follow(orders);
+        }
         self.sound = sound;
         self.refresh()?;
         self.send_loop()?;
@@ -937,6 +1033,12 @@ impl Session {
                 Some(Trouble::Opening) => Err(format!("{} is still opening.", channel.name)),
                 Some(_) => Err(format!("{} is not working.", channel.name)),
             };
+        }
+        if let Some(e) = &channel.external {
+            if !self.synths.contains(&e.port) {
+                return Err(format!("{} is not connected.", e.port));
+            }
+            return self.audio()?.tap(channel.id, pitch).map_err(|e| e.to_string());
         }
         if let Some(i) = &channel.instrument {
             let i = self.bank.instrument(&i.path).ok_or("This instrument's files are missing.")?;

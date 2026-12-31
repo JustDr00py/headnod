@@ -623,3 +623,18 @@ fn pieces_share_a_track_and_fill_the_pattern() {
     assert_eq!((p.channels.len(), p.mixer.tracks.len()), (4, 2));
     assert!(p.apply(&Command::RemovePieces { group }).is_err());
 }
+
+#[test]
+fn external_synths_are_rows_like_others() {
+    let mut p = Project::default();
+    let external = External { port: "FM".into(), channel: 3, preset: None };
+    p.apply(&Command::AddExternal { name: "FM".into(), external: external.clone() }).unwrap();
+    let channel = p.channels[0].id;
+    assert_eq!((p.channels[0].external.as_ref(), p.channels[0].track.is_some()), (Some(&external), true));
+    for bad in [External { channel: 16, ..external.clone() }, External { preset: Some(128), ..external.clone() }, External { port: String::new(), ..external.clone() }] {
+        assert!(p.apply(&Command::SetExternal { channel, external: bad }).is_err());
+    }
+    p.apply(&Command::SetExternal { channel, external: External { preset: Some(9), ..external } }).unwrap();
+    p.apply(&Command::ReplaceSound { channel, name: "Kick".into(), sample: SampleRef { hash: "x".into(), name: "Kick".into() } }).unwrap();
+    assert_eq!(p.channels[0].external, None);
+}

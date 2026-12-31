@@ -246,6 +246,9 @@ pub(crate) struct PlanChannel {
     plugin: Option<PlanPlugin>,
     /// Whether a plugin should play it, even if that is not running.
     plugged: bool,
+    /// How loud a synthesizer outside is played, or `None` if this is not one. Muting has to stop its notes, because
+    /// its sound does not come through here.
+    external: Option<f32>,
     /// How often each key of the instrument has played, for sounds that take turns.
     turns: Vec<u32>,
     /// Keeps a plugin's sound together with the rest of its track.
@@ -395,6 +398,9 @@ impl Smooth {
 impl PlanChannel {
     /// What the next note on a key plays.
     pub fn source(&mut self, pitch: u8) -> Option<Source> {
+        if let Some(gain) = self.external {
+            return (gain > 0.0).then_some(Source::External(gain));
+        }
         if self.plugged {
             return self.plugin.as_ref().map(|p| Source::Plugin(p.unit.clone()));
         }
@@ -467,6 +473,7 @@ impl Plan {
                 instrument: c.instrument.as_ref().and_then(|i| find.instrument(&i.path)),
                 plugin: None,
                 plugged: c.plugin.is_some(),
+                external: c.external.as_ref().map(|_| if on && track.is_none_or(|i| buses[i + 1].on) { c.gain / model::CHANNEL_GAIN } else { 0.0 }),
                 turns: if c.instrument.is_some() { vec![0; 128] } else { vec![] },
                 line: Delay::default(),
                 bus: track.map_or(0, |i| i + 1),
@@ -593,6 +600,12 @@ impl Plan {
                 Control::Synth(..) | Control::Plugin(Owner::Channel(_), _) => 0,
             };
         }
+    }
+
+    /// The plugin that a channel plays, and whether a synthesizer outside plays it.
+    pub(crate) fn player(&self, channel: Id) -> (Option<&Arc<crate::Unit>>, bool) {
+        let c = self.channels.iter().find(|c| c.id == channel);
+        (c.and_then(|c| c.plugin.as_ref()).map(|p| &p.unit), c.is_some_and(|c| c.external.is_some()))
     }
 
     fn plugin(&mut self, owner: Owner) -> Option<&mut PlanPlugin> {

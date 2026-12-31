@@ -14,6 +14,8 @@ export interface Synth {
 export interface Instrument { path: string; name: string; key: number }
 /** A CLAP or VST3 plugin, with the settings that were changed after what it saved itself. */
 export interface Plugin { id: string; name: string; values: Record<string, number>; state?: string }
+/** A synthesizer connected by MIDI. Channels and presets count from 0. */
+export interface External { port: string; channel: number; preset: number | null }
 export interface PluginSetting { id: number; name: string; group: string; min: number; max: number; default: number; /** What it is unless changed. */ value: number; stepped: boolean; automatable: boolean }
 export interface PluginKind { id: string; name: string; vendor: string; version: string; instrument: boolean }
 /** Why a plugin is not playing. */
@@ -22,7 +24,7 @@ export interface SampleRef { hash: string; name: string }
 /** How one sample of a channel plays. Tuning is in semitones, delay in seconds. */
 export interface Shape { gain: number; tune: number; delay: number; muted: boolean }
 /** `sample` played by `shape`, and `layers` along with it. */
-export interface Channel { plugin?: Plugin; instrument: Instrument | null; synth: Synth | null; id: number; name: string; sample: SampleRef | null; shape: Shape; layers: { sample: SampleRef; shape: Shape }[]; gain: number; pan: number; muted: boolean; timeline: boolean; /** Channels of one group stop each other, as pieces of a loop do. */ group?: number; track: number | null }
+export interface Channel { plugin?: Plugin; external?: External; instrument: Instrument | null; synth: Synth | null; id: number; name: string; sample: SampleRef | null; shape: Shape; layers: { sample: SampleRef; shape: Shape }[]; gain: number; pan: number; muted: boolean; timeline: boolean; /** Channels of one group stop each other, as pieces of a loop do. */ group?: number; track: number | null }
 export interface Pattern { id: number; name: string; steps: number; notes: Record<string, Note[]> }
 export interface Audio { channel: number; seconds: number; offset: number; fit: number | null; takes?: TakeList }
 /** Takes of one loop, one after another in the sample. Each part lasts until the next. Times are seconds within a take. */
@@ -44,7 +46,7 @@ export interface EffectSpec { kind: string; label: string; params: Param[] }
 export interface Track { shared: boolean; sends: Record<string, number>; effects: Effect[]; id: number; name: string; gain: number; pan: number; muted: boolean; solo: boolean }
 export interface Project { name: string; tempo: number; swing: number; channels: Channel[]; patterns: Pattern[]; song: { lanes: { name: string; muted: boolean }[]; clips: Clip[] }; mixer: { effects: Effect[]; master_gain: number; tracks: Track[] } }
 export interface View {
-  project: Project; pattern: number; song: boolean; focus: number | null; recording: boolean; /** Where the audio being recorded starts. */ taking: number | null; /** The part of a clip being recorded again. */ punch: [number, number] | null; /** The part of the song that repeats, in ticks. */ cycle: [number, number] | null; /** The open audio input; empty for the default one. */ input: string | null; /** The track the input is heard through, 0 for none, null if not heard. */ hear: number | null; metronome: boolean; tidy: boolean; keyboards: string[]; /** How many pads a controller was set up for, and how many were hit so far while that happens. */ pads: { known: number; learning: number | null }; canUndo: boolean; canRedo: boolean; dirty: boolean
+  project: Project; pattern: number; song: boolean; focus: number | null; recording: boolean; /** Where the audio being recorded starts. */ taking: number | null; /** The part of a clip being recorded again. */ punch: [number, number] | null; /** The part of the song that repeats, in ticks. */ cycle: [number, number] | null; /** The open audio input; empty for the default one. */ input: string | null; /** The track the input is heard through, 0 for none, null if not heard. */ hear: number | null; metronome: boolean; tidy: boolean; /** MIDI outputs that are connected. */ synths: string[]; keyboards: string[]; /** How many pads a controller was set up for, and how many were hit so far while that happens. */ pads: { known: number; learning: number | null }; canUndo: boolean; canRedo: boolean; dirty: boolean
   /** A missing output is the system's default one. */ sound: { output: string | null; buffer: number }; path: string | null; missing: string[]; /** Those that have a window of their own. */ windows: number[]; /** Those that are not playing, by the channel or effect that uses them. */ plugins: Record<string, Trouble>; audioError: string | null; warning: string | null; unsaved: number; revision: number
 }
 export interface DeviceInfo { id: string; name: string }
@@ -75,6 +77,8 @@ export type Command =
   | { type: 'setPluginChannel'; channel: number; id: string; name: string }
   | { type: 'addPluginEffect'; track: number | null; id: string; name: string }
   | { type: 'setPluginValue'; owner: number; setting: number; value: number }
+  | { type: 'addExternal'; name: string; external: External }
+  | { type: 'setExternal'; channel: number; external: External }
   | { type: 'removeChannel'; channel: number }
   /** Layer 0 is the channel's own sample. */
   | { type: 'setLayer'; channel: number; layer: number; shape: Shape }

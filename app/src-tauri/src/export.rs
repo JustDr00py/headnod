@@ -26,6 +26,8 @@ pub struct Report {
     path: PathBuf,
     files: usize,
     seconds: f64,
+    /// Rows that play synthesizers outside, which a file cannot have in it.
+    outside: Vec<String>,
     /// Highest level, where 1 is the most a file can hold.
     peak: f32,
 }
@@ -49,11 +51,21 @@ impl Job {
 
     pub fn song(&self, path: &Path) -> Result<Report, String> {
         let (audio, peak) = self.render(&self.project, cores() / 2)?;
+        let outside = self.outside();
+        if peak < SILENCE && !outside.is_empty() {
+            return Err(format!("Nothing was exported, because {} plays outside of Headnod. Record it into the song first.", outside.join(", ")));
+        }
         if peak < SILENCE {
             return Err("Nothing was exported, because the song is silent.".into());
         }
         project::export_wav(path, &audio).map_err(|e| e.to_string())?;
-        Ok(Report { path: path.into(), files: 1, seconds: audio.frames.len() as f64 / RATE as f64, peak })
+        Ok(Report { path: path.into(), files: 1, seconds: audio.frames.len() as f64 / RATE as f64, outside, peak })
+    }
+
+    /// Unmuted rows with notes that play synthesizers outside.
+    fn outside(&self) -> Vec<String> {
+        let plays = |id| self.project.patterns.iter().any(|p| p.notes.get(&id).is_some_and(|n| !n.is_empty()));
+        self.project.channels.iter().filter(|c| c.external.is_some() && !c.muted && plays(c.id)).map(|c| c.name.clone()).collect()
     }
 
     /// One file per track that makes a sound, all starting together. Shared effects get files of
@@ -92,7 +104,7 @@ impl Job {
             threads.into_iter().map(|t| t.join().map_err(|_| "The export stopped unexpectedly.".to_string())?).collect::<Result<Vec<_>, _>>()
         })?.concat();
         let most = |f: fn(&(f64, f32)) -> f64| done.iter().map(f).fold(0.0, f64::max);
-        Ok(Report { path: folder.into(), files: done.len(), seconds: most(|d| d.0), peak: most(|d| d.1 as f64) as f32 })
+        Ok(Report { path: folder.into(), files: done.len(), seconds: most(|d| d.0), outside: self.outside(), peak: most(|d| d.1 as f64) as f32 })
     }
 }
 
@@ -134,6 +146,17 @@ mod tests {
             (sum - song.frames[i][0]).abs()
         }).fold(0.0, f32::max);
         assert!(worst < 1e-4, "{worst}");
+    }
+
+    #[test]
+    fn what_plays_outside_is_named() {
+        let mut job = job();
+        let external = model::External { port: "FM".into(), channel: 0, preset: None };
+        job.project.apply(&Command::AddExternal { name: "FM".into(), external }).unwrap();
+        assert!(job.outside().is_empty(), "it has no notes");
+        let channel = job.project.channels.last().unwrap().id;
+        job.project.apply(&Command::SetStep { pattern: 1, channel, step: 0, velocity: Some(1.0) }).unwrap();
+        assert_eq!(job.outside(), ["FM"]);
     }
 
     #[test]

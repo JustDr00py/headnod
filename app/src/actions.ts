@@ -1,3 +1,4 @@
+import { addExternal, synthName } from './ExternalPanel'
 import { chop } from './Chop'
 import { allTargets, feeds, targetName } from './controls'
 import { setTyping } from './keys'
@@ -56,6 +57,7 @@ export function allActions(view: View, shell: Shell): Action[] {
   for (const p of project.patterns) if (p !== pattern) add('Pattern', `Go to ${p.name}`, () => update('select_pattern', { pattern: p.id }))
 
   for (const name of Object.keys(PRESETS)) add('Sound', `Add synth: ${name}`, () => shell.addSynth(name))
+  for (const s of view.synths) add('Sound', `Add external synth: ${synthName(s)}`, () => addExternal(s))
   for (const p of plugins) if (p.instrument) add('Sound', `Add plugin: ${p.name}`, () => addInstrument(p))
   for (const c of beats) {
     add('Sound', `Edit ${c.name} notes`, () => shell.openNotes(c.id))

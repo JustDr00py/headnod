@@ -49,6 +49,9 @@ pub struct Channel {
     /// Plays instead of everything else when present.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plugin: Option<Plugin>,
+    /// Plays a synthesizer outside the computer instead of everything else when present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external: Option<External>,
     pub gain: f32,
     pub pan: f32,
     pub muted: bool,
@@ -84,6 +87,18 @@ pub struct Instrument {
     pub key: u8,
 }
 
+/// A synthesizer that is connected to the computer and plays what it gets as MIDI.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct External {
+    /// What the system calls its MIDI connection.
+    pub port: String,
+    /// The MIDI channel that it listens to, from 0 to 15.
+    pub channel: u8,
+    /// The sound to choose on it, from 0 to 127, or `None` to leave that to its own buttons.
+    #[serde(default)]
+    pub preset: Option<u8>,
+}
+
 /// Most samples one channel plays at once, including its own.
 pub const MAX_LAYERS: usize = 6;
 
@@ -116,6 +131,13 @@ impl Shape {
         check(self.tune, -24.0, 24.0, "tuning")?;
         check(self.delay, -0.1, 0.1, "start")?;
         Ok(*self)
+    }
+}
+
+impl External {
+    pub(crate) fn check(&self) -> Result<(), EditError> {
+        let known = !self.port.is_empty() && self.port.len() <= 200;
+        if known && self.channel < 16 && self.preset.is_none_or(|p| p < 128) { Ok(()) } else { Err(EditError::Range("synthesizer")) }
     }
 }
 

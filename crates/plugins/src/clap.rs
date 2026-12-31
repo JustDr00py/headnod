@@ -93,6 +93,8 @@ struct Audio {
     outputs: (Channels, Vec<clap_audio_buffer>),
     /// Whether notes are sent as MIDI, because the plugin knows nothing else.
     midi: bool,
+    /// Whether it reads MIDI at all, which is how the wheels move.
+    wheels: bool,
     events: Vec<Raw>,
 }
 
@@ -181,13 +183,15 @@ impl Format for Clap {
     fn start(&mut self) -> Result<(u32, Box<dyn Player>), String> {
         let (inputs, outputs) = (self.ports(true), self.ports(false));
         self.sound = inputs.1.is_some();
-        let mut midi = false;
+        let (mut midi, mut wheels) = (false, false);
         if let Some(ext) = extension!(self.plugin, CLAP_EXT_NOTE_PORTS, clap_plugin_note_ports) {
             // SAFETY: as in `ports`.
             unsafe {
                 self.notes = ext.count.is_some_and(|f| f(self.plugin, true) > 0);
                 let mut info: clap_note_port_info = std::mem::zeroed();
-                midi = self.notes && ext.get.is_some_and(|f| f(self.plugin, 0, true, &mut info)) && info.supported_dialects & CLAP_NOTE_DIALECT_CLAP == 0;
+                let known = self.notes && ext.get.is_some_and(|f| f(self.plugin, 0, true, &mut info));
+                midi = known && info.supported_dialects & CLAP_NOTE_DIALECT_CLAP == 0;
+                wheels = known && info.supported_dialects & CLAP_NOTE_DIALECT_MIDI != 0;
             }
         }
         if outputs.1.is_none() {
@@ -200,7 +204,7 @@ impl Format for Clap {
         let latency = extension!(self.plugin, CLAP_EXT_LATENCY, clap_plugin_latency).and_then(|e| e.get);
         // SAFETY: allowed on the main thread while active.
         let latency = latency.map_or(0, |f| unsafe { f(self.plugin) });
-        Ok((latency, Box::new(Audio { plugin: self.plugin, midi, inputs: buffers(inputs), outputs: buffers(outputs), events: Vec::with_capacity(EVENTS) })))
+        Ok((latency, Box::new(Audio { plugin: self.plugin, midi, wheels: wheels || midi, inputs: buffers(inputs), outputs: buffers(outputs), events: Vec::with_capacity(EVENTS) })))
     }
 
     fn stop(&mut self) {
@@ -391,10 +395,12 @@ union Raw {
     note: clap_event_note,
     param: clap_event_param_value,
     midi: clap_event_midi,
+    expression: clap_event_note_expression,
 }
 
 impl Raw {
-    fn new(e: &Event, frames: usize, midi: bool) -> Self {
+    /// `midi` is for plugins that only read MIDI, and `wheels` for those that also do.
+    fn new(e: &Event, frames: usize, midi: bool, wheels: bool) -> Self {
         let header = |size: usize, type_| clap_event_header {
             size: size as u32, time: e.at.min(frames.saturating_sub(1) as u32), space_id: CLAP_CORE_EVENT_SPACE_ID, type_, flags: 0,
         };
@@ -404,8 +410,20 @@ impl Raw {
                 header: header(size_of::<clap_event_param_value>(), CLAP_EVENT_PARAM_VALUE), param_id: e.id, cookie: null_mut(),
                 note_id: -1, port_index: -1, channel: -1, key: -1, value: e.value,
             } },
-            kind if midi => {
+            // Plugins that do not read MIDI may still let their notes be tuned.
+            Kind::Bend | Kind::Wheel if !wheels => {
+                let (expression_id, value) = if e.kind == Kind::Bend { (CLAP_NOTE_EXPRESSION_TUNING, e.value * 2.0) } else { (CLAP_NOTE_EXPRESSION_VIBRATO, e.value) };
+                Self { expression: clap_event_note_expression {
+                    header: header(size_of::<clap_event_note_expression>(), CLAP_EVENT_NOTE_EXPRESSION), expression_id, note_id: -1, port_index: 0, channel: 0, key: -1, value,
+                } }
+            }
+            kind if midi || matches!(kind, Kind::Bend | Kind::Wheel) => {
                 let data = match kind {
+                    Kind::Bend => {
+                        let value = (8192.0 + e.value.clamp(-1.0, 1.0) * if e.value < 0.0 { 8192.0 } else { 8191.0 }).round() as u16;
+                        [0xe0, (value & 127) as u8, (value >> 7) as u8]
+                    }
+                    Kind::Wheel => [0xb0, 1, (e.value.clamp(0.0, 1.0) * 127.0).round() as u8],
                     Kind::NoteOn => [0x90, key as u8, (e.value * 127.0).round().clamp(1.0, 127.0) as u8],
                     Kind::NoteOff => [0x80, key as u8, 0],
                     // All sound off.
@@ -471,7 +489,7 @@ impl Player for Audio {
             SENT.store(true, Relaxed);
             moved(e.id);
         }
-        events.extend(block.events[..block.count.min(EVENTS)].iter().map(|e| Raw::new(e, n, self.midi)));
+        events.extend(block.events[..block.count.min(EVENTS)].iter().map(|e| Raw::new(e, n, self.midi, self.wheels)));
         // Nothing the plugin wrote last time may come back in.
         self.inputs.0.clear(n);
         self.outputs.0.clear(n);

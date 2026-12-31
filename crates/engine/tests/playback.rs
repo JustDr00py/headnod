@@ -1,6 +1,6 @@
 use assert_no_alloc::{AllocDisabler, assert_no_alloc};
 use dsp::{Frame, Sample};
-use engine::{Plan, Scene, new, render_offline};
+use engine::{external, Plan, Scene, new, render_offline};
 use model::{Command::*, *};
 use std::sync::Arc;
 
@@ -1065,4 +1065,82 @@ fn pieces_of_a_loop_stop_each_other() {
     let out = render_offline(Plan::compile(&p, Scene::Pattern(1), &find).unwrap(), RATE, 1);
     assert!(out[5900][0] > 0.1 && out[12000][0] > 0.1);
     assert_eq!(out[20000][0], 0.0, "the longer one must not go on underneath");
+}
+
+/// The orders that a synthesizer outside gets, with the frame that each is meant for.
+fn orders(p: &Project, act: impl Fn(&mut engine::Controller), blocks: usize) -> Vec<(i64, external::Act)> {
+    let (mut c, mut r) = new(RATE);
+    let mut orders = c.take_orders().unwrap();
+    c.set_plan(plan(p, &sample(1))).unwrap();
+    act(&mut c);
+    let mut out = vec![[0.0; 2]; 700];
+    (0..blocks).for_each(|_| assert_no_alloc(|| r.process(&mut out)));
+    std::iter::from_fn(|| orders.pop().ok()).map(|o| ((o.at as f64 * RATE as f64 / 1e9).round() as i64, o.act)).collect()
+}
+
+fn external_row() -> (Project, Id) {
+    let mut p = clicks(&[]);
+    let external = External { port: "FM".into(), channel: 0, preset: None };
+    p.apply(&AddExternal { name: "FM".into(), external }).unwrap();
+    let id = p.channels[1].id;
+    (p, id)
+}
+
+#[test]
+fn synths_outside_get_notes_for_the_exact_frame() {
+    use external::Act::*;
+    let (mut p, id) = external_row();
+    let note = |start, length, pitch| Note { start, length, pitch, velocity: 0.5 };
+    p.apply(&SetNotes { pattern: 1, channel: id, notes: vec![note(0, 480, 60), note(240, 240, 64), note(960, 240, 60)] }).unwrap();
+    let got = orders(&p, |c| c.play().unwrap(), 60);
+    let on = |note, pitch| On { note, pitch, velocity: 0.5 };
+    let off = |note, pitch| Off { note, pitch };
+    assert_eq!(got.iter().map(|o| o.0).collect::<Vec<_>>(), [0, 6000, 12000, 12000, 24000, 30000]);
+    let acts: Vec<_> = got.iter().map(|o| o.1).collect();
+    assert_eq!(acts, [on(1, 60), on(2, 64), off(1, 60), off(2, 64), on(3, 60), off(3, 60)]);
+    let track = p.channels[1].track.unwrap();
+    for mute in [SetChannelMuted { channel: id, muted: true }, SetTrackMuted { track, muted: true }, SetTrackSolo { track: p.channels[0].track.unwrap(), solo: true }] {
+        let mut p = p.clone();
+        p.apply(&mute).unwrap();
+        assert!(orders(&p, |c| c.play().unwrap(), 60).is_empty(), "{mute:?}");
+    }
+}
+
+#[test]
+fn synths_outside_do_not_wait_for_what_is_played_live() {
+    use external::Act::*;
+    let (p, id) = external_row();
+    let got = orders(&p, |c| { c.note_on(id, 60, 1.0).unwrap(); c.wheels(id, 0.5, 1.0).unwrap() }, 3);
+    assert_eq!(got, [(0, On { note: 1, pitch: 60, velocity: 1.0 }), (0, Bend(0.5)), (0, Wheel(1.0))]);
+    // Another row takes over the wheels.
+    let got = orders(&p, |c| { c.wheels(id, 0.5, 1.0).unwrap(); c.wheels(1234, 1.0, 0.0).unwrap() }, 3);
+    assert_eq!(got[2..], [(0, Bend(0.0)), (0, Wheel(0.0))]);
+}
+
+#[test]
+fn the_pitch_wheel_bends_a_sound_that_plays() {
+    let mut p = Project::default();
+    p.apply(&AddChannel { name: "Tone".into(), sample: Some(SampleRef { hash: "x".into(), name: "x".into() }) }).unwrap();
+    let id = p.channels[0].id;
+    let tone = Arc::new(Sample { rate: RATE, frames: (0..RATE * 3).map(|i| [(i as f32 * 440.0 * std::f32::consts::TAU / RATE as f32).sin(); 2]).collect() });
+    let crossings = |wheels: Option<(Id, f32, f32)>| {
+        let (mut c, mut r) = new(RATE);
+        c.set_plan(plan(&p, &tone)).unwrap();
+        c.note_on(id, ROOT_PITCH, 1.0).unwrap();
+        let mut out = vec![[0.0; 2]; 480];
+        assert_no_alloc(|| r.process(&mut out));
+        if let Some((channel, bend, wheel)) = wheels {
+            c.wheels(channel, bend, wheel).unwrap();
+        }
+        let mut out = vec![[0.0; 2]; RATE as usize];
+        out.chunks_mut(480).for_each(|b| assert_no_alloc(|| r.process(b)));
+        out.windows(2).filter(|w| w[0][0] < 0.0 && w[1][0] >= 0.0).count() as f64
+    };
+    let expect = |got: f64, hertz: f64| assert!((got - hertz).abs() <= 2.0, "{got} instead of {hertz}");
+    expect(crossings(None), 440.0);
+    expect(crossings(Some((id, 1.0, 0.0))), 440.0 * 2f64.powf(2.0 / 12.0));
+    expect(crossings(Some((id, -1.0, 0.0))), 440.0 * 2f64.powf(-2.0 / 12.0));
+    expect(crossings(Some((id + 99, 1.0, 1.0))), 440.0);
+    // Vibrato goes up as far as down.
+    expect(crossings(Some((id, 0.0, 1.0))), 440.0);
 }

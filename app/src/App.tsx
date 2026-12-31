@@ -8,6 +8,7 @@ import { dragLeave, dragOver, dropSounds } from './drop'
 import { Guide } from './Guide'
 import type { Place } from './guide'
 import { InstrumentPanel } from './InstrumentPanel'
+import { ExternalPanel, synthName } from './ExternalPanel'
 import { pluginNotice, PluginPanel, PluginStrip } from './PluginPanel'
 import { LayerPanel } from './LayerPanel'
 import { computerKeys, setTyping } from './keys'
@@ -39,14 +40,15 @@ let songPosition = 0
 const songBar = () => Math.floor(songPosition / BAR) * BAR
 const toggle = () => (playing ? update('stop') : call('play'))
 const create = (demo: boolean) => update('new_project', { demo })
-interface Report { path: string; files: number; seconds: number; peak: number }
+interface Report { path: string; outside: string[]; files: number; seconds: number; peak: number }
 async function exportAudio(stems: boolean) {
   useStore.setState({ info: 'Exporting… You can keep working.' })
   const r = await call<Report | null>('export', { stems })
   if (!r) return useStore.setState({ info: null })
   const time = `${Math.floor(r.seconds / 60)}:${String(Math.floor(r.seconds % 60)).padStart(2, '0')}`
   const loud = r.peak > 1 ? ' The loudest parts were cut off. Add a limiter to Master, or turn it down, and export again.' : ''
-  useStore.setState({ info: `Exported ${stems ? `${r.files} tracks` : time} to ${r.path}. Peak ${(20 * Math.log10(r.peak)).toFixed(1)} dB.${loud}` })
+  const without = r.outside.length ? ` Without ${r.outside.join(', ')}, which plays outside of Headnod. Record it into the song to include it.` : ''
+  useStore.setState({ info: `Exported ${stems ? `${r.files} tracks` : time} to ${r.path}. Peak ${(20 * Math.log10(r.peak)).toFixed(1)} dB.${loud}${without}` })
 }
 const save = (saveAs: boolean) => update('save_project', { saveAs })
 
@@ -300,10 +302,11 @@ export function App() {
         {tab === 'Notes' && <Roll key={`${focused!.id}:${pattern.id}`} channels={beats} channel={focused!} pattern={pattern} onChannel={openNotes} onClose={() => setNotes(false)} />}
         {tab === 'Beat' && <>
           <div className="beat">
-            <Sequencer channels={beats} pattern={pattern} focus={view.focus} onOpenNotes={openNotes} onAddSynth={() => addSynth('Round bass')} />
+            <Sequencer channels={beats} pattern={pattern} focus={view.focus} onOpenNotes={openNotes} onAddSynth={() => addSynth('Round bass')} synths={view.synths} />
             {panels.pads && <PadPanel channels={beats} pads={view.pads} keyboards={view.keyboards} />}
           </div>
           {focused?.instrument && <InstrumentPanel channel={focused.id} instrument={focused.instrument} />}
+          {focused?.external && <ExternalPanel channel={focused} external={focused.external} />}
           {focused?.plugin && <PluginStrip owner={focused.id} plugin={focused.plugin} />}
           {focused?.sample && !focused.synth && !focused.timeline && <LayerPanel channel={focused} />}
           <p className="hint">Click or drag to paint steps · right-drag or Shift-drag up and down to set how hard a step hits</p>
@@ -334,7 +337,7 @@ export function App() {
           title="Z to M and Q to U play notes, with black keys on the row above. Press [ or ] to change octave."><Icon name="keys" />Keyboard{typing && focused ? `: ${focused.name}` : ''}</button>
         <label title="Move recorded notes onto the nearest step"><input type="checkbox" checked={view.tidy} onChange={(e) => update('set_tidy', { tidy: e.target.checked })} />Tidy timing</label>
         <button className={panels.guide ? 'help on' : 'help'} aria-pressed={panels.guide} title="How to use Headnod (F1)" onClick={() => togglePanel('guide')}>Guide</button>
-        <span className="midi">{view.keyboards.length ? `MIDI: ${view.keyboards.join(', ')}` : 'No MIDI keyboard'}</span>
+        <span className="midi">{view.keyboards.length ? `MIDI: ${view.keyboards.map(synthName).join(', ')}` : 'No MIDI keyboard'}</span>
       </footer>
     </div>
   )

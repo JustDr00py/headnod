@@ -185,7 +185,7 @@ fn what_happens_in_its_window_is_noticed() {
 }
 
 /// The ids of the volume and the tone.
-const VST: [&str; 2] = ["vst3:484541444E4F445445535431564F4C55", "vst3:484541444E4F445445535431544F4E45"];
+const VST: [&str; 3] = ["vst3:484541444E4F445445535431564F4C55", "vst3:484541444E4F445445535431544F4E45", "vst3:484541444E4F44544553543157484545"];
 
 /// A VST3 plugin is a folder.
 fn bundle() -> PathBuf {
@@ -215,7 +215,7 @@ fn vst3_plugins_are_found_in_their_folders() {
     let other = c.files.iter().find(|f| f.path.ends_with("Windows.vst3")).unwrap();
     assert_eq!(other.problem.as_deref(), Some("it was not made for this kind of computer"));
     let found: Vec<_> = c.plugins().map(|(_, d)| (d.id.as_str(), d.name.as_str(), d.vendor.as_str(), d.version.as_str(), d.instrument)).collect();
-    assert_eq!(found, [(VST[0], "Test volume", "Headnod", "1.0", false), (VST[1], "Test tone", "Headnod", "1.0", true)]);
+    assert_eq!(found, [(VST[0], "Test volume", "Headnod", "1.0", false), (VST[1], "Test tone", "Headnod", "1.0", true), (VST[2], "Test wheels", "Headnod", "1.0", true)]);
 }
 
 #[test]
@@ -300,4 +300,23 @@ fn what_happens_in_a_vst3_window_is_noticed_and_heard() {
     assert_eq!(audio[63], [0.25; 2]);
     p.hide().unwrap();
     assert!(p.alive() && !p.marks().shown());
+}
+
+#[test]
+fn the_pitch_wheel_reaches_plugins_of_both_kinds() {
+    for (_plugin, mut line) in [open("test.tone"), open_vst(2)] {
+        line.send(Event { at: 0, kind: Kind::NoteOn, id: 69, value: 1.0 });
+        for (bend, hertz) in [(0.0, 440.0), (1.0, 440.0 * 2f64.powf(2.0 / 12.0)), (-1.0, 440.0 * 2f64.powf(-2.0 / 12.0))] {
+            line.send(Event { at: 0, kind: Kind::Bend, id: 0, value: bend });
+            line.send(Event { at: 0, kind: Kind::Wheel, id: 0, value: 0.0 });
+            let mut all = vec![];
+            while all.len() < 48_000 {
+                let mut audio = [[0.0; 2]; 480];
+                assert_eq!(line.process(&mut audio, STOPPED, ENOUGH), Outcome::Done);
+                all.extend(audio.map(|x| x[0]));
+            }
+            let rises = all.windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0).count() as f64;
+            assert!((rises - hertz).abs() < 2.0, "{rises} instead of {hertz}");
+        }
+    }
 }

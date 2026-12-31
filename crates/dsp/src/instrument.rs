@@ -241,6 +241,8 @@ enum Stage {
 }
 
 pub struct InstrumentVoice {
+    /// Multiplies the pitch, for a keyboard's wheels.
+    pub wheel: f64,
     instrument: Arc<Instrument>,
     region: usize,
     position: f64,
@@ -343,6 +345,7 @@ impl InstrumentVoice {
             memory: [[0.0; 2]; 2],
             motion,
             bend: motion.map_or(1.0, |m| m.bend(r)),
+            wheel: 1.0,
             instrument,
             region,
         }
@@ -429,7 +432,7 @@ impl InstrumentVoice {
             m.age += 1;
         }
         let mut x = r.sample.read(self.position);
-        self.position += self.step * self.bend;
+        self.position += self.step * self.bend * self.wheel;
         if r.width != 1.0 {
             let (mid, side) = ((x[0] + x[1]) / 2.0, (x[0] - x[1]) / 2.0 * r.width);
             x = [mid + side, mid - side];

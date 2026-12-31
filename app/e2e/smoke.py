@@ -1,8 +1,9 @@
 """Drives the real app through WebKitWebDriver: painting, velocity, undo, playback, patterns, crash recovery.
 
-Usage: python3 -I app/e2e/smoke.py [steps.png] [roll.png] [synth.png] [song.png] [audio.png] [effects.png] [recover.png] [versions.png] [palette.png] [shared.png] [record.png] [takes.png] [hear.png] [sound.png] [drop.png] [layer.png] [layers.png] [instrument.png] [library.png] [shelf.png] [kit.png] [eq.png] [punch.png] [part.png] [font.png] [guide.png] [plugins.png] [yours.png] [pads.png] [chop.png]
+Usage: python3 -I app/e2e/smoke.py [steps.png] [roll.png] [synth.png] [song.png] [audio.png] [effects.png] [recover.png] [versions.png] [palette.png] [shared.png] [record.png] [takes.png] [hear.png] [sound.png] [drop.png] [layer.png] [layers.png] [instrument.png] [library.png] [shelf.png] [kit.png] [eq.png] [punch.png] [part.png] [font.png] [guide.png] [plugins.png] [yours.png] [pads.png] [chop.png] [synth.png]
 (build the app first, the cli package for its demo project, and the example test_plugin of the plugins package; plays silently)
 """
+import threading
 import base64, json, math, os, signal, struct, subprocess, shutil, sys, tempfile, time, urllib.request, wave, zipfile
 from pathlib import Path
 
@@ -291,6 +292,93 @@ try:
         check("it can be forgotten", invoke("view")["pads"], {"known": 0, "learning": None})
     finally:
         controller.kill()
+    synth = subprocess.Popen([ROOT / "target/release/examples/virtual_synth"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    got = []
+    threading.Thread(target=lambda: [got.append((float(line.split()[0]), [int(n) for n in line.split()[1:]])) for line in synth.stdout], daemon=True).start()
+    def from_synth(*messages, down=0.06):
+        for m in messages:
+            synth.stdin.write(" ".join(map(str, m)) + "\n")
+            synth.stdin.flush()
+            time.sleep(down)
+    def what_it_gets(act, wait=0.15):
+        got.clear()
+        act()
+        time.sleep(wait)
+        return [m for _, m in got]
+    before_synth = invoke("view")["project"]
+    try:
+        for _ in range(60):
+            if invoke("view")["synths"] and any("Test synth" in k for k in invoke("view")["keyboards"]):
+                break
+            time.sleep(0.1)
+        time.sleep(0.3)
+        check("a synth that is plugged in gets a button", js("return [...document.querySelectorAll('.adders button')].map((b)=>b.textContent)"), ["Synth", "Test synth"])
+        js("[...document.querySelectorAll('.adders button')][1].click()")
+        time.sleep(0.4)
+        row = invoke("view")["project"]["channels"][-1]
+        invoke("focus_channel", {"channel": row["id"]})
+        check("which adds a row for it", [row["name"], row["external"]["channel"]], ["Test synth", 0])
+        js("[...document.querySelectorAll('.name .sound')].at(-1).click()")
+        time.sleep(1.2)
+        check("clicking the row plays it", [m[:2] for _, m in got], [[144, 60], [128, 60]])
+        set_select = "const e=[...document.querySelectorAll('.instrument label')].find((l)=>l.textContent.startsWith(arguments[0])).querySelector('select');e.value=arguments[1];e.dispatchEvent(new Event('change',{bubbles:true}))"
+        js(set_select, "MIDI channel", "2")
+        time.sleep(0.8)
+        check("a preset is chosen on its channel", what_it_gets(lambda: js(set_select, "Preset", "9"))[:2], [[194, 9], [146, 60, 102]])
+        if len(sys.argv) > 31:
+            Path(sys.argv[31]).write_bytes(base64.b64decode(call("GET", f"/session/{session}/screenshot")))
+        for step in range(0, 16, 2):
+            invoke("edit", {"command": {"type": "setStep", "pattern": 1, "channel": row["id"], "step": step, "velocity": 0.8}, "gesture": True})
+        time.sleep(1)
+        got.clear()
+        invoke("play")
+        time.sleep(5)
+        invoke("stop")
+        time.sleep(0.4)
+        starts = [t for t, m in got if m[0] == 146]
+        eighth = 30 / before_synth["tempo"]
+        # The first one can come while the engine is still finding out when sound is heard.
+        off = [abs(t - starts[1] - i * eighth) * 1000 for i, t in enumerate(starts[1:])]
+        middle = sorted(off)[len(off) // 2]
+        print(f"     {len(starts)} notes, {middle:.2f} ms off in the middle, {max(off):.2f} ms at worst")
+        check("it plays in time", [len(starts) > 12, max(off) < 5], [True, True])
+        down = [0]
+        for _, m in got:
+            down.append(down[-1] + {146: 1, 130: -1}.get(m[0], 0))
+        check("and every note ends", [down[-1], max(down) <= 2], [0, True])
+        check("its own keys are not sent back to it", what_it_gets(lambda: from_synth([144, 72, 100], [128, 72, 0])), [])
+        rows.append(row)
+        check("but they are recorded", recorded(lambda: from_synth([144, 72, 127], [128, 72, 0])), [(len(rows) - 1, 1.0)])
+        rows.pop()
+        send_pads = lambda *m: (controller2.stdin.write(" ".join(map(str, m)) + "\n"), controller2.stdin.flush(), time.sleep(0.06))
+        controller2 = subprocess.Popen([ROOT / "target/release/examples/virtual_pads"], stdin=subprocess.PIPE, text=True)
+        try:
+            for _ in range(60):
+                if any("Test pads" in k for k in invoke("view")["keyboards"]):
+                    break
+                time.sleep(0.1)
+            check("another keyboard plays it", [m[0] for m in what_it_gets(lambda: (send_pads(0, 80, 100), send_pads(0, 80, 0)))], [146, 130])
+            check("the pedal holds its notes", [m[0] for m in what_it_gets(lambda: (send_pads(176, 64, 127), send_pads(0, 81, 100), send_pads(0, 81, 0)))], [146])
+            check("until it is lifted", [m[0] for m in what_it_gets(lambda: send_pads(176, 64, 0))], [130])
+            check("the wheels move it", what_it_gets(lambda: (send_pads(224, 0, 96), send_pads(176, 1, 127))), [[226, 0, 96], [178, 1, 127]])
+            what_it_gets(lambda: (send_pads(224, 0, 64), send_pads(176, 1, 0)))
+        finally:
+            controller2.stdin.close()
+            controller2.wait()
+        synth.stdin.close()
+        synth.wait()
+        for _ in range(60):
+            if not invoke("view")["synths"]:
+                break
+            time.sleep(0.1)
+        check("unplugging it is noticed", js("return document.querySelector('.instrument .hint').textContent"), "Connect it by USB and switch it on.")
+        for _ in range(12):
+            if invoke("view")["project"] == before_synth:
+                break
+            click("Undo")
+        check("undo takes all of it away", invoke("view")["project"] == before_synth, True)
+    finally:
+        synth.kill()
     # A loop of one bar with hits on steps 1, 5, 7 and 13. The last one is a quiet, high one.
     beat = 60 / invoke("view")["project"]["tempo"]
     struck = [(0, 60, 0.8), (1, 1800, 0.6), (1.5, 60, 0.7), (3, 7000, 0.3)]
@@ -1050,7 +1138,7 @@ try:
     words_in = lambda s: js("return document.querySelector(arguments[0])?.textContent??''", s)
     before, unplugged = hosts(), song()
     click("Plugins")
-    LISTED = [["Test toneHeadnod · CLAP", "Test toneHeadnod · VST3"], ["Test troubleHeadnod · CLAP", "Test volumeHeadnod · CLAP", "Test volumeHeadnod · VST3"]]
+    LISTED = [["Test toneHeadnod · CLAP", "Test toneHeadnod · VST3", "Test wheelsHeadnod · VST3"], ["Test troubleHeadnod · CLAP", "Test volumeHeadnod · CLAP", "Test volumeHeadnod · VST3"]]
     check("plugins are listed by what they do", until(lambda: js("return [...document.querySelectorAll('.plugins ul')].map((u)=>[...u.querySelectorAll('li span')].map((s)=>s.textContent))"), LISTED), LISTED)
     check("a broken one is named", "Broken.clap" in words_in(".plugins .problem"), True)
     click("Add Test tone")

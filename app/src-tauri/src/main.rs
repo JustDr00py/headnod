@@ -4,6 +4,7 @@ mod session;
 
 use ::library::{Library, OWN, Own, Pack, Progress};
 use engine::device;
+use engine::external::Externals;
 use engine::midi;
 use engine::record::{self, Input, Side};
 use model::{Command, EffectKind, Id, Param};
@@ -1108,9 +1109,9 @@ fn main() {
             let (keys, names) = (app.handle().clone(), app.handle().clone());
             midi::listen(
                 APP_NAME,
-                move |note| {
-                    if let Err(e) = play_live(&keys, |s| s.midi(note)) {
-                        eprintln!("MIDI note was not played: {e}");
+                move |from, message| {
+                    if let Err(e) = play_live(&keys, |s| s.midi(from, message)) {
+                        eprintln!("MIDI was not played: {e}");
                     }
                 },
                 move |keyboards| {
@@ -1118,6 +1119,12 @@ fn main() {
                     let _ = names.emit("changed", ());
                 },
             );
+            let synths = app.handle().clone();
+            let externals = Externals::start(APP_NAME, move |names| {
+                lock(&synths.state()).synths = names;
+                let _ = synths.emit("changed", ());
+            });
+            lock(&app.state()).use_externals(externals);
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -1134,6 +1141,7 @@ fn main() {
                         }
                         let _ = lock(&window.app_handle().state()).audio().map(|a| a.stop());
                         std::thread::sleep(Duration::from_millis(20));
+                        lock(&window.app_handle().state()).silence_externals();
                         let _ = window.destroy();
                     }
                 });

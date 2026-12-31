@@ -1,3 +1,4 @@
+use crate::external::{Act, Desk, Order};
 use crate::monitor::Monitor;
 use crate::spectrum::{self, Analyzer, Spectra, Tap, Watch};
 use crate::plugin::{PATIENCE, Pace, Unit};
@@ -16,6 +17,12 @@ const VOICES: usize = 128;
 /// Mixer tracks past this many play but have no meter.
 const METERS: usize = 256;
 const QUEUE: usize = 64;
+/// Room for what synthesizers outside should play.
+const ORDERS: usize = 1024;
+/// The vibrato of the mod wheel, in semitones and per second.
+const VIBRATO: (f64, f64) = (0.5, 5.5);
+/// Semitones that the pitch wheel bends by.
+const BEND: f64 = 2.0;
 /// Frames between updates of automated controls.
 const AUTOMATION_BLOCK: usize = 64;
 /// The same with plugins, which cost more the more often they are called.
@@ -44,6 +51,8 @@ enum Message {
     NoteOff { channel: Id, pitch: u8 },
     /// A short note on a channel.
     Tap { channel: Id, pitch: u8 },
+    /// A keyboard's pitch and mod wheels.
+    Wheels { channel: Id, bend: f32, wheel: f32 },
     Input(Option<Box<Monitor>>),
     Hear(Option<Id>),
     Watch(Option<Watch>),
@@ -104,6 +113,7 @@ pub struct Controller {
     garbage: Consumer<Garbage>,
     watching: Option<Watch>,
     analyzer: Analyzer,
+    orders: Option<Consumer<Order>>,
     pub status: Arc<Status>,
 }
 
@@ -146,6 +156,14 @@ impl Controller {
     /// Starts a note on a channel, held until `note_off`.
     pub fn note_on(&mut self, channel: Id, pitch: u8, velocity: f32) -> Result<(), Stalled> {
         self.send(Message::NoteOn { channel, pitch, velocity })
+    }
+    /// Moves the wheels for a channel: pitch from -1 to 1, and vibrato from 0 to 1. Those of the channel before return.
+    pub fn wheels(&mut self, channel: Id, bend: f32, wheel: f32) -> Result<(), Stalled> {
+        self.send(Message::Wheels { channel, bend, wheel })
+    }
+    /// What synthesizers outside should play. It can only be taken once.
+    pub fn take_orders(&mut self) -> Option<Consumer<Order>> {
+        self.orders.take()
     }
     /// Changes the input that can be heard.
     pub fn set_input(&mut self, monitor: Option<Monitor>) -> Result<(), Stalled> {
@@ -205,6 +223,8 @@ pub(crate) enum Source {
     /// With the number of earlier notes on the same key.
     Instrument(Arc<Instrument>, u32),
     Plugin(Arc<Unit>),
+    /// How loud it is played.
+    External(f32),
 }
 
 enum Sound {
@@ -214,6 +234,8 @@ enum Sound {
     Instrument(InstrumentVoice),
     /// Only remembers to end the note. The plugin makes the sound.
     Plugin(Arc<Unit>),
+    /// The same for a synthesizer outside, with the note's number.
+    External(u64),
 }
 
 struct Voice {
@@ -225,6 +247,8 @@ struct Voice {
     hold: f64,
     elapsed: f64,
     velocity: f32,
+    /// What the wheels multiply its pitch by.
+    bend: f64,
     level: f32,
     releasing: bool,
     age: u64,
@@ -304,6 +328,11 @@ pub struct Renderer {
     /// Frames still to render in this callback.
     due: usize,
     tap: Tap,
+    desk: Desk,
+    /// When frame 0 is heard, evened out over time.
+    heard_at: f64,
+    /// The channel that the wheels move, the pitch wheel, and the mod wheel.
+    wheels: (Id, f32, f32),
     /// Where in the block the transport is.
     frame: usize,
     /// How long plugins may take, or `None` for as long as they need.
@@ -345,6 +374,7 @@ pub fn new(rate: u32) -> (Controller, Renderer) {
     let (messages, messages_rx) = RingBuffer::new(QUEUE);
     let (garbage, garbage_rx) = RingBuffer::new(QUEUE);
     let (tap, analyzer) = spectrum::new(rate);
+    let (orders, orders_rx) = RingBuffer::new(ORDERS);
     let status = Arc::new(Status { tracks: (0..METERS).map(|_| AtomicU32::new(0)).collect(), ..Status::default() });
     let renderer = Renderer {
         helpers: Helpers { pool: None, on: false, shared: Duration::ZERO },
@@ -378,10 +408,13 @@ pub fn new(rate: u32) -> (Controller, Renderer) {
         heard: vec![[0.0; 2]; BLOCK],
         due: 0,
         tap,
+        desk: Desk::new(orders, rate),
+        heard_at: 0.0,
+        wheels: (0, 0.0, 0.0),
         frame: 0,
         patience: Some(Duration::ZERO),
     };
-    (Controller { messages, garbage: garbage_rx, watching: None, analyzer, status }, renderer)
+    (Controller { messages, garbage: garbage_rx, watching: None, analyzer, orders: Some(orders_rx), status }, renderer)
 }
 
 impl Renderer {
@@ -416,6 +449,9 @@ impl Renderer {
                 Err(_) => break,
             }
         }
+        // The system's times wander a little, which notes should not.
+        let heard = self.status.heard.load(Relaxed) as f64;
+        self.heard_at += (heard - self.heard_at) * if (heard - self.heard_at).abs() > 2e7 { 1.0 } else { 0.05 };
         let automated = self.playing && self.plan.as_ref().is_some_and(|p| p.automated());
         let most = if !automated { BLOCK } else if self.plan.as_ref().is_some_and(|p| p.has_plugins()) { PLUGIN_BLOCK } else { AUTOMATION_BLOCK };
         // Half of the time that there is for all of it. A block can be far shorter than that, where a loop ends.
@@ -597,9 +633,30 @@ impl Renderer {
             Message::NoteOn { channel, pitch, velocity } => {
                 let source = self.plan.as_mut().and_then(|p| p.channels.iter_mut().find(|c| c.id == channel)?.source(pitch));
                 if let Some(source) = source {
+                    self.desk.live = true;
                     self.release_finished(channel, pitch);
                     self.start(source, Some(channel), pitch, velocity, f64::INFINITY);
+                    self.desk.live = false;
                 }
+            }
+            Message::Wheels { channel, bend, wheel } => {
+                let before = std::mem::replace(&mut self.wheels, (channel, bend, wheel));
+                self.desk.live = true;
+                let returned = Some((before.0, 0.0, 0.0)).filter(|_| before.0 != channel);
+                let known = if before.0 == channel { before } else { (channel, 0.0, 0.0) };
+                for ((id, bend, wheel), was) in returned.into_iter().map(|r| (r, before)).chain([(self.wheels, known)]) {
+                    let (unit, external) = self.plan.as_ref().map_or((None, false), |p| p.player(id));
+                    if let Some(unit) = unit {
+                        unit.wheels(bend, wheel);
+                    }
+                    if external && bend != was.1 {
+                        self.desk.send(0, id, Act::Bend(bend));
+                    }
+                    if external && wheel != was.2 {
+                        self.desk.send(0, id, Act::Wheel(wheel));
+                    }
+                }
+                self.desk.live = false;
             }
             Message::NoteOff { channel, pitch } => {
                 let held = |v: &&mut Voice| v.channel == Some(channel) && v.pitch == pitch && v.hold == f64::INFINITY;
@@ -610,8 +667,10 @@ impl Renderer {
             Message::Tap { channel, pitch } => {
                 let source = self.plan.as_mut().and_then(|p| p.channels.iter_mut().find(|c| c.id == channel)?.source(pitch));
                 if let Some(source) = source {
+                    self.desk.live = true;
                     self.release_finished(channel, pitch);
                     self.start(source, Some(channel), pitch, 0.8, PREVIEW_SECONDS * self.rate);
+                    self.desk.live = false;
                 }
             }
             Message::Preview(source, pitch) => {
@@ -648,8 +707,8 @@ impl Renderer {
     fn release_finished(&mut self, channel: Id, pitch: u8) {
         for slot in &mut self.voices {
             // A plugin has to hear the end of a note before the same one starts again.
-            if let Some(Voice { sound: Sound::Plugin(unit), .. }) = slot.as_ref().filter(|v| v.channel == Some(channel) && v.pitch == pitch) {
-                unit.note_off(self.frame, pitch);
+            let Some(v) = slot.as_ref().filter(|v| v.channel == Some(channel) && v.pitch == pitch) else { continue };
+            if v.end_elsewhere(self.frame, &mut self.desk) {
                 *slot = None;
             }
         }
@@ -688,6 +747,13 @@ impl Renderer {
                 unit.note_on(self.frame, pitch, velocity);
                 self.start_voice(Sound::Plugin(unit), channel, pitch, 1.0, hold);
             }
+            Source::External(gain) => {
+                let note = self.started + 1;
+                if let Some(row) = channel {
+                    self.desk.send(self.frame, row, Act::On { note, pitch, velocity: (velocity * gain).min(1.0) });
+                }
+                self.start_voice(Sound::External(note), channel, pitch, 1.0, hold);
+            }
             Source::Instrument(instrument, round) => {
                 self.random ^= self.random << 13;
                 self.random ^= self.random >> 17;
@@ -723,12 +789,18 @@ impl Renderer {
         // Use a free slot, or steal the oldest voice.
         let slot = (0..VOICES).min_by_key(|&i| self.voices[i].as_ref().map_or(0, |v| v.age)).unwrap_or(0);
         self.started += 1;
+        let bend = self.bend(channel, 0.0);
         let old = self.voices[slot].replace(Voice {
-            sound, pitch, channel, hold, elapsed: 0.0, velocity, level: 1.0, releasing: false, age: self.started,
+            sound, pitch, channel, hold, elapsed: 0.0, velocity, bend, level: 1.0, releasing: false, age: self.started,
         });
-        if let Some(Voice { sound: Sound::Plugin(unit), pitch, .. }) = old {
-            unit.note_off(self.frame, pitch);
+        if let Some(old) = old {
+            old.end_elsewhere(self.frame, &mut self.desk);
         }
+    }
+
+    /// What the wheels multiply the pitch of a voice by after some frames.
+    fn bend(&self, channel: Option<Id>, elapsed: f64) -> f64 {
+        wheel_bend(self.wheels, channel, elapsed / self.rate)
     }
 
     fn block(&mut self, out: &mut [Frame]) {
@@ -736,6 +808,8 @@ impl Renderer {
         let start = self.position;
         let playing = self.playing;
         self.preview[..frames].fill([0.0; 2]);
+        let late = self.plan.as_ref().map_or(0, |p| p.late);
+        self.desk.start = (self.heard_at + (self.rendered + late as u64) as f64 / self.rate * 1e9) as i64;
         let glide = 1.0 - (-(frames as f32) / (GLIDE_SECONDS * self.rate as f32)).exp();
         if let Some(mut plan) = self.plan.take() {
             if plan.automated() {
@@ -916,18 +990,18 @@ impl Renderer {
             let Some(v) = slot else { continue };
             let channel = v.channel.map(|id| self.plan.as_ref().and_then(|p| p.channels.iter().position(|c| c.id == id)));
             match (&v.sound, channel) {
-                (Sound::Plugin(unit), channel) => {
+                (Sound::Plugin(_) | Sound::External(_), channel) => {
                     let there = channel.flatten().is_some();
                     let left = if v.releasing || !there { 0 } else { (v.hold - v.elapsed).ceil().max(0.0) as usize };
                     if left < to - from {
-                        unit.note_off(from + left, v.pitch);
+                        v.end_elsewhere(from + left, &mut self.desk);
                         *slot = None;
                     } else {
                         v.elapsed += (to - from) as f64;
                     }
                 }
                 (_, None) => {
-                    if v.mix(&mut self.preview, None, &stretch) {
+                    if v.mix(&mut self.preview, None, &stretch, 1.0) {
                         *slot = None;
                     }
                 }
@@ -938,6 +1012,7 @@ impl Renderer {
         }
         let Some(plan) = &mut self.plan else { return };
         let channels = &plan.channels;
+        let (wheels, rate) = (self.wheels, self.rate);
         let (voices, buses) = (Each::new(&mut self.voices), Each::new(&mut plan.buses));
         let work = |bus: usize| {
             for (i, channel) in routes.iter().enumerate().filter(|(_, c)| **c != NOWHERE) {
@@ -952,7 +1027,8 @@ impl Renderer {
                 if let (Sound::Synth { settings, .. }, Some(s)) = (&mut v.sound, c.synth) {
                     *settings = s;
                 }
-                if v.mix(&mut b.buffer, Some(c.gain), &stretch) {
+                let bend = wheel_bend(wheels, v.channel, (v.elapsed + (to - from) as f64) / rate);
+                if v.mix(&mut b.buffer, Some(c.gain), &stretch, bend) {
                     *slot = None;
                 }
             }
@@ -978,12 +1054,34 @@ struct Stretch {
     rate: f64,
 }
 
+/// What the wheels multiply the pitch of a channel's voice by, some seconds after it started.
+fn wheel_bend((moved, bend, wheel): (Id, f32, f32), channel: Option<Id>, seconds: f64) -> f64 {
+    if channel != Some(moved) || (bend, wheel) == (0.0, 0.0) {
+        return 1.0;
+    }
+    let vibrato = VIBRATO.0 * wheel as f64 * (std::f64::consts::TAU * VIBRATO.1 * seconds).sin();
+    2f64.powf((BEND * bend as f64 + vibrato) / 12.0)
+}
+
 impl Voice {
-    /// Adds the voice to a block, and returns whether it has ended.
-    fn mix(&mut self, buffer: &mut [Frame], gain: Option<Smooth>, part: &Stretch) -> bool {
+    /// Ends the note where something else makes its sound. Returns whether that is so.
+    fn end_elsewhere(&self, frame: usize, desk: &mut Desk) -> bool {
+        match (&self.sound, self.channel) {
+            (Sound::Plugin(unit), _) => unit.note_off(frame, self.pitch),
+            (Sound::External(note), Some(row)) => desk.send(frame, row, Act::Off { note: *note, pitch: self.pitch }),
+            (Sound::External(_), None) => {}
+            _ => return false,
+        }
+        true
+    }
+
+    /// Adds the voice to a block, and returns whether it has ended. Its pitch glides to `bend`.
+    fn mix(&mut self, buffer: &mut [Frame], gain: Option<Smooth>, part: &Stretch, bend: f64) -> bool {
+        let glide = (bend - self.bend) / (part.to - part.from) as f64;
         let fade = 1.0 / (FADE_SECONDS * part.rate as f32);
         let mut released = false;
         for (i, o) in buffer[part.from..part.to].iter_mut().enumerate() {
+            self.bend += glide;
             let x = match &mut self.sound {
                 Sound::Sample { sample, position, step, cut } => {
                     // Slack for rounding, which must not make a delayed sample a frame late.
@@ -992,21 +1090,23 @@ impl Voice {
                         let rise = (self.elapsed / (RISE_SECONDS * part.rate)).min(1.0) as f32;
                         x = x.map(|x| x * rise);
                     }
-                    *position += *step;
+                    *position += *step * self.bend;
                     x
                 }
                 Sound::Synth { voice, settings } => {
                     if self.elapsed >= self.hold {
                         voice.release();
                     }
+                    voice.bend = self.bend as f32;
                     [voice.next(settings); 2]
                 }
-                Sound::Plugin(_) => [0.0; 2],
+                Sound::Plugin(_) | Sound::External(_) => [0.0; 2],
                 Sound::Instrument(voice) => {
                     if self.elapsed >= self.hold && !released {
                         voice.release();
                         released = true;
                     }
+                    voice.wheel = self.bend;
                     voice.sound()
                 }
             };
@@ -1019,11 +1119,12 @@ impl Voice {
                 self.level = (self.level - fade).max(0.0);
             }
         }
+        self.bend = bend;
         let ended = match &self.sound {
             Sound::Sample { sample, position, .. } => *position >= sample.frames.len() as f64,
             Sound::Synth { voice, .. } => voice.finished(),
             Sound::Instrument(voice) => voice.finished(),
-            Sound::Plugin(_) => false,
+            Sound::Plugin(_) | Sound::External(_) => false,
         };
         self.level == 0.0 || ended
     }

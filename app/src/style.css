@@ -122,6 +122,13 @@ main { grid-row: 3; grid-column: main; min-width: 0; min-height: 0; display: fle
 /* Only if the window became narrow while both were open. */
 @media (max-width: 1050px) { .app.withBrowser.withGuide { --right: 0px; } .app.withBrowser.withGuide .mixer { grid-column: 1 / -1; } .app.withBrowser .guide { grid-column: 1 / -1; justify-self: end; z-index: 8; width: 300px; box-shadow: -12px 0 40px #0008; } }
 
+.adders { display: flex; flex-wrap: wrap; gap: 6px; }
+
+.external { flex-wrap: wrap; }
+.external label { white-space: nowrap; }
+.external select { max-width: 200px; }
+.instrument.external .hint { flex: 1 0 100%; }
+
 /* Chopping */
 dialog.chop { width: min(900px, 94vw); }
 .chop canvas { width: 100%; height: 170px; flex: none; background: var(--base); border-radius: 6px; touch-action: none; }

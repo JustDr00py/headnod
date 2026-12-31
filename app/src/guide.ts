@@ -44,6 +44,12 @@ export const GUIDE: Chapter[] = [
         'A MIDI pad controller works when you plug it in. If its pads play the wrong rows, press **Set up a controller** and hit each pad once.',
         'Press the red button to record what you play into the pattern.',
       ] },
+      { title: 'Play your own synth', lines: [
+        'Connect a synth by USB and switch it on. A button with its name appears below the sounds. Click it to add a row that plays the synth.',
+        'Click the row to choose its **MIDI channel** and **Preset**. If you hear nothing, look for the MIDI channel in the settings of the synth.',
+        'To use Headnod’s effects on it, pick an input at **Its sound comes from**. That is the synth itself if it sends sound by USB, or the input that you plugged its cable into.',
+        'An export only has what is inside Headnod. To include the synth, go to **Song**, press the red button, and mute its row afterwards.',
+      ] },
       { title: 'Chop a loop', lines: [
         'Drop a loop on the beat, click its name, and press **Chop…** below the steps. An audio clip in **Song** has the same button.',
         'Choose whether to cut at the hits or into equal parts. Drag the lines until every piece starts right.',
@@ -124,6 +130,7 @@ export const GUIDE: Chapter[] = [
       ] },
       { title: 'Play it yourself', lines: [
         'A MIDI keyboard works as soon as you plug it in. It plays the sound that you clicked last.',
+        'Its sustain pedal, pitch wheel and mod wheel work too. The mod wheel adds vibrato. Notes are recorded as long as the pedal holds them, but wheel movements are not recorded.',
         'Without one, turn on **Keyboard** at the bottom. [[Z]] to [[M]] and [[Q]] to [[U]] play notes, and [[[]] and [[]]] change the octave.',
         'Press the red button, and what you play is added to the pattern. **Tidy timing** moves it onto the nearest step.',
       ] },

@@ -18,6 +18,8 @@ enum Stage {
 pub struct SynthVoice {
     rate: f32,
     frequency: f32,
+    /// Multiplies the pitch.
+    pub bend: f32,
     phases: [f32; 3],
     noise: u32,
     level: f32,
@@ -60,6 +62,7 @@ impl SynthVoice {
         Self {
             rate,
             frequency: 440.0 * 2f32.powf((pitch as f32 - 69.0) / 12.0),
+            bend: 1.0,
             // Starting apart keeps the two oscillators from spiking together.
             phases: [0.0, 0.37, 0.0],
             noise: seed.wrapping_mul(0x9E37_79B9) | 1,
@@ -111,7 +114,7 @@ impl SynthVoice {
 
         let spread = 2f32.powf(s.detune / 2400.0);
         let nyquist = 0.45;
-        let steps = [self.frequency / spread, self.frequency * spread, self.frequency / 2.0].map(|f| (f / self.rate).min(nyquist));
+        let steps = [self.frequency / spread, self.frequency * spread, self.frequency / 2.0].map(|f| (f * self.bend / self.rate).min(nyquist));
         let mut x = 0.5 * (oscillator(s.wave, self.phases[0], steps[0]) + oscillator(s.wave, self.phases[1], steps[1]));
         x += s.sub * (self.phases[2] * TAU).sin();
         for (p, step) in self.phases.iter_mut().zip(steps) {

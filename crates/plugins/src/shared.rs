@@ -19,6 +19,10 @@ pub enum Kind {
     NoteOff,
     /// `id` is the setting.
     Set,
+    /// The pitch wheel, from -1 to 1.
+    Bend,
+    /// The mod wheel, from 0 to 1.
+    Wheel,
 }
 
 #[repr(C)]

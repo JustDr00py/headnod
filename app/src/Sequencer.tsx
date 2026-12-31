@@ -1,3 +1,4 @@
+import { addExternal, synthName } from './ExternalPanel'
 import { NameField } from './NameField'
 import { type PointerEvent, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { decibels } from './controls'
@@ -11,8 +12,8 @@ import { Icon, Knob } from './ui'
 
 const clamp = (x: number) => Math.min(1, Math.max(0.05, x))
 
-export function Sequencer({ channels, pattern, focus, onOpenNotes, onAddSynth }: {
-  channels: Channel[]; pattern: Pattern; focus: number | null; onOpenNotes: (channel: number) => void; onAddSynth: () => void
+export function Sequencer({ channels, pattern, focus, onOpenNotes, onAddSynth, synths }: {
+  channels: Channel[]; pattern: Pattern; focus: number | null; onOpenNotes: (channel: number) => void; onAddSynth: () => void; /** Synthesizers connected by MIDI. */ synths: string[]
 }) {
   const grid = useRef<HTMLDivElement>(null)
   const canvas = useRef<HTMLCanvasElement>(null)
@@ -169,7 +170,12 @@ export function Sequencer({ channels, pattern, focus, onOpenNotes, onAddSynth }:
               onChange={(gain) => edit({ type: 'setChannelGain', channel: c.id, gain }, true)} />
           </div>
         ))}
-        {target === channels.length ? <div className="newRow">Add a sound</div> : <button className="add" onClick={onAddSynth}><Icon name="plus" />Synth</button>}
+        {target === channels.length ? <div className="newRow">Add a sound</div> : <div className="adders">
+          <button className="add" onClick={onAddSynth}><Icon name="plus" />Synth</button>
+          {synths.filter((s) => !channels.some((c) => c.external?.port === s)).map((s) => (
+            <button key={s} className="add" title={`Play your ${synthName(s)} from this beat`} onClick={() => addExternal(s)}><Icon name="plus" />{synthName(s)}</button>
+          ))}
+        </div>}
       </div>
       <div className="grid" ref={grid}>
         <div style={{ width, position: 'relative' }}>

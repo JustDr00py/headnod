@@ -85,6 +85,11 @@ impl Unit {
     pub(crate) fn note_off(&self, at: usize, pitch: u8) {
         self.send(Event { at: at as u32, kind: Kind::NoteOff, id: pitch as u32, value: 0.0 });
     }
+    /// Moves a keyboard's wheels.
+    pub(crate) fn wheels(&self, bend: f32, wheel: f32) {
+        self.send(Event { at: 0, kind: Kind::Bend, id: 0, value: bend as f64 });
+        self.send(Event { at: 0, kind: Kind::Wheel, id: 0, value: wheel as f64 });
+    }
     fn send(&self, event: Event) {
         if let Ok(mut live) = self.core.live.try_lock() {
             live.line.send(event);

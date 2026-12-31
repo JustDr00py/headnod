@@ -1,3 +1,4 @@
+import { ExternalPanel } from './ExternalPanel'
 import { type KeyboardEvent, type PointerEvent, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useActions } from './palette'
 import { type Edit, type Keys, keyOf, move, NOTE_NAMES, noteAt, pitchName, quantize, remove, repeat, resize, SCALES, setVelocity, STAMPS, stamp } from './roll'
@@ -373,6 +374,7 @@ export function Roll({ channels, channel, pattern, onChannel, onClose }: {
         <button disabled={!keys.size} title="Delete selected notes (Delete)" onClick={doDelete}>Delete</button>
       </div>
       {channel.instrument && <InstrumentPanel channel={channel.id} instrument={channel.instrument} />}
+      {channel.external && <ExternalPanel channel={channel} external={channel.external} />}
       {channel.plugin && <PluginStrip owner={channel.id} plugin={channel.plugin} />}
       {channel.synth && <SynthPanel channel={channel.id} synth={channel.synth} />}
       <div className="rollView" ref={view} tabIndex={0} aria-label={`${channel.name} notes`} data-zoom={zoom} onScroll={draw} onKeyDown={onKey}>

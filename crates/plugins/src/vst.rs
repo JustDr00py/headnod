@@ -269,6 +269,15 @@ impl Vst {
         }).collect()
     }
 
+    /// The settings that the pitch and mod wheels stand for.
+    fn wheels(&self) -> [Option<u32>; 2] {
+        let map = self.controller.as_ref().and_then(|c| c.cast::<IMidiMapping>());
+        [ControllerNumbers_::kPitchBend, ControllerNumbers_::kCtrlModWheel].map(|n| {
+            let mut id = 0;
+            map.as_ref().filter(|m| unsafe { m.getMidiControllerAssignment(0, 0, n as i16, &mut id) } == kResultOk).map(|_| id)
+        })
+    }
+
     /// Settings that only stand for MIDI controllers. Some plugins have thousands.
     fn controllers(&self) -> HashSet<u32> {
         let Some(map) = self.controller.as_ref().and_then(|c| c.cast::<IMidiMapping>()) else { return HashSet::new() };
@@ -420,7 +429,7 @@ impl Format for Vst {
         // Some say that their delay changed whenever they start, which would never end.
         RESTART.store(false, Relaxed);
         let steps = self.described.iter().filter(|s| s.stepped).map(|s| (s.id, s.max)).collect();
-        Ok((latency, Box::new(Audio::new(self.processor.clone(), self.rate, self.notes, steps, inputs, outputs))))
+        Ok((latency, Box::new(Audio::new(self.processor.clone(), self.rate, self.notes, self.wheels(), steps, inputs, outputs))))
     }
 
     fn stop(&mut self) {
@@ -508,6 +517,8 @@ struct Audio {
     sink: ComWrapper<Events>,
     /// Keys that are down, because VST3 cannot end all notes at once.
     held: [bool; 128],
+    /// The settings that the pitch and mod wheels stand for.
+    wheels: [Option<u32>; 2],
     /// For the controller, until there is a chance to pass it on.
     heard: Vec<(u32, f64)>,
     edits: Vec<(u32, f64)>,
@@ -518,7 +529,7 @@ struct Audio {
 unsafe impl Send for Audio {}
 
 impl Audio {
-    fn new(processor: ComPtr<IAudioProcessor>, rate: u32, notes: bool, mut steps: Vec<(u32, f64)>, inputs: (Vec<u32>, Option<usize>), outputs: (Vec<u32>, Option<usize>)) -> Self {
+    fn new(processor: ComPtr<IAudioProcessor>, rate: u32, notes: bool, wheels: [Option<u32>; 2], mut steps: Vec<(u32, f64)>, inputs: (Vec<u32>, Option<usize>), outputs: (Vec<u32>, Option<usize>)) -> Self {
         let buffers = |(counts, main): (Vec<u32>, Option<usize>)| {
             let mut channels = Channels::new(&counts, main);
             let buffers = channels.places.iter_mut().map(|c| AudioBusBuffers {
@@ -529,7 +540,7 @@ impl Audio {
         steps.sort_by_key(|s| s.0);
         Self {
             processor, rate: rate as f64, notes, steps, inputs: buffers(inputs), outputs: buffers(outputs), changes: Changes::new(), results: Changes::new(),
-            events: Events::new(EVENTS + 128), sink: Events::new(0), held: [false; 128], heard: Vec::with_capacity(MOST_WAITING), edits: Vec::with_capacity(MOST_WAITING),
+            events: Events::new(EVENTS + 128), sink: Events::new(0), held: [false; 128], wheels, heard: Vec::with_capacity(MOST_WAITING), edits: Vec::with_capacity(MOST_WAITING),
         }
     }
 
@@ -586,6 +597,12 @@ impl Player for Audio {
                     SENT.store(true, Relaxed);
                     moved(e.id);
                     put(&mut self.heard, e.id, value);
+                }
+                Kind::Bend | Kind::Wheel => {
+                    let (id, value) = if e.kind == Kind::Bend { (self.wheels[0], (e.value + 1.0) / 2.0) } else { (self.wheels[1], e.value) };
+                    if let Some(id) = id {
+                        self.set(at, id, value.clamp(0.0, 1.0));
+                    }
                 }
                 Kind::NoteOn => self.note(at, key, Some(e.value)),
                 Kind::NoteOff => self.note(at, key, None),

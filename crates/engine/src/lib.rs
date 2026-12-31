@@ -1,6 +1,7 @@
 //! Real-time playback. `Renderer` runs on the audio thread and never allocates, locks or frees.
 mod delay;
 pub mod device;
+pub mod external;
 pub mod midi;
 mod monitor;
 mod plan;
