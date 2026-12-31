@@ -137,7 +137,7 @@ function Transport({ view }: { view: View }) {
   }), [])
   return <>
     <button className={on ? 'play running' : 'play'} onClick={toggle} aria-label={on ? 'Stop' : 'Play'} title={`${on ? 'Stop' : 'Play'} (Space)`}><Icon name={on ? 'stop' : 'play'} /></button>
-    <button className={recording ? 'record on' : 'record'} aria-label="Record" aria-pressed={recording} title={view.song ? 'Record audio into the song' : 'Record what you play into this pattern'}
+    <button className={recording ? 'record on' : 'record'} aria-label="Record" aria-pressed={recording} title={view.song ? (view.input === null ? 'Record the knobs and faders that you move' : 'Record audio into the song') : 'Record what you play into this pattern'}
       onClick={() => recordPressed(view)}><Icon name="record" /></button>
     <div className="readout wide" title="Bar, beat and step"><span ref={position}>1.1.1</span><small>BAR</small></div>
     <span ref={dropouts} className="warn" title="Audio dropouts. A larger buffer in Sound settings helps." />

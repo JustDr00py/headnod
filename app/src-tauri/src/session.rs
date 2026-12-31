@@ -1,3 +1,4 @@
+use crate::moves::{self, Performance};
 use dsp::instrument::Instrument;
 use engine::device::{self, Output};
 use engine::external::Externals;
@@ -168,6 +169,12 @@ pub struct Session {
     turned: HashMap<MidiKnob, f32>,
     knobs: HashMap<MidiKnob, f32>,
     last_turn: Option<Instant>,
+    /// The control that a knob moved last.
+    last_turned: Option<(Target, Instant)>,
+    /// Whether a control was moved for the first time in this pass, which the engine has to know.
+    fresh: bool,
+    /// Controls that were moved, while that is being recorded, and where the song was last.
+    performance: Option<(Performance, f64)>,
     /// Synthesizers outside, once the app is ready to look for them, the rows that they play, and those that are connected.
     externals: Option<Externals>,
     outside: HashMap<Id, External>,
@@ -352,7 +359,7 @@ impl Session {
         };
         let mut s = Self {
             history: History::default(), output, sound, silent, path: None, audio_error, bank: Bank::default(), rack, heard: HashSet::new(), pattern: 1,
-            song: false, focus: None, held: HashMap::new(), pedal: false, kept: HashSet::new(), wheels: (0.0, 0.0), linking: None, turned: HashMap::new(), knobs: HashMap::new(), last_turn: None, externals: None, outside: HashMap::new(), synths: vec![], waiting: vec![], pads: Pads::default(), struck: vec![], pieces: vec![], recording: false, input: None, taking: None, hear: None, cycle: None, metronome: false,
+            song: false, focus: None, held: HashMap::new(), pedal: false, kept: HashSet::new(), wheels: (0.0, 0.0), linking: None, turned: HashMap::new(), knobs: HashMap::new(), last_turn: None, last_turned: None, fresh: false, performance: None, externals: None, outside: HashMap::new(), synths: vec![], waiting: vec![], pads: Pads::default(), struck: vec![], pieces: vec![], recording: false, input: None, taking: None, hear: None, cycle: None, metronome: false,
             tidy: true, keyboards: vec![],
             saved: Project::default(), unsaved: vec![], unprotected: None, not_opened: None, revision: 0,
         };
@@ -370,7 +377,7 @@ impl Session {
     }
 
     fn changed(&self) -> bool {
-        *self.history.project() != self.saved
+        *self.history.project() != self.saved || self.performance.as_ref().is_some_and(|(p, _)| !p.is_empty())
     }
 
     /// Refuses things that would spoil a recording.
@@ -386,11 +393,11 @@ impl Session {
         let states = states.map(|(_, p)| format!("settings of {}", p.name));
         let missing = refs.filter(|r| self.bank.get(&r.hash).is_none()).map(|r| r.name.clone()).chain(lost.map(|i| i.name.clone())).chain(states).collect();
         View {
-            project: self.history.project().clone(),
+            project: self.shown(),
             pattern: self.pattern,
             song: self.song,
             focus: self.focus,
-            recording: self.recording,
+            recording: self.recording || self.performance.is_some(),
             taking: self.taking.as_ref().map(|t| t.start),
             punch: self.taking.as_ref().and_then(|t| t.punch).map(|(_, from, to)| (from, to)),
             cycle: self.cycle,
@@ -437,6 +444,11 @@ impl Session {
         if let Some((clip, from, to)) = self.taking.as_ref().and_then(|t| t.punch) {
             let mut p = p.clone();
             without = p.cut_out(clip, from, to).is_ok().then_some(p);
+        }
+        if let Some((moved, _)) = self.performance.as_ref().filter(|(m, _)| !m.is_empty()) {
+            let mut p = p.clone();
+            moved.play(&mut p);
+            without = Some(p);
         }
         if p.pattern(self.pattern).is_none() {
             self.pattern = p.patterns.first().map_or(1, |p| p.id);
@@ -516,13 +528,93 @@ impl Session {
         if matches!(command, Command::SetTempo { .. }) {
             self.not_taking()?;
         }
+        if self.performance.is_some() {
+            let shown = self.shown();
+            let moved = moves::moved(&command, &shown, |owner, setting| self.plugin_setting(owner, setting));
+            if !moved.is_empty() && self.perform(moved)? {
+                return self.refresh();
+            }
+        }
         self.history.apply(command, gesture).map_err(|e| e.to_string())?;
         self.refresh()
+    }
+
+    /// The project as it looks now, with controls where a recording has them.
+    fn shown(&self) -> Project {
+        let mut p = self.history.project().clone();
+        if let Some((moved, _)) = &self.performance {
+            moved.show(&mut p);
+        }
+        p
+    }
+
+    fn plugin_setting(&self, owner: Id, setting: u32) -> Option<Target> {
+        let unit = self.rack.unit(owner)?;
+        let s = unit.settings.iter().find(|s| s.id == setting && s.automatable)?;
+        Some(Target::Plugin { owner, setting, name: s.name.clone(), min: s.min as f32, max: s.max as f32, default: s.value as f32 })
+    }
+
+    /// Records everything that is moved while the song plays, from here on.
+    pub fn record_moves(&mut self) -> Result<View, String> {
+        self.not_taking()?;
+        self.set_song(true)?;
+        self.release_keys()?;
+        self.keep_moves()?;
+        self.history.end_gesture();
+        let audio = self.audio()?;
+        audio.play().map_err(|e| e.to_string())?;
+        let at = audio.status.position_ticks();
+        self.performance = Some((Performance::default(), at));
+        Ok(self.view())
+    }
+
+    /// Notes where controls are moved to. Returns whether that is recorded, which it only is while the song plays.
+    fn perform(&mut self, moved: Vec<(Target, f32)>) -> Result<bool, String> {
+        let Some(status) = self.output.as_ref().map(|(c, _)| c.status.clone()).filter(|s| s.playing()) else { return Ok(false) };
+        self.follow_song()?;
+        let tick = status.position_ticks();
+        let project = self.history.project();
+        let Some((performance, _)) = &mut self.performance else { return Ok(false) };
+        let mut first = false;
+        for (target, position) in moved {
+            let Some(before) = project.position_at(&target, tick) else { continue };
+            first |= performance.add(target, before, tick, position);
+        }
+        // Wheels are heard without this, but what moved them before has to stop.
+        self.fresh |= first;
+        Ok(true)
+    }
+
+    /// Puts what was recorded into the project when the song has jumped, so that it is heard the next time around.
+    fn follow_song(&mut self) -> Result<bool, String> {
+        let Some(status) = self.output.as_ref().map(|(c, _)| c.status.clone()) else { return Ok(false) };
+        let Some((_, last)) = &mut self.performance else { return Ok(false) };
+        let (now, before) = (status.position_ticks(), *last);
+        *last = now;
+        // It wanders a little as it is evened out.
+        let jumped = now < before - STEP as f64 / 2.0 || now > before + (2 * BAR) as f64;
+        if jumped { self.write_moves() } else { Ok(false) }
+    }
+
+    fn write_moves(&mut self) -> Result<bool, String> {
+        let Some((performance, _)) = &mut self.performance else { return Ok(false) };
+        let Some(command) = std::mem::take(performance).keep(self.history.project()) else { return Ok(false) };
+        self.history.apply(command, false).map_err(|e| format!("The movements could not be added: {e}"))?;
+        self.refresh()?;
+        Ok(true)
+    }
+
+    /// Ends recording movements, and keeps them. Returns whether there were any.
+    pub fn keep_moves(&mut self) -> Result<bool, String> {
+        let kept = self.write_moves();
+        self.performance = None;
+        kept
     }
 
     pub fn step_history(&mut self, back: bool) -> Result<View, String> {
         // It could change the tempo.
         self.not_taking()?;
+        self.keep_moves()?;
         if back { self.history.undo() } else { self.history.redo() };
         self.refresh()
     }
@@ -608,14 +700,14 @@ impl Session {
             Midi::Note(note) => return self.midi_note(from, note),
             Midi::Bend(amount) => {
                 self.wheels.0 = amount;
-                self.turn_wheels();
+                return self.wheel_turned(|channel| Target::Bend { channel }, amount);
             }
             Midi::Control { channel, number, value } if number != midi::PEDAL && (self.linking.is_some() || self.link(MidiKnob { channel, number }).is_some()) => {
                 self.turned.insert(MidiKnob { channel, number }, value);
             }
             Midi::Control { number: midi::WHEEL, value, .. } => {
                 self.wheels.1 = value;
-                self.turn_wheels();
+                return self.wheel_turned(|channel| Target::Wheel { channel }, value);
             }
             Midi::Control { number: midi::PEDAL, value, .. } => {
                 self.pedal = value >= 0.5;
@@ -649,10 +741,13 @@ impl Session {
                 continue;
             }
             let Some(target) = self.link(knob).cloned() else { continue };
-            let Some(at) = self.history.project().control_position(&target) else { continue };
-            if !takes_over(at, before, now) || at == now {
+            let Some(at) = self.position_now(&target) else { continue };
+            // One that is being turned keeps hold of its control when a recording starts over.
+            let holds = self.performance.is_some() && self.last_turned.as_ref().is_some_and(|(t, when)| t.is(&target) && when.elapsed() < Duration::from_secs(1));
+            if !(holds || takes_over(at, before, now)) || at == now {
                 continue;
             }
+            self.last_turned = Some((target.clone(), Instant::now()));
             // Turning it again later is another step for undo.
             if self.last_turn.replace(Instant::now()).is_none_or(|t| t.elapsed() > Duration::from_secs(1)) {
                 self.history.end_gesture();
@@ -661,6 +756,27 @@ impl Session {
             changed = true;
         }
         Ok(changed)
+    }
+
+    /// Where a control is now, from 0 to 1.
+    fn position_now(&self, target: &Target) -> Option<f32> {
+        let project = self.history.project();
+        let Some((moved, _)) = &self.performance else { return project.control_position(target) };
+        let tick = self.output.as_ref().map_or(0.0, |(c, _)| c.status.position_ticks());
+        moved.position(target).or_else(|| project.position_at(target, tick))
+    }
+
+    /// Moves the wheels for the selected sound, and records `target` if anything is. Returns whether the project changed.
+    fn wheel_turned(&mut self, target: impl Fn(Id) -> Target, value: f32) -> Result<bool, String> {
+        self.turn_wheels();
+        let Some(channel) = self.focus.filter(|_| self.performance.is_some()) else { return Ok(false) };
+        let target = target(channel);
+        let position = target.to_position(value);
+        self.perform(vec![(target, position)])?;
+        if std::mem::take(&mut self.fresh) {
+            self.refresh()?;
+        }
+        Ok(false)
     }
 
     fn turn_wheels(&mut self) {
@@ -826,10 +942,10 @@ impl Session {
 
     /// Adds recorded notes to the project once they have sounded, or all of them now.
     pub fn settle(&mut self, all: bool) -> Result<bool, String> {
+        let mut changed = self.follow_song()?;
         let now = Instant::now();
         let (ready, waiting) = std::mem::take(&mut self.waiting).into_iter().partition::<Vec<_>, _>(|w| all || w.until <= now);
         self.waiting = waiting;
-        let mut changed = false;
         for Waiting { pattern, channel, note, .. } in ready {
             let project = self.history.project();
             // Undoing or deleting the channel meanwhile leaves nowhere to put it.
@@ -856,6 +972,7 @@ impl Session {
     /// Arms recording and starts playback, or ends the take and leaves playback running.
     pub fn record(&mut self, on: bool) -> Result<View, String> {
         self.release_keys()?;
+        self.keep_moves()?;
         self.history.end_gesture();
         if on {
             self.not_taking()?;
@@ -950,6 +1067,7 @@ impl Session {
         self.not_taking()?;
         self.set_song(true)?;
         self.release_keys()?;
+        self.keep_moves()?;
         let status = self.audio()?.status.clone();
         let start = self.cycle.map_or((status.position_ticks() / BAR as f64) as u32 * BAR, |c| c.0);
         if start >= MAX_SONG {
@@ -983,6 +1101,7 @@ impl Session {
         if to + STEP > end { to = end }
         self.set_song(true)?;
         self.release_keys()?;
+        self.keep_moves()?;
         let status = self.audio()?.status.clone();
         let (_, input) = self.input.as_ref().ok_or("Choose an audio input first.")?;
         input.start(status);
@@ -1257,6 +1376,7 @@ impl Session {
     fn replace(&mut self, project: Project, path: Option<PathBuf>) -> Result<View, String> {
         self.held.clear();
         self.waiting.clear();
+        self.performance = None;
         self.recording = false;
         if self.taking.take().is_some()
             && let Some((_, input)) = &self.input
@@ -1305,6 +1425,7 @@ impl Session {
 
     /// Saves, and keeps this state as a version.
     pub fn save(&mut self, path: PathBuf, name: Option<&str>) -> Result<View, String> {
+        self.write_moves()?;
         let project = self.history.project();
         project::save(&path, project, &self.bank).map_err(|e| e.to_string())?;
         let version = project::add_version(&path, project, name);

@@ -669,3 +669,40 @@ fn knobs_move_what_they_are_linked_to() {
     let gone = Command::LinkKnob { knob: MidiKnob { channel: 0, number: 0 }, target: targets[1].clone() };
     assert!(p.apply(&gone).is_err());
 }
+
+#[test]
+fn recorded_movements_replace_only_their_part() {
+    let mut p = Project::default();
+    let point = |tick, value| Point { tick, value };
+    let moves = |start, length, points| Command::AddMoves { moves: vec![Moves { start, length, automation: Automation { target: Target::Master, points } }] };
+    p.apply(&moves(0, 4 * BAR, vec![point(0, 0.0), point(4 * BAR, 1.0)])).unwrap();
+    p.apply(&moves(BAR, BAR, vec![point(0, 0.9)])).unwrap();
+    let at = |p: &Project, bars: f64| p.position_at(&Target::Master, bars * BAR as f64).unwrap();
+    for (bars, value) in [(0.5, 0.125), (0.99, 0.2475), (1.0, 0.9), (1.9, 0.9), (2.0, 0.5), (3.0, 0.75), (9.0, 1.0)] {
+        assert!((at(&p, bars) - value).abs() < 1e-3, "bar {bars}: {} instead of {value}", at(&p, bars));
+    }
+    let mut spans: Vec<_> = p.song.clips.iter().map(|c| (c.start / BAR, c.length / BAR, c.lane)).collect();
+    spans.sort();
+    assert_eq!(spans, [(0, 1, 0), (1, 1, 0), (2, 2, 0)]);
+    // All of it again leaves one clip.
+    p.apply(&moves(0, 4 * BAR, vec![point(0, 0.2)])).unwrap();
+    assert_eq!(p.song.clips.len(), 1);
+    // Something that is not heard is left alone, and nothing is added where it would not be heard.
+    p.song.lanes[0].muted = true;
+    p.apply(&moves(0, BAR, vec![point(0, 0.3)])).unwrap();
+    assert_eq!((p.song.clips.len(), p.song.clips[1].lane, at(&p, 0.0)), (2, 1, 0.3));
+    let before = p.clone();
+    assert!(p.apply(&moves(0, BAR, vec![point(0, 2.0)])).is_err() || p == before);
+}
+
+#[test]
+fn wheels_belong_to_sounds_that_are_played() {
+    let mut p = Project::default();
+    p.apply(&Command::AddSynth { name: "Lead".into(), synth: Synth::default() }).unwrap();
+    let bend = Target::Bend { channel: p.channels[0].id };
+    assert_eq!(p.control_position(&bend), Some(0.5));
+    p.apply(&Command::AddAutomation { target: bend.clone(), lane: None, start: 0, length: BAR }).unwrap();
+    assert!(p.apply(&Command::TurnControl { target: bend, position: 1.0 }).is_err());
+    p.apply(&Command::RemoveChannel { channel: p.channels[0].id }).unwrap();
+    assert!(p.song.clips.is_empty());
+}

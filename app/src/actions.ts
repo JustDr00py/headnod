@@ -32,7 +32,7 @@ export function allActions(view: View, shell: Shell): Action[] {
 
   all.push(...localActions())
   add('Transport', shell.playing ? 'Stop' : 'Play', shell.toggle, 'Space')
-  add('Transport', view.recording || view.taking !== null ? 'Stop recording' : view.song ? 'Record audio' : 'Record notes', () => recordPressed(view))
+  add('Transport', view.recording || view.taking !== null ? 'Stop recording' : view.song ? (view.input === null ? 'Record knobs and faders' : 'Record audio') : 'Record notes', () => recordPressed(view))
   add('Transport', `Turn ${view.metronome ? 'off' : 'on'} metronome`, () => update('set_metronome', { on: !view.metronome }))
   if (view.input !== null && !view.input.endsWith('.monitor')) add('Transport', view.hear === null ? 'Hear myself' : 'Stop hearing myself', () => update('set_hear', { track: view.hear === null ? 0 : null }))
   if (view.canUndo) add('Edit', 'Undo', () => update('undo'), 'Ctrl Z')

@@ -1,5 +1,6 @@
 //! The desktop shell: owns the project and connects the UI to the audio engine.
 mod export;
+mod moves;
 mod session;
 
 use ::library::{Library, OWN, Own, Pack, Progress};
@@ -238,6 +239,11 @@ fn pad(app: AppHandle, channel: Id, velocity: Option<f32>) -> Reply<()> {
 #[tauri::command]
 fn show_pads(s: Shared, rows: Option<Vec<Id>>) -> Reply<View> {
     lock(&s).show_pads(rows)
+}
+
+#[tauri::command]
+fn record_moves(s: Shared) -> Reply<View> {
+    lock(&s).record_moves()
 }
 
 #[tauri::command]
@@ -1168,7 +1174,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             view, edit, end_gesture, undo, redo, select_pattern, play, stop, set_song, edit_pattern, seek, record, inputs, outputs, set_sound, set_input, set_hear, set_side, record_audio, punch_in, set_loop, set_metronome, set_tidy, focus_channel,
-            release_keys, key, pad, show_pads, link_knob, learn_pads, finish_pads, forget_pads, transport, preview_channel, browse, library, install_pack, cancel_pack, remove_pack, own_sounds, add_own, pick_own, cancel_own, remove_own,
+            release_keys, key, pad, show_pads, record_moves, link_knob, learn_pads, finish_pads, forget_pads, transport, preview_channel, browse, library, install_pack, cancel_pack, remove_pack, own_sounds, add_own, pick_own, cancel_own, remove_own,
             pick_sample_folder, preview_file, add_file, replace_sound, instrument_info, add_layer, add_audio, waveform, find_hits, hear_piece, chop, effects, eq_curve, spectrum, plugins, find_plugins, plugin_info, plugin_text, show_plugin, restart_plugin, export, new_project, open_project, save_project, versions, save_version, restore_version,
             unsaved, recover, forget_unsaved, bench_done
         ])

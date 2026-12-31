@@ -13,15 +13,11 @@ function settings(): Settings {
   }
 }
 
-/** The Record button: notes go into the pattern, and audio goes into the song. */
+/** The Record button: notes go into the pattern. Audio, or what is moved, goes into the song. */
 export function recordPressed(view: View) {
   if (view.taking !== null) return void update('stop')
-  if (!view.song) return void update('record', { on: !view.recording })
-  if (view.input === null) {
-    useStore.setState({ info: 'To record audio, choose an input above the song. To record notes, go to Beat or Notes.' })
-    document.querySelector<HTMLElement>('[aria-label="Audio input"]')?.focus()
-    return
-  }
+  if (!view.song || view.recording) return void update('record', { on: !view.recording })
+  if (view.input === null) return void update('record_moves')
   const { countIn, nudge } = settings()
   void update('record_audio', { countIn, nudge: nudge / 1000 })
 }
@@ -107,9 +103,9 @@ export function RecordBar({ input, taking, hear, tracks }: { input: string | nul
   }
   const own = (i: DeviceInfo) => i.id.endsWith('.monitor')
   return <>
-    <label title="The app only listens while an input is chosen. Use headphones, so the microphone does not pick up the beat.">Record from
+    <label title="Knobs and faders records what you move, here or on a controller. The app only listens while an audio input is chosen. Use headphones, so the microphone does not pick up the beat.">Record from
       <select className="input" aria-label="Audio input" disabled={taking} value={input ?? 'off'} onPointerDown={list} onChange={(e) => choose(e.target.value)}>
-        <option value="off">Nothing</option>
+        <option value="off">Knobs and faders</option>
         <option value="">Default input</option>
         {inputs.filter((i) => !own(i)).map((i) => <option key={i.id} value={i.id}>{i.name}</option>)}
         <optgroup label="Sound playing on this computer">

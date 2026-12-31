@@ -35,6 +35,7 @@ export type Target =
   | { type: 'trackGain' | 'trackPan'; track: number }
   | { type: 'effect'; effect: number; kind: string; name: string }
   | { type: 'trackSend'; track: number; to: number }
+  | { /** The pitch and mod wheels of a sound. */ type: 'bend' | 'wheel'; channel: number }
   | { type: 'plugin'; owner: number; setting: number; name: string; min: number; max: number; default: number }
   | { type: 'synth'; channel: number; setting: Exclude<keyof Synth, 'wave'> }
 /** Holds exactly one of a pattern, audio or automation. */

@@ -640,22 +640,9 @@ impl Renderer {
                 }
             }
             Message::Wheels { channel, bend, wheel } => {
-                let before = std::mem::replace(&mut self.wheels, (channel, bend, wheel));
+                self.wheels = (channel, bend, wheel);
                 self.desk.live = true;
-                let returned = Some((before.0, 0.0, 0.0)).filter(|_| before.0 != channel);
-                let known = if before.0 == channel { before } else { (channel, 0.0, 0.0) };
-                for ((id, bend, wheel), was) in returned.into_iter().map(|r| (r, before)).chain([(self.wheels, known)]) {
-                    let (unit, external) = self.plan.as_ref().map_or((None, false), |p| p.player(id));
-                    if let Some(unit) = unit {
-                        unit.wheels(bend, wheel);
-                    }
-                    if external && bend != was.1 {
-                        self.desk.send(0, id, Act::Bend(bend));
-                    }
-                    if external && wheel != was.2 {
-                        self.desk.send(0, id, Act::Wheel(wheel));
-                    }
-                }
+                self.turn_wheels();
                 self.desk.live = false;
             }
             Message::NoteOff { channel, pitch } => {
@@ -789,7 +776,8 @@ impl Renderer {
         // Use a free slot, or steal the oldest voice.
         let slot = (0..VOICES).min_by_key(|&i| self.voices[i].as_ref().map_or(0, |v| v.age)).unwrap_or(0);
         self.started += 1;
-        let bend = self.bend(channel, 0.0);
+        let turned = self.plan.as_ref().zip(channel).and_then(|(p, id)| p.channels.iter().find(|c| c.id == id)).map_or((0.0, 0.0), |c| c.turned);
+        let bend = wheel_bend(turned, 0.0);
         let old = self.voices[slot].replace(Voice {
             sound, pitch, channel, hold, elapsed: 0.0, velocity, bend, level: 1.0, releasing: false, age: self.started,
         });
@@ -798,9 +786,10 @@ impl Renderer {
         }
     }
 
-    /// What the wheels multiply the pitch of a voice by after some frames.
-    fn bend(&self, channel: Option<Id>, elapsed: f64) -> f64 {
-        wheel_bend(self.wheels, channel, elapsed / self.rate)
+    fn turn_wheels(&mut self) {
+        if let Some(plan) = &mut self.plan {
+            plan.turn_wheels(self.wheels, &mut self.desk);
+        }
     }
 
     fn block(&mut self, out: &mut [Frame]) {
@@ -820,6 +809,7 @@ impl Renderer {
             }
             self.plan = Some(plan);
         }
+        self.turn_wheels();
         if let Some(plan) = &mut self.plan {
             for b in &mut plan.buses {
                 b.buffer[..frames].fill([0.0; 2]);
@@ -1012,7 +1002,7 @@ impl Renderer {
         }
         let Some(plan) = &mut self.plan else { return };
         let channels = &plan.channels;
-        let (wheels, rate) = (self.wheels, self.rate);
+        let rate = self.rate;
         let (voices, buses) = (Each::new(&mut self.voices), Each::new(&mut plan.buses));
         let work = |bus: usize| {
             for (i, channel) in routes.iter().enumerate().filter(|(_, c)| **c != NOWHERE) {
@@ -1027,7 +1017,7 @@ impl Renderer {
                 if let (Sound::Synth { settings, .. }, Some(s)) = (&mut v.sound, c.synth) {
                     *settings = s;
                 }
-                let bend = wheel_bend(wheels, v.channel, (v.elapsed + (to - from) as f64) / rate);
+                let bend = wheel_bend(c.turned, (v.elapsed + (to - from) as f64) / rate);
                 if v.mix(&mut b.buffer, Some(c.gain), &stretch, bend) {
                     *slot = None;
                 }
@@ -1054,9 +1044,9 @@ struct Stretch {
     rate: f64,
 }
 
-/// What the wheels multiply the pitch of a channel's voice by, some seconds after it started.
-fn wheel_bend((moved, bend, wheel): (Id, f32, f32), channel: Option<Id>, seconds: f64) -> f64 {
-    if channel != Some(moved) || (bend, wheel) == (0.0, 0.0) {
+/// What the wheels multiply the pitch of a voice by, some seconds after it started.
+fn wheel_bend((bend, wheel): (f32, f32), seconds: f64) -> f64 {
+    if (bend, wheel) == (0.0, 0.0) {
         return 1.0;
     }
     let vibrato = VIBRATO.0 * wheel as f64 * (std::f64::consts::TAU * VIBRATO.1 * seconds).sin();

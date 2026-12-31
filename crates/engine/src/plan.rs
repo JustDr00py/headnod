@@ -1,4 +1,5 @@
 use crate::delay::Delay;
+use crate::external::{Act, Desk};
 use crate::plugin::{Pace, PlanPlugin, Rack};
 use crate::pool::Each;
 use crate::renderer::{Helpers, Source};
@@ -201,6 +202,8 @@ enum Control {
     /// Bus, and place in its list of sends.
     Send(usize, usize),
     Synth(usize, SynthSetting),
+    Bend(usize),
+    Wheel(usize),
     /// Bus, place in its chain, and setting.
     Effect(usize, usize, usize),
     /// Who has the plugin, and the setting's place in its list. That is `NOWHERE` until the plugin runs.
@@ -249,6 +252,10 @@ pub(crate) struct PlanChannel {
     /// How loud a synthesizer outside is played, or `None` if this is not one. Muting has to stop its notes, because
     /// its sound does not come through here.
     external: Option<f32>,
+    /// Where automation has its pitch and mod wheels.
+    wheels: (f32, f32),
+    /// Where they are, together with those of the keyboard.
+    pub turned: (f32, f32),
     /// How often each key of the instrument has played, for sounds that take turns.
     turns: Vec<u32>,
     /// Keeps a plugin's sound together with the rest of its track.
@@ -474,6 +481,8 @@ impl Plan {
                 plugin: None,
                 plugged: c.plugin.is_some(),
                 external: c.external.as_ref().map(|_| if on && track.is_none_or(|i| buses[i + 1].on) { c.gain / model::CHANNEL_GAIN } else { 0.0 }),
+                wheels: (0.0, 0.0),
+                turned: (0.0, 0.0),
                 turns: if c.instrument.is_some() { vec![0; 128] } else { vec![] },
                 line: Delay::default(),
                 bus: track.map_or(0, |i| i + 1),
@@ -597,15 +606,36 @@ impl Plan {
             a.late = match a.control {
                 Control::Volume(i) | Control::Pan(i) | Control::Send(i, _) => exits[i],
                 Control::Effect(bus, i, _) | Control::Plugin(Owner::Effect(bus, i), _) => self.buses[bus].effects[i].arrives,
-                Control::Synth(..) | Control::Plugin(Owner::Channel(_), _) => 0,
+                Control::Synth(..) | Control::Bend(_) | Control::Wheel(_) | Control::Plugin(Owner::Channel(_), _) => 0,
             };
         }
     }
 
-    /// The plugin that a channel plays, and whether a synthesizer outside plays it.
-    pub(crate) fn player(&self, channel: Id) -> (Option<&Arc<crate::Unit>>, bool) {
-        let c = self.channels.iter().find(|c| c.id == channel);
-        (c.and_then(|c| c.plugin.as_ref()).map(|p| &p.unit), c.is_some_and(|c| c.external.is_some()))
+    /// Moves the wheels of all sounds to where automation and the keyboard have them, and tells what plays them.
+    pub(crate) fn turn_wheels(&mut self, (moved, bend, wheel): (Id, f32, f32), desk: &mut Desk) {
+        for c in &mut self.channels {
+            let (mut auto, by_hand) = (c.wheels, if c.id == moved { (bend, wheel) } else { (0.0, 0.0) });
+            if c.external.is_some() {
+                // A cable carries only so many steps.
+                auto = ((auto.0 * 128.0).round() / 128.0, (auto.1 * 128.0).round() / 128.0);
+            }
+            let now = ((auto.0 + by_hand.0).clamp(-1.0, 1.0), (auto.1 + by_hand.1).clamp(0.0, 1.0));
+            let before = std::mem::replace(&mut c.turned, now);
+            if now == before {
+                continue;
+            }
+            if let Some(p) = &c.plugin {
+                p.unit.wheels(now.0, now.1);
+            }
+            if c.external.is_some() {
+                if now.0 != before.0 {
+                    desk.send(0, c.id, Act::Bend(now.0));
+                }
+                if now.1 != before.1 {
+                    desk.send(0, c.id, Act::Wheel(now.1));
+                }
+            }
+        }
     }
 
     fn plugin(&mut self, owner: Owner) -> Option<&mut PlanPlugin> {
@@ -633,6 +663,8 @@ impl Plan {
             match a.control {
                 Control::Volume(i) => self.buses[i].volume = v,
                 Control::Pan(i) => self.buses[i].pan = Some(v),
+                Control::Bend(i) => self.channels[i].wheels.0 = v,
+                Control::Wheel(i) => self.channels[i].wheels.1 = v,
                 Control::Send(bus, i) => self.buses[bus].sends[i].gain.target = [v; 2],
                 Control::Effect(bus, i, param) => self.buses[bus].effects[i].target[param] = v,
                 Control::Plugin(owner, place) => {
@@ -746,6 +778,20 @@ impl Plan {
             }
         }
         self.after.inherit(&mut old.after);
+        for (i, c) in self.channels.iter_mut().enumerate() {
+            // Something new does not know yet where they are.
+            if let Some(o) = old.channels.iter().find(|o| (o.id, o.plugin.is_some(), o.external.is_some()) == (c.id, c.plugin.is_some(), c.external.is_some())) {
+                c.turned = o.turned;
+                // Until automation runs next, for those that it still moves.
+                for a in &self.automation {
+                    match a.control {
+                        Control::Bend(at) if at == i => c.wheels.0 = o.wheels.0,
+                        Control::Wheel(at) if at == i => c.wheels.1 = o.wheels.1,
+                        _ => {}
+                    }
+                }
+            }
+        }
         // Echoes and tails carry on through an edit. Swapping leaves the unused state to be freed with `old`.
         for e in self.buses.iter_mut().flat_map(|b| &mut b.effects) {
             if let Some(o) = old.buses.iter_mut().flat_map(|b| &mut b.effects).find(|o| (o.id, o.kind) == (e.id, e.kind)) {
@@ -856,6 +902,8 @@ fn automation(project: &Project, channels: &[PlanChannel], buses: &[Bus], lane_o
             Target::TrackGain { track } => bus(*track).map(Control::Volume),
             Target::TrackPan { track } => bus(*track).map(Control::Pan),
             Target::TrackSend { track, to } => bus(*track).and_then(|b| Some(Control::Send(b, buses[b].sends.iter().position(|s| s.id == *to)?))),
+            Target::Bend { channel } => channels.iter().position(|c| c.id == *channel).map(Control::Bend),
+            Target::Wheel { channel } => channels.iter().position(|c| c.id == *channel).map(Control::Wheel),
             Target::Synth { channel, setting } => channels.iter().position(|c| c.id == *channel).map(|i| Control::Synth(i, *setting)),
             Target::Effect { effect, name, .. } => buses.iter().enumerate().find_map(|(bus, b)| {
                 let i = b.effects.iter().position(|e| e.id == *effect)?;

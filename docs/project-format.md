@@ -1,4 +1,4 @@
-# Project format, version 4
+# Project format, version 5
 
 A project is a folder:
 
@@ -48,7 +48,8 @@ delay skips that much of the sample's start. Audio clips ignore all of this.
   within a take. A part that was recorded again is a clip of its own with the old version as its first take.
 - `automation`: a `target` control and `points`. A point has a `tick` from the start of the clip and a `value`
   from 0 to 1 across the control's range, by ratio for times and frequencies. Values move in straight lines
-  between points, and the control keeps the last one after the clip.
+  between points, and the control keeps the last one after the clip. The targets `bend` and `wheel` are the pitch
+  and mod wheel of a channel, which are in the middle and at 0 where nothing moves them.
 
 Each mixer track, and `mixer` itself for the whole mix, has `effects` that run in order before its volume. An
 effect has a `kind`, whether it is `on`, and `values` by name; the names, ranges and defaults are in

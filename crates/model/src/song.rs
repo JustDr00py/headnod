@@ -144,6 +144,10 @@ pub enum Target {
     TrackSend { track: Id, to: Id },
     Synth { channel: Id, setting: SynthSetting },
     Effect { effect: Id, kind: EffectKind, name: String },
+    /// The pitch wheel of a sound, from -1 to 1.
+    Bend { channel: Id },
+    /// Its mod wheel.
+    Wheel { channel: Id },
     /// A plugin's setting, with what the plugin says about it, which the project cannot know.
     Plugin { owner: Id, setting: u32, name: String, min: f32, max: f32, default: f32 },
 }
@@ -173,6 +177,14 @@ impl Audio {
     }
 }
 
+/// What one control did while it was recorded.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Moves {
+    pub start: u32,
+    pub length: u32,
+    pub automation: Automation,
+}
+
 impl Automation {
     pub fn value_at(&self, tick: f64) -> f32 {
         let next = self.points.partition_point(|p| p.tick as f64 <= tick);
@@ -192,8 +204,8 @@ impl Target {
     fn limits(&self) -> (f32, f32, bool) {
         match self {
             Target::Master | Target::TrackGain { .. } => (0.0, MAX_GAIN, false),
-            Target::TrackPan { .. } => (-1.0, 1.0, false),
-            Target::TrackSend { .. } => (0.0, 1.0, false),
+            Target::TrackPan { .. } | Target::Bend { .. } => (-1.0, 1.0, false),
+            Target::TrackSend { .. } | Target::Wheel { .. } => (0.0, 1.0, false),
             Target::Synth { setting, .. } => setting.limits(),
             Target::Effect { kind, name, .. } => kind.param(name).map_or((0.0, 1.0, false), |p| (p.min, p.max, p.log)),
             Target::Plugin { min, max, .. } => (*min, *max, false),
@@ -218,6 +230,15 @@ impl Target {
         match (self, other) {
             (Target::Plugin { owner: a, setting: x, .. }, Target::Plugin { owner: b, setting: y, .. }) => (a, x) == (b, y),
             _ => self == other,
+        }
+    }
+}
+
+impl Content {
+    pub fn automation_mut(&mut self) -> Option<&mut Automation> {
+        match self {
+            Content::Automation(a) => Some(a),
+            _ => None,
         }
     }
 }
@@ -268,6 +289,7 @@ impl Project {
                 track(to).filter(|t| t.shared)?;
                 track(id).filter(|t| !t.shared).map(|t| t.sends.get(to).copied().unwrap_or(0.0))
             }
+            Target::Bend { channel } | Target::Wheel { channel } => self.channel(*channel).filter(|c| !c.timeline).map(|_| 0.0),
             Target::Synth { channel, setting } => Some(self.channel(*channel)?.synth?.get(*setting)),
             Target::Effect { effect, kind, name } => {
                 let e = self.effect(*effect).filter(|e| e.kind == *kind)?;
@@ -284,6 +306,62 @@ impl Project {
     /// Where a control is, from 0 to 1.
     pub fn control_position(&self, target: &Target) -> Option<f32> {
         self.control(target).map(|v| target.to_position(v))
+    }
+
+    /// Where a control is while the song plays, from 0 to 1.
+    pub fn position_at(&self, target: &Target, tick: f64) -> Option<f32> {
+        let heard = |c: &&Clip| c.start as f64 <= tick && self.song.lanes.get(c.lane).is_some_and(|l| !l.muted);
+        let clips = self.song.clips.iter().filter(heard).filter_map(|c| match &c.content {
+            Content::Automation(a) if a.target.is(target) => Some((c, a)),
+            _ => None,
+        });
+        match clips.max_by_key(|(c, _)| c.start) {
+            Some((c, a)) => Some(a.value_at((tick - c.start as f64).min(c.length as f64))),
+            None => self.control_position(target),
+        }
+    }
+
+    /// Adds recorded movements, in place of what moved the control there before.
+    pub(crate) fn put_moves(&mut self, m: &Moves) -> Result<(), EditError> {
+        let (start, end) = (m.start, m.start.saturating_add(m.length));
+        let content = Content::Automation(m.automation.clone());
+        if !self.span_fits(m.start, m.length) || !self.content_fits(&content) {
+            return Err(EditError::Range("movements"));
+        }
+        let mut lane = None;
+        let mut clips = vec![];
+        for c in std::mem::take(&mut self.song.clips) {
+            let (from, to) = (c.start, c.start + c.length);
+            let a = match &c.content {
+                Content::Automation(a) if a.target.is(&m.automation.target) && from < end && start < to && !self.song.lanes[c.lane].muted => a.clone(),
+                _ => {
+                    clips.push(c);
+                    continue;
+                }
+            };
+            lane = lane.or(Some(c.lane));
+            // Leave no slivers.
+            if start >= from + STEP {
+                let length = start - from;
+                let mut points: Vec<_> = a.points.iter().copied().filter(|p| p.tick < length).collect();
+                points.push(Point { tick: length, value: a.value_at(length as f64) });
+                clips.push(Clip { length, content: Content::Automation(Automation { points, ..a.clone() }), ..c.clone() });
+            }
+            if to >= end + STEP {
+                let skip = end - from;
+                let mut points = vec![Point { tick: 0, value: a.value_at(skip as f64) }];
+                points.extend(a.points.iter().filter(|p| p.tick > skip).map(|p| Point { tick: p.tick - skip, ..*p }));
+                clips.push(Clip { id: self.next_id, start: end, length: to - end, content: Content::Automation(Automation { points, ..a }), ..c });
+                self.next_id += 1;
+            }
+        }
+        self.song.clips = clips;
+        let free = |i: &usize| !self.song.lanes[*i].muted && !self.song.clips.iter().any(|c| c.lane == *i && c.start < end && start < c.start + c.length);
+        let lane = lane.filter(free).or_else(|| (0..self.song.lanes.len()).find(free));
+        if lane.is_none() {
+            self.song.add_lane()?;
+        }
+        self.place(Some(lane.unwrap_or(self.song.lanes.len() - 1)), start, m.length, content)
     }
 
     pub(crate) fn clip_fits(&self, c: &Clip) -> bool {

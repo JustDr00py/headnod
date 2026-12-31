@@ -660,6 +660,13 @@ impl Rack {
         Some(Command::SetPluginState { owner: seen.owner, state: hash, values })
     }
 
+    pub fn unit(&self, owner: Id) -> Option<&Arc<Unit>> {
+        match &self.slots.get(&owner)?.stage {
+            Stage::Ready(r) => Some(&r.unit),
+            Stage::Not(_) => None,
+        }
+    }
+
     pub fn units(&self) -> impl Iterator<Item = &Arc<Unit>> {
         self.slots.values().filter_map(|s| match &s.stage {
             Stage::Ready(r) => Some(&r.unit),

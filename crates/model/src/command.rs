@@ -1,6 +1,6 @@
 use crate::effect::{Effect, EffectKind, Plugin};
 use crate::project::*;
-use crate::song::{Audio, Automation, Clip, Content, Part, Point, Takes, Target};
+use crate::song::{Audio, Automation, Clip, Content, Moves, Part, Point, Takes, Target};
 use crate::synth::Synth;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -107,6 +107,8 @@ pub enum Command {
     /// Adds a flat line at the control's current value.
     /// Puts takes in place of a stretch of an audio clip, on the same track and as loud.
     PunchIn { clip: Id, from: u32, to: u32, name: String, sample: SampleRef, seconds: f64, offset: f64, takes: Takes },
+    /// Adds recorded movements of controls, in place of what moved them there before.
+    AddMoves { moves: Vec<Moves> },
     AddAutomation { target: Target, lane: Option<usize>, start: u32, length: u32 },
     /// Copies a clip to straight after it.
     RepeatClip { clip: Id },
@@ -367,6 +369,8 @@ impl Project {
                 self.control(target).ok_or(EditError::Range("control"))?;
                 let value = target.from_position(check(*position, 0.0, 1.0, "position")?);
                 self.apply(&match target {
+                    // These spring back, so they have no setting of their own.
+                    Target::Bend { .. } | Target::Wheel { .. } => return Err(EditError::Range("control")),
                     Target::Master => SetMasterGain { gain: value },
                     Target::TrackGain { track } => SetTrackGain { track: *track, gain: value },
                     Target::TrackPan { track } => SetTrackPan { track: *track, pan: value },
@@ -633,6 +637,11 @@ impl Project {
                 next.place(Some(old.lane), old.start, old.length, Content::Audio(audio))?;
                 next.prune();
                 *self = next;
+            }
+            AddMoves { moves } => {
+                for m in moves {
+                    self.put_moves(m)?;
+                }
             }
             AddAutomation { target, lane, start, length } => {
                 let value = target.to_position(self.control(target).ok_or(EditError::Range("control"))?);

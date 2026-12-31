@@ -196,6 +196,11 @@ export const GUIDE: Chapter[] = [
         'Turn on **Loop** and record. Every pass is kept as a take.',
         'Press **Choose takes** and drag across the best part of each one.',
       ] },
+      { title: 'Record knobs and faders', lines: [
+        'In **Song**, set **Record from** to **Knobs and faders** and press the red button. Everything you move while the song plays is recorded, with the mouse or a controller: volumes, filters, effects, and the pitch and mod wheels of the selected sound.',
+        'Press the red button again to stop. What you moved is now in the song as automation, where you can drag its points.',
+        'Recording again replaces only the part from your first to your last movement. With **Loop** on, each pass is heard the next time around, so you can add one control at a time. **Undo** takes back one pass.',
+      ] },
       { title: 'Fix one part', lines: [
         'Drag along the bar numbers over the part, select the clip, and press **Re-record part**.',
         'It plays from a bar before, records only that part, and stops by itself. The old version is kept as a take.',

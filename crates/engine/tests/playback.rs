@@ -1144,3 +1144,36 @@ fn the_pitch_wheel_bends_a_sound_that_plays() {
     // Vibrato goes up as far as down.
     expect(crossings(Some((id, 0.0, 1.0))), 440.0);
 }
+
+#[test]
+fn the_song_can_move_the_wheels() {
+    use external::Act::*;
+    let (mut p, id) = external_row();
+    let wheel = |target, points| Moves { start: 0, length: BAR, automation: Automation { target, points } };
+    let point = |tick, value| Point { tick, value };
+    p.apply(&AddMoves { moves: vec![
+        wheel(Target::Bend { channel: id }, vec![point(0, 0.5), point(BAR, 1.0)]),
+        wheel(Target::Wheel { channel: id }, vec![point(0, 1.0)]),
+    ] }).unwrap();
+    let (mut c, mut r) = new(RATE);
+    let mut orders = c.take_orders().unwrap();
+    let mut play = |c: &mut engine::Controller, p: &Project, act: &dyn Fn(&mut engine::Controller), blocks: usize| {
+        c.set_plan(Plan::compile(p, Scene::Song, |_: &str| None::<Arc<Sample>>).unwrap()).unwrap();
+        act(c);
+        let mut out = vec![[0.0; 2]; 480];
+        (0..blocks).for_each(|_| assert_no_alloc(|| r.process(&mut out)));
+        std::iter::from_fn(|| orders.pop().ok()).map(|o| o.act).collect::<Vec<_>>()
+    };
+    let got = play(&mut c, &p, &|c| c.play().unwrap(), 50);
+    let bends: Vec<_> = got.iter().filter_map(|a| if let Bend(b) = *a { Some(b) } else { None }).collect();
+    assert_eq!(got.iter().filter(|a| matches!(a, Wheel(_))).collect::<Vec<_>>(), [&Wheel(1.0)]);
+    assert!(bends.len() > 10 && bends.len() <= 128 && bends.windows(2).all(|w| w[0] < w[1]), "{bends:?}");
+    // The keyboard adds to it, and an edit does not send all of it again.
+    assert_eq!(play(&mut c, &p, &|c| c.wheels(id, 1.0, 0.0).unwrap(), 1), [Bend(1.0)]);
+    // They return when the song stops, or when nothing moves them any more.
+    let got = play(&mut c, &p, &|c| { c.wheels(id, 0.0, 0.0).unwrap(); c.stop().unwrap() }, 3);
+    assert_eq!(got[got.len() - 2..], [Bend(0.0), Wheel(0.0)]);
+    play(&mut c, &p, &|c| c.play().unwrap(), 20);
+    p.song.clips.clear();
+    assert_eq!(play(&mut c, &p, &|_| (), 2), [Bend(0.0), Wheel(0.0)]);
+}

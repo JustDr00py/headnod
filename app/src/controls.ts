@@ -45,6 +45,8 @@ export function paramText(p: Param, v: number): string {
 const VOLUME: Control = { label: 'volume', min: 0, max: 1.5, show: decibels }
 const PAN: Control = { label: 'pan', min: -1, max: 1, show: panText }
 
+const BEND: Control = { label: 'pitch bend', min: -1, max: 1, show: (v) => `${v < 0 ? '−' : ''}${Math.round(Math.abs(v) * 100)}%` }
+const WHEEL: Control = { label: 'mod wheel', min: 0, max: 1, show: percent }
 const SEND: Control = { label: 'send', min: 0, max: 1, show: percent }
 
 function effectControl(kind: string, name: string): Control {
@@ -58,7 +60,7 @@ const chains = (p: Project): { track?: Project['mixer']['tracks'][number]; effec
 const ownerOf = (p: Project, effect: number) => chains(p).find((c) => c.effects.some((e) => e.id === effect))?.track
 
 const control = (t: Target): Control =>
-  t.type === 'plugin' ? { label: t.name, min: t.min, max: t.max, show: (v) => v.toFixed(2) } : t.type === 'effect' ? effectControl(t.kind, t.name) : t.type === 'trackPan' ? PAN : t.type === 'trackSend' ? SEND : t.type === 'synth' ? SETTINGS.flatMap((g) => g.items).find((i) => i.key === t.setting)! : VOLUME
+  t.type === 'plugin' ? { label: t.name, min: t.min, max: t.max, show: (v) => v.toFixed(2) } : t.type === 'effect' ? effectControl(t.kind, t.name) : t.type === 'trackPan' ? PAN : t.type === 'bend' ? BEND : t.type === 'wheel' ? WHEEL : t.type === 'trackSend' ? SEND : t.type === 'synth' ? SETTINGS.flatMap((g) => g.items).find((i) => i.key === t.setting)! : VOLUME
 
 export const sameTarget = (a: Target, b: Target) =>
   a.type === b.type && (['track', 'channel', 'setting', 'effect', 'owner', 'name', 'to'] as const).every((k) => (a as Record<string, unknown>)[k] === (b as Record<string, unknown>)[k])
@@ -74,14 +76,14 @@ export const pluginOwner = (p: Project, owner: number) => p.channels.find((c) =>
 export const pluginOf = (p: Project, owner: number) => p.channels.find((c) => c.id === owner)?.plugin ?? chains(p).flatMap((c) => c.effects).find((e) => e.id === owner)?.plugin
 
 export function targetName(p: Project, t: Target): string {
-  const owner = t.type === 'plugin' ? pluginOwner(p, t.owner) : t.type === 'master' ? 'Master' : t.type === 'effect' ? (ownerOf(p, t.effect)?.name ?? 'Master') : t.type === 'synth' ? p.channels.find((c) => c.id === t.channel)?.name : p.mixer.tracks.find((x) => x.id === t.track)?.name
+  const owner = t.type === 'plugin' ? pluginOwner(p, t.owner) : t.type === 'master' ? 'Master' : t.type === 'effect' ? (ownerOf(p, t.effect)?.name ?? 'Master') : 'channel' in t ? p.channels.find((c) => c.id === t.channel)?.name : p.mixer.tracks.find((x) => x.id === t.track)?.name
   if (t.type === 'trackSend') return `${owner ?? '?'} to ${p.mixer.tracks.find((x) => x.id === t.to)?.name ?? '?'}`
   return `${owner ?? '?'} ${control(t).label.toLowerCase()}`
 }
 
 export function targetColor(p: Project, t: Target): string {
   const track = t.type === 'effect' ? ownerOf(p, t.effect)?.id : t.type === 'plugin' ? ownerOf(p, t.owner)?.id : 'track' in t ? t.track : undefined
-  const c = p.channels.find((c) => (t.type === 'synth' ? c.id === t.channel : t.type === 'plugin' && c.id === t.owner ? true : track !== undefined && c.track === track))
+  const c = p.channels.find((c) => ('channel' in t ? c.id === t.channel : t.type === 'plugin' && c.id === t.owner ? true : track !== undefined && c.track === track))
   return c ? channelColor(c.id) : INK.cream
 }
 
@@ -93,6 +95,7 @@ export const allTargets = (p: Project): Target[] => [
   { type: 'master' },
   ...p.mixer.tracks.flatMap((t): Target[] => [{ type: 'trackGain', track: t.id }, { type: 'trackPan', track: t.id }]),
   ...feeds(p).map(([t, to]): Target => ({ type: 'trackSend', track: t.id, to: to.id })),
+  ...p.channels.filter((c) => !c.timeline).flatMap((c): Target[] => [{ type: 'bend', channel: c.id }, { type: 'wheel', channel: c.id }]),
   ...p.channels.filter((c) => c.synth).flatMap((c) => SETTINGS.flatMap((g) => g.items.map((i): Target => ({ type: 'synth', channel: c.id, setting: i.key })))),
   ...chains(p).flatMap((c) => c.effects.flatMap((e) => (useStore.getState().effects.find((s) => s.kind === e.kind)?.params ?? [])
     .filter((x) => !x.options.length && (e.kind !== 'eq' || e.values[`on${x.name.slice(-1)}`])).map((x): Target => ({ type: 'effect', effect: e.id, kind: e.kind, name: x.name })))),

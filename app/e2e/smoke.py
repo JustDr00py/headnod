@@ -1,6 +1,6 @@
 """Drives the real app through WebKitWebDriver: painting, velocity, undo, playback, patterns, crash recovery.
 
-Usage: python3 -I app/e2e/smoke.py [steps.png] [roll.png] [synth.png] [song.png] [audio.png] [effects.png] [recover.png] [versions.png] [palette.png] [shared.png] [record.png] [takes.png] [hear.png] [sound.png] [drop.png] [layer.png] [layers.png] [instrument.png] [library.png] [shelf.png] [kit.png] [eq.png] [punch.png] [part.png] [font.png] [guide.png] [plugins.png] [yours.png] [pads.png] [chop.png] [external.png] [knob.png]
+Usage: python3 -I app/e2e/smoke.py [steps.png] [roll.png] [synth.png] [song.png] [audio.png] [effects.png] [recover.png] [versions.png] [palette.png] [shared.png] [record.png] [takes.png] [hear.png] [sound.png] [drop.png] [layer.png] [layers.png] [instrument.png] [library.png] [shelf.png] [kit.png] [eq.png] [punch.png] [part.png] [font.png] [guide.png] [plugins.png] [yours.png] [pads.png] [chop.png] [external.png] [knob.png] [moves.png]
 (build the app first, the cli package for its demo project, and the example test_plugin of the plugins package; plays silently)
 """
 import threading
@@ -390,6 +390,57 @@ try:
             click("Unlink the MIDI knob")
             time.sleep(0.3)
             check("it can be unlinked", [invoke("view")["project"].get("knobs", []), js(f"return !!{FADER}.querySelector('i.linked')")], [[], False])
+            # Movements are recorded into the song, whoever makes them.
+            untouched, selected = invoke("view")["project"], invoke("view")["focus"]
+            controls = lambda: {c["automation"]["target"]["type"]: c for c in invoke("view")["project"]["song"]["clips"] if "automation" in c}
+            click("Song")
+            time.sleep(0.2)
+            invoke("focus_channel", {"channel": untouched["channels"][0]["id"]})
+            click("Record")
+            time.sleep(0.4)
+            check("recording movements plays the song", [invoke("transport")["playing"], invoke("view")["recording"]], [True, True])
+            for i in range(11):
+                js(f"const f=document.querySelector('[aria-label=\"Kick volume\"]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(f,f.max*{0.5 - i * 0.04});f.dispatchEvent(new Event('input',{{bubbles:true}}))")
+                send_pads(224, 0, 64 + i * 6)
+                time.sleep(0.03)
+            time.sleep(0.2)
+            check("the controls follow meanwhile", invoke("view")["project"]["mixer"]["tracks"][0]["gain"] < 0.5, True)
+            if len(sys.argv) > 33:
+                Path(sys.argv[33]).write_bytes(base64.b64decode(call("GET", f"/session/{session}/screenshot")))
+            click("Record")
+            time.sleep(0.4)
+            send_pads(224, 0, 64)
+            made = controls()
+            check("the fader and the pitch wheel are in the song", sorted(made), ["bend", "trackGain"])
+            curve = {k: [p["value"] for p in c["automation"]["points"]] for k, c in made.items()}
+            check("as they were moved", [curve["trackGain"][-1] < 0.15, curve["bend"][0], curve["bend"][-1] > 0.95, all(len(v) < 32 for v in curve.values())], [True, 0.5, True, True])
+            check("their own settings stay", invoke("view")["project"]["mixer"], untouched["mixer"])
+            check("and the song plays on", [invoke("transport")["playing"], invoke("view")["recording"]], [True, False])
+            click("Stop")
+            click("Undo")
+            check("one undo takes the recording away", invoke("view")["project"], untouched)
+            # Each pass over a loop is kept, and heard the next time around.
+            invoke("set_loop", {"range": [0, 3840]})
+            click("Record")
+            time.sleep(0.3)
+            invoke("edit", {"command": {"type": "setMasterGain", "gain": 0.3}, "gesture": True})
+            for _ in range(40):
+                if controls():
+                    break
+                time.sleep(0.1)
+            check("a pass over a loop is kept while recording goes on", [sorted(controls()), invoke("view")["recording"], invoke("view")["project"]["mixer"]["master_gain"]], [["master"], True, untouched["mixer"]["master_gain"]])
+            invoke("edit", {"command": {"type": "setTrackPan", "track": untouched["mixer"]["tracks"][0]["id"], "pan": 0.5}, "gesture": True})
+            click("Stop")
+            time.sleep(0.2)
+            check("the next adds to it, also when the song is stopped", [sorted(controls()), invoke("view")["recording"]], [["master", "trackPan"], False])
+            click("Undo")
+            check("undo takes back one pass", sorted(controls()), ["master"])
+            click("Undo")
+            invoke("set_loop", {"range": None})
+            check("and then the other", invoke("view")["project"], untouched)
+            invoke("focus_channel", {"channel": selected})
+            click("Beat")
+            time.sleep(0.3)
         finally:
             controller2.stdin.close()
             controller2.wait()
@@ -734,8 +785,11 @@ try:
     invoke("edit", {"command": {"type": "setMasterGain", "gain": 0}, "gesture": False})
     find("show song")
     click("Record")
-    check("recording audio needs an input first", ["choose an input" in js("return document.querySelector('.info')?.textContent ?? ''"), invoke("view")["taking"]], [True, None])
-    js("[...document.querySelectorAll('.info button')].forEach(b=>b.click())")
+    check("without an input it records movements", [invoke("view")["recording"], invoke("view")["taking"]], [True, None])
+    was = invoke("view")["project"]
+    click("Record")
+    check("which adds nothing if nothing moved", [invoke("view")["recording"], invoke("view")["project"] == was], [False, True])
+    click("Stop")
     js("const s=document.querySelector('[aria-label=\"Audio input\"]');s.value=[...s.options].find(o=>o.value.includes(arguments[0])).value;s.dispatchEvent(new Event('change',{bubbles:true}))", sink)
     time.sleep(1)
     js("const s=document.querySelector('[aria-label=\"Input side\"]');s.value='left';s.dispatchEvent(new Event('change',{bubbles:true}))")
