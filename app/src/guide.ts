@@ -35,6 +35,7 @@ export const GUIDE: Chapter[] = [
       { title: 'Rows', lines: [
         'The coloured dot mutes a row. The knob sets its level.',
         'Click a name to hear the sound. Your keyboard then plays that sound too.',
+        'Double-click a name to change it. The row\'s mixer track takes the new name too, unless you gave the track one of its own.',
         'The small piano opens the row in **Notes**.',
       ] },
       { title: 'Patterns', lines: [
@@ -121,6 +122,7 @@ export const GUIDE: Chapter[] = [
       { title: 'Clips', lines: [
         'Choose a pattern, then click a lane to place it. Drag to move it, and click with the right button to remove it.',
         'Drag the right edge to repeat or shorten it. **Repeat clip**, or [[Ctrl D]], adds a copy straight after.',
+        'Double-click a clip to open its pattern in **Beat**.',
         '**+ Lane** adds a lane. The dot next to a lane mutes it.',
       ] },
       { title: 'Copies that change together', lines: [
@@ -143,7 +145,7 @@ export const GUIDE: Chapter[] = [
       { title: 'Tracks', lines: [
         'Every sound gets its own track in the **Mixer** by itself. There is nothing to connect.',
         'Start with the drums and bass, and bring in the rest around them. **M** mutes a track, and **S** plays it alone.',
-        'Double-click a fader or knob to put it back.',
+        'Double-click a fader or knob to put it back, or a track\'s name to change it.',
       ] },
       { title: 'Effects', lines: [
         'Press **FX** on a track, then **Effect** to add one. Sound goes through them from left to right.',

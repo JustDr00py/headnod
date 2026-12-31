@@ -1,3 +1,4 @@
+import { NameField } from './NameField'
 import { type PointerEvent, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { decibels } from './controls'
 import { useDropZone } from './drop'
@@ -145,6 +146,7 @@ export function Sequencer({ channels, pattern, focus, onOpenNotes, onAddSynth }:
     drag.current = null
   }
 
+  const renaming = useStore((s) => s.renaming)
   return (
     <section ref={zone} className="sequencer" aria-label="Step sequencer">
       <div className="names">
@@ -153,10 +155,10 @@ export function Sequencer({ channels, pattern, focus, onOpenNotes, onAddSynth }:
           <div className={`name${c.id === focus ? ' focus' : ''}${c.muted ? ' muted' : ''}${i === target ? ' target' : ''}`} key={c.id} style={{ '--tint': channelColor(c.id) }}>
             <button className="lamp" aria-pressed={!c.muted} aria-label={`${c.muted ? 'Unmute' : 'Mute'} ${c.name}`} title={c.muted ? 'Unmute' : 'Mute'}
               onClick={() => edit({ type: 'setChannelMuted', channel: c.id, muted: !c.muted })} />
-            <button className="sound" title={`${c.name}: hear it, and play it from your keyboard`} onClick={() => {
+            {renaming === `channel${c.id}` ? <NameField kind="channel" id={c.id} name={c.name} /> : <button className="sound" title={`${c.name}: hear it, and play it from your keyboard. Double-click to rename.`} onDoubleClick={() => useStore.setState({ renaming: `channel${c.id}` })} onClick={() => {
               void update('focus_channel', { channel: c.id })
               void call('preview_channel', { channel: c.id, pitch: stepPitch(c) })
-            }}>{c.name}</button>
+            }}>{c.name}</button>}
             {c.layers.length > 0 && <button className="quiet stack" title={`${c.layers.length + 1} layers`} aria-label={`${c.name}: show ${c.layers.length + 1} layers`} onClick={() => {
               void update('focus_channel', { channel: c.id })
               if (!useStore.getState().panels.layers) togglePanel('layers')

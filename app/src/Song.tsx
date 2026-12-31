@@ -14,7 +14,7 @@ import { waveOf } from './waves'
 const GRIDS: Record<string, number> = { Bar: BAR, '1/2 bar': BAR / 2, Beat: BAR / 4, Step: STEP }
 type Drag = { kind: 'move' | 'resize' | 'point'; clip: Clip; tick: number; lane: number }
 
-export function Song({ project, pattern, bar, input, taking, punch, cycle, hear }: { project: Project; pattern: number; bar: () => number; input: string | null; taking: number | null; punch: [number, number] | null; cycle: [number, number] | null; hear: number | null }) {
+export function Song({ project, pattern, bar, input, taking, punch, cycle, hear, onOpenPattern }: { onOpenPattern: (pattern: number) => void; project: Project; pattern: number; bar: () => number; input: string | null; taking: number | null; punch: [number, number] | null; cycle: [number, number] | null; hear: number | null }) {
   const { lanes, clips } = project.song
   const { tempo } = project
   const view = useRef<HTMLDivElement>(null)
@@ -22,6 +22,8 @@ export function Song({ project, pattern, bar, input, taking, punch, cycle, hear 
   const canvas = useRef<HTMLCanvasElement>(null)
   const drag = useRef<Drag | null>(null)
   const live = useRef<Clip | null>(null)
+  /** The clips under the last two clicks. */
+  const pressed = useRef<(number | undefined)[]>([])
   const playhead = useRef(0)
   const [width, setWidth] = useState(0)
   const [space, setSpace] = useState(0)
@@ -277,6 +279,7 @@ export function Song({ project, pattern, bar, input, taking, punch, cycle, hear 
       return void call('seek', { tick: Math.floor(p.tick / snap) * snap })
     }
     const hit = clipAt(shown, p.tick, p.lane)
+    pressed.current = [pressed.current[1], hit?.id]
     const inside = hit?.automation && !p.head
     if (inside && e.button === 2) {
       const gone = pointAt(hit, p.tick, p.y)
@@ -349,6 +352,13 @@ export function Song({ project, pattern, bar, input, taking, punch, cycle, hear 
     const done = () => setDraft((c) => (c === next ? null : c))
     if (changed) void edit({ type: 'setClip', clip: next }).then(done)
     else done()
+  }
+
+  /** Opens the clip's pattern. The first of two clicks on an empty place adds a clip, which is not meant to open. */
+  const open = () => {
+    const [first, second] = pressed.current
+    const hit = first === second && clips.find((c) => c.id === second)
+    if (hit && hit.pattern) onOpenPattern(hit.pattern)
   }
 
   const remove = (clip: number) => void edit({ type: 'removeClip', clip })
@@ -433,7 +443,7 @@ export function Song({ project, pattern, bar, input, taking, punch, cycle, hear 
           ))}
         </div>
         <div className="timeline" ref={view} tabIndex={0} aria-label="Song timeline" data-zoom={zoom} data-lane={LANE} onScroll={draw} onKeyDown={onKey}>
-          <canvas ref={canvas} style={{ width, height }} onPointerDown={down} onPointerMove={move} onPointerCancel={up}
+          <canvas ref={canvas} style={{ width, height }} onPointerDown={down} onDoubleClick={open} onPointerMove={move} onPointerCancel={up}
             onPointerUp={(e) => { track(e); up() }} onLostPointerCapture={up} onContextMenu={(e) => e.preventDefault()} />
           <div style={{ width: extent * zoom, height: 1 }} />
         </div>

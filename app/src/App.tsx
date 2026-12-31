@@ -12,6 +12,7 @@ import { pluginNotice, PluginPanel, PluginStrip } from './PluginPanel'
 import { LayerPanel } from './LayerPanel'
 import { computerKeys, setTyping } from './keys'
 import { Mixer } from './Mixer'
+import { NameField } from './NameField'
 import { Palette } from './Palette'
 import { type Action, numbered } from './palette'
 import { PRESETS } from './presets'
@@ -102,27 +103,12 @@ function Tempo({ value }: { value: number }) {
 
 /** A pattern's button, or a field while its name is typed. */
 function PatternTab({ pattern, on }: { pattern: Pattern; on: boolean }) {
-  const renaming = useStore((s) => s.renaming === pattern.id)
-  const done = (name?: string) => {
-    // Taking the field away also blurs it, which must not count twice.
-    if (useStore.getState().renaming !== pattern.id) return
-    useStore.setState({ renaming: null })
-    const wanted = name?.trim()
-    if (wanted && wanted !== pattern.name) void edit({ type: 'renamePattern', pattern: pattern.id, name: wanted })
-  }
+  const renaming = useStore((s) => s.renaming === `pattern${pattern.id}`)
   const tint = { '--tint': patternColor(pattern.id) }
-  if (renaming) return (
-    <input autoFocus aria-label="Pattern name" maxLength={40} defaultValue={pattern.name} style={tint} onFocus={(e) => e.target.select()} onBlur={(e) => done(e.target.value)}
-      onKeyDown={(e) => {
-        if (e.key === 'Enter') done(e.currentTarget.value)
-        else if (e.key === 'Escape') done()
-        else return
-        e.stopPropagation()
-      }} />
-  )
+  if (renaming) return <NameField kind="pattern" id={pattern.id} name={pattern.name} style={tint} />
   return (
     <button className={on ? 'on' : ''} aria-pressed={on} title="Double-click to rename" style={tint} onClick={() => update('select_pattern', { pattern: pattern.id })}
-      onDoubleClick={() => useStore.setState({ renaming: pattern.id })}>{pattern.name}</button>
+      onDoubleClick={() => useStore.setState({ renaming: `pattern${pattern.id}` })}>{pattern.name}</button>
   )
 }
 
@@ -219,6 +205,10 @@ export function App() {
     if (view.song) await update('set_song', { song: false })
     setNotes(true)
   }
+  const openPattern = async (id: number) => {
+    setNotes(false)
+    await update('edit_pattern', { pattern: id })
+  }
   const addSynth = async (preset: string) => {
     await edit({ type: 'addSynth', name: 'Synth', synth: PRESETS[preset]! })
     const added = useStore.getState().view?.project.channels.at(-1)
@@ -289,7 +279,7 @@ export function App() {
           </nav>
           <button className="quiet" aria-label="New pattern" title="New pattern" onClick={() => edit({ type: 'addPattern', name: `Pattern ${project.patterns.length + 1}` })}><Icon name="plus" /></button>
           <Menu label="Pattern actions" className="quiet" content={[
-            { name: 'Rename pattern', run: () => useStore.setState({ renaming: pattern.id }) },
+            { name: 'Rename pattern', run: () => useStore.setState({ renaming: `pattern${pattern.id}` }) },
             { name: 'Duplicate pattern', run: () => edit({ type: 'duplicatePattern', pattern: pattern.id }) },
             { name: 'Delete pattern', disabled: project.patterns.length === 1, run: () => edit({ type: 'removePattern', pattern: pattern.id }) },
           ]}><Icon name="more" /></Menu>
@@ -297,7 +287,7 @@ export function App() {
             {[...new Set([8, 16, 32, 64, pattern.steps])].sort((a, b) => a - b).map((n) => <option key={n} value={n}>{n} steps</option>)}
           </select>
         </div>
-        {tab === 'Song' && <Song project={project} pattern={pattern.id} bar={songBar} input={view.input} taking={view.taking} punch={view.punch} cycle={view.cycle} hear={view.hear} />}
+        {tab === 'Song' && <Song project={project} pattern={pattern.id} bar={songBar} input={view.input} taking={view.taking} punch={view.punch} cycle={view.cycle} hear={view.hear} onOpenPattern={openPattern} />}
         {tab === 'Notes' && <Roll key={`${focused!.id}:${pattern.id}`} channels={beats} channel={focused!} pattern={pattern} onChannel={openNotes} onClose={() => setNotes(false)} />}
         {tab === 'Beat' && <>
           <Sequencer channels={beats} pattern={pattern} focus={view.focus} onOpenNotes={openNotes} onAddSynth={() => addSynth('Round bass')} />

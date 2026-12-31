@@ -45,7 +45,7 @@ export function allActions(view: View, shell: Shell): Action[] {
 
   if (pattern) {
     add('Pattern', 'New pattern', () => edit({ type: 'addPattern', name: `Pattern ${project.patterns.length + 1}` }))
-    add('Pattern', `Rename ${pattern.name}`, () => useStore.setState({ renaming: pattern.id }))
+    add('Pattern', `Rename ${pattern.name}`, () => useStore.setState({ renaming: `pattern${pattern.id}` }))
     add('Pattern', `Duplicate ${pattern.name}`, () => edit({ type: 'duplicatePattern', pattern: pattern.id }))
     if (project.patterns.length > 1) add('Pattern', `Delete ${pattern.name}`, () => edit({ type: 'removePattern', pattern: pattern.id }))
     for (const steps of [8, 16, 32, 64]) if (steps !== pattern.steps) add('Pattern', `Set ${pattern.name} to ${steps} steps`, () => edit({ type: 'setPatternSteps', pattern: pattern.id, steps }))
@@ -60,6 +60,10 @@ export function allActions(view: View, shell: Shell): Action[] {
     if (c.plugin) add('Sound', `Open ${c.name} settings`, () => openPlugin(c.id))
     if (view.windows.includes(c.id)) add('Sound', `Open ${c.name} window`, () => showPlugin(c.id))
     add('Sound', `Hear ${c.name}`, () => call('preview_channel', { channel: c.id, pitch: stepPitch(c) }))
+    add('Sound', `Rename ${c.name}`, () => {
+      shell.show('Beat')
+      useStore.setState({ renaming: `channel${c.id}` })
+    })
     add('Sound', `Remove ${c.name}`, () => edit({ type: 'removeChannel', channel: c.id }))
   }
 
@@ -85,6 +89,10 @@ export function allActions(view: View, shell: Shell): Action[] {
   for (const t of project.mixer.tracks) {
     add('Mixer', `${t.muted ? 'Unmute' : 'Mute'} ${t.name} track`, () => edit({ type: 'setTrackMuted', track: t.id, muted: !t.muted }))
     add('Mixer', `${t.solo ? 'Stop soloing' : 'Solo'} ${t.name} track`, () => edit({ type: 'setTrackSolo', track: t.id, solo: !t.solo }))
+    add('Mixer', `Rename ${t.name} track`, () => {
+      if (!useStore.getState().panels.mixer) togglePanel('mixer')
+      useStore.setState({ renaming: `track${t.id}` })
+    })
     chain(t.id, t.name, t.effects)
   }
   chain(null, 'Master', project.mixer.effects)

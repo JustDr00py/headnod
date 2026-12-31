@@ -82,6 +82,8 @@ export type Command =
   | { type: 'setChannelGain'; channel: number; gain: number }
   | { type: 'setChannelMuted'; channel: number; muted: boolean }
   | { type: 'setTrackGain'; track: number; gain: number }
+  | { type: 'renameChannel'; channel: number; name: string }
+  | { type: 'renameTrack'; track: number; name: string }
   | { type: 'setTrackPan'; track: number; pan: number }
   | { type: 'setTrackMuted'; track: number; muted: boolean }
   | { type: 'setTrackSolo'; track: number; solo: boolean }
@@ -141,7 +143,10 @@ export function togglePanel(name: keyof Panels) {
   useStore.setState({ panels })
 }
 
-export const useStore = create<{ /** The EQ whose graph is open. */ eq: number | null; /** The pattern whose name is being typed. */ renaming: number | null; /** The channel or effect whose plugin settings are open. */ plugin: number | null; /** What is on this computer. */ plugins: PluginKind[]; /** Whether the Sound Library is open. */ library: boolean; /** A place that the sound browser should go to. */ goTo: string | null; view: View | null; error: string | null; typing: boolean; effects: EffectSpec[]; info: string | null; panels: Panels; /** Whose effects are showing. */ rack: number | 'master' | null; automate: { target: Target; x: number; y: number } | null }>(() => ({
+/** What can be renamed where it is shown. */
+export type Named = 'pattern' | 'channel' | 'track'
+
+export const useStore = create<{ /** The EQ whose graph is open. */ eq: number | null; /** What has its name typed right now, such as pattern1. */ renaming: `${Named}${number}` | null; /** The channel or effect whose plugin settings are open. */ plugin: number | null; /** What is on this computer. */ plugins: PluginKind[]; /** Whether the Sound Library is open. */ library: boolean; /** A place that the sound browser should go to. */ goTo: string | null; view: View | null; error: string | null; typing: boolean; effects: EffectSpec[]; info: string | null; panels: Panels; /** Whose effects are showing. */ rack: number | 'master' | null; automate: { target: Target; x: number; y: number } | null }>(() => ({
   eq: null, renaming: null, plugin: null, plugins: [], library: false, goTo: null, view: null, error: null, typing: false, effects: [], info: null, rack: null, automate: null, panels: { browser: (globalThis.innerWidth ?? 0) >= 1200, mixer: true, synth: true, layers: false, guide: false, ...saved() },
 }))
 

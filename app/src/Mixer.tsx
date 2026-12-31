@@ -1,4 +1,5 @@
 import { type ReactNode, useEffect, useRef } from 'react'
+import { NameField } from './NameField'
 import { Rack } from './Rack'
 import { addShared, type Command, type Effect, edit, endGesture, type Project, setRack, useStore } from './store'
 import { Automatable } from './Automatable'
@@ -33,7 +34,14 @@ function Meter({ read }: { read: (t: Transport) => number }) {
 }
 
 function Strip({ name, color, id, className = '', children }: { name: string; id?: number; color: string; className?: string; children: ReactNode }) {
-  return <div className={`strip ${className}`} data-track={id} style={{ '--tint': color }}><strong title={name}>{name}</strong>{children}</div>
+  const renaming = useStore((s) => id !== undefined && s.renaming === `track${id}`)
+  return (
+    <div className={`strip ${className}`} data-track={id} style={{ '--tint': color }}>
+      {renaming ? <NameField kind="track" id={id!} name={name} /> : id === undefined ? <strong>{name}</strong>
+        : <strong title={`${name}. Double-click to rename.`} onDoubleClick={() => useStore.setState({ renaming: `track${id}` })}>{name}</strong>}
+      {children}
+    </div>
+  )
 }
 
 export function Mixer({ project }: { project: Project }) {

@@ -256,6 +256,36 @@ try:
     check("Escape keeps the old name", [named()[-1], js("return !!document.querySelector('.patterns input')")], ["Hook 1", False])
     click("Undo")
     check("a new name can be undone", named(), before_names)
+    def twice(what, text):
+        js("[...document.querySelectorAll(arguments[0])].find((e)=>e.textContent===arguments[1]).dispatchEvent(new MouseEvent('dblclick',{bubbles:true}))", what, text)
+        time.sleep(0.2)
+    def write(text):
+        for letter in text:
+            press(letter)
+        press("\ue007")
+    def called():
+        p = invoke("view")["project"]
+        row = p["channels"][0]
+        return [row["name"], next(t["name"] for t in p["mixer"]["tracks"] if t["id"] == row["track"])]
+    old = called()
+    twice(".sound", old[0])
+    write("Boom")
+    check("a row can be renamed, and its track follows", called(), ["Boom", "Boom"])
+    twice(".strip strong", "Boom")
+    check("a track's name can be typed", js("return document.activeElement.ariaLabel"), "Track name")
+    write("Low end")
+    twice(".sound", "Boom")
+    write("Thud")
+    check("a track keeps a name of its own", called(), ["Thud", "Low end"])
+    for wanted, field in [("rename pattern", "Pattern name"), ("rename thud", "Row name"), ("rename low end track", "Track name")]:
+        js("dispatchEvent(new KeyboardEvent('keydown',{key:'k',code:'KeyK',ctrlKey:true}))")
+        time.sleep(0.3)
+        write(wanted)
+        check(f"the action search opens it: {field}", js("return document.activeElement.ariaLabel"), field)
+        press("\ue00c")
+    for _ in range(3):
+        click("Undo")
+    check("these can be undone as well", called(), old)
     v = invoke("view")
     check("duplicate makes a second pattern", len(v["project"]["patterns"]), 2)
     check("unsaved work is flagged", v["dirty"], True)
@@ -275,6 +305,26 @@ try:
     lane([(4.96, 2), (6.96, 2)])
     check("dragging the edge loops it", clips()[1], [2, 4, 3])
     check("shared notes are pointed out", js("return document.querySelector('.linked').textContent").startswith("⧉ 2 clips"), True)
+    def double(bar, row):
+        r = js("const v=document.querySelector('.timeline'),r=v.getBoundingClientRect();return [r.x-v.scrollLeft,r.y,Number(v.dataset.zoom),Number(v.dataset.lane)]")
+        there = {"type": "pointerMove", "duration": 40, "x": round(r[0] + bar * 3840 * r[2]), "y": round(r[1] + 24 + row * r[3] + 8)}
+        press2 = [{"type": "pointerDown", "button": 0}, {"type": "pointerUp", "button": 0}, {"type": "pause", "duration": 120}]
+        call("POST", f"/session/{session}/actions", {"actions": [{"type": "pointer", "id": "mouse", "parameters": {"pointerType": "mouse"}, "actions": [there, *press2, *press2]}]})
+        time.sleep(0.5)
+    tab = lambda: js("return document.querySelector('[role=tab][aria-selected=true]').textContent")
+    double(9.5, 3)
+    check("double-clicking an empty place only adds a clip", [tab(), len(clips())], ["Song", 3])
+    invoke("undo")
+    time.sleep(0.2)
+    invoke("focus_channel", {"channel": invoke("view")["project"]["channels"][0]["id"]})
+    click("Notes")
+    was = tab()
+    click("Song")
+    double(4.5, 2)
+    v = invoke("view")
+    check("double-clicking a clip opens its pattern in Beat", [was, tab(), v["pattern"] == v["project"]["song"]["clips"][1]["pattern"]], ["Notes", "Beat", True])
+    click("Song")
+    lane([(4.5, 2)])
     before = len(invoke("view")["project"]["patterns"])
     click("Make unique")
     v = invoke("view")["project"]

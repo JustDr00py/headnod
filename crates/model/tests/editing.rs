@@ -12,6 +12,8 @@ fn command() -> impl Strategy<Value = Command> {
         id.clone().prop_map(|pattern| Command::DuplicatePattern { pattern }),
         id.clone().prop_map(|pattern| Command::RemovePattern { pattern }),
         (id.clone(), " ?[a-z]{0,45}").prop_map(|(pattern, name)| Command::RenamePattern { pattern, name }),
+        (id.clone(), " ?[a-z]{0,45}").prop_map(|(channel, name)| Command::RenameChannel { channel, name }),
+        (id.clone(), " ?[a-z]{0,45}").prop_map(|(track, name)| Command::RenameTrack { track, name }),
         (0usize..8, id.clone(), 0u32..9000, 0u32..9000).prop_map(|(lane, pattern, start, length)| Command::AddClip { lane, pattern, start, length }),
         id.clone().prop_map(|clip| Command::MakeUnique { clip }),
         id.clone().prop_map(|clip| Command::RemoveClip { clip }),
@@ -575,4 +577,22 @@ fn patterns_can_be_renamed() {
     }
     assert!(p.apply(&Command::RenamePattern { pattern: 99, name: "Hook".into() }).is_err());
     assert_eq!(p.patterns[0].name, "Verse");
+}
+
+#[test]
+fn a_track_follows_its_row_until_it_has_its_own_name() {
+    let mut p = Project::default();
+    p.apply(&Command::AddChannel { name: "Kick".into(), sample: None }).unwrap();
+    let (channel, track) = (p.channels[0].id, p.channels[0].track.unwrap());
+    let names = |p: &Project| (p.channels[0].name.clone(), p.mixer.tracks[0].name.clone());
+    p.apply(&Command::RenameChannel { channel, name: " Boom ".into() }).unwrap();
+    assert_eq!(names(&p), ("Boom".into(), "Boom".into()));
+    p.apply(&Command::RenameTrack { track, name: "Low end".into() }).unwrap();
+    p.apply(&Command::RenameChannel { channel, name: "Thud".into() }).unwrap();
+    assert_eq!(names(&p), ("Thud".into(), "Low end".into()));
+    for name in [String::new(), "x".repeat(41)] {
+        assert!(p.apply(&Command::RenameChannel { channel, name: name.clone() }).is_err());
+        assert!(p.apply(&Command::RenameTrack { track, name }).is_err());
+    }
+    assert_eq!(names(&p), ("Thud".into(), "Low end".into()));
 }

@@ -6,8 +6,13 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use thiserror::Error;
 
-/// Letters in the name of a pattern.
+/// Letters in a name the user types.
 const MOST_NAME: usize = 40;
+
+fn typed(name: &str) -> Result<&str, EditError> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > MOST_NAME { Err(EditError::Range("name")) } else { Ok(name) }
+}
 
 /// Every edit to a project. Serializable, so the same type serves the UI and the autosave journal.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -57,6 +62,7 @@ pub enum Command {
     /// Sets how much of a track goes to a shared one.
     SetSend { track: Id, to: Id, amount: f32 },
     SetTrackGain { track: Id, gain: f32 },
+    RenameTrack { track: Id, name: String },
     SetTrackPan { track: Id, pan: f32 },
     SetTrackMuted { track: Id, muted: bool },
     SetTrackSolo { track: Id, solo: bool },
@@ -242,7 +248,12 @@ impl Project {
                 self.remove_channel(*channel);
                 self.prune();
             }
-            RenameChannel { channel, name } => self.channel_mut(*channel)?.name = name.clone(),
+            RenameChannel { channel, name } => {
+                let name = typed(name)?;
+                let c = self.channel_mut(*channel)?;
+                let (old, track) = (std::mem::replace(&mut c.name, name.into()), c.track);
+                self.rename_track(track, &old, name);
+            }
             SetChannelSample { channel, sample } => self.channel_mut(*channel)?.sample = sample.clone(),
             ReplaceSound { channel, name, sample } => {
                 let c = self.channel_mut(*channel)?;
@@ -390,6 +401,7 @@ impl Project {
                 if amount > 0.0 { sends.insert(*to, amount) } else { sends.remove(to) };
             }
             SetTrackGain { track, gain } => self.track_mut(*track)?.gain = check(*gain, 0.0, 2.0, "gain")?,
+            RenameTrack { track, name } => self.track_mut(*track)?.name = typed(name)?.into(),
             SetTrackPan { track, pan } => self.track_mut(*track)?.pan = check(*pan, -1.0, 1.0, "pan")?,
             SetTrackMuted { track, muted } => self.track_mut(*track)?.muted = *muted,
             SetTrackSolo { track, solo } => self.track_mut(*track)?.solo = *solo,
@@ -453,13 +465,7 @@ impl Project {
             DuplicatePattern { pattern } => {
                 self.copy_pattern(*pattern)?;
             }
-            RenamePattern { pattern, name } => {
-                let name = name.trim();
-                if name.is_empty() || name.chars().count() > MOST_NAME {
-                    return Err(EditError::Range("name"));
-                }
-                self.pattern_mut(*pattern)?.name = name.into();
-            }
+            RenamePattern { pattern, name } => self.pattern_mut(*pattern)?.name = typed(name)?.into(),
             RemovePattern { pattern } => {
                 self.pattern_mut(*pattern)?;
                 if self.patterns.len() == 1 {
