@@ -1,11 +1,11 @@
 import { type ReactNode, useEffect, useRef } from 'react'
 import { Rack } from './Rack'
-import { type Command, type Effect, edit, endGesture, type Project, setRack, useStore } from './store'
+import { addShared, type Command, type Effect, edit, endGesture, type Project, setRack, useStore } from './store'
 import { Automatable } from './Automatable'
 import { decibels, panText } from './controls'
 import { channelColor, INK } from './theme'
 import { onTransport, type Transport } from './transport'
-import { Knob } from './ui'
+import { Icon, Knob, Menu } from './ui'
 
 function Fader({ label, value, reset, onChange }: { label: string; value: number; reset: number; onChange: (v: number) => Command }) {
   return (
@@ -32,27 +32,33 @@ function Meter({ read }: { read: (t: Transport) => number }) {
   return <div className="meter"><div ref={bar} /></div>
 }
 
-function Strip({ name, color, className = '', children }: { name: string; color: string; className?: string; children: ReactNode }) {
-  return <div className={`strip ${className}`} style={{ '--tint': color }}><strong title={name}>{name}</strong>{children}</div>
+function Strip({ name, color, id, className = '', children }: { name: string; id?: number; color: string; className?: string; children: ReactNode }) {
+  return <div className={`strip ${className}`} data-track={id} style={{ '--tint': color }}><strong title={name}>{name}</strong>{children}</div>
 }
 
 export function Mixer({ project }: { project: Project }) {
   const { tracks, master_gain, effects } = project.mixer
+  const specs = useStore((s) => s.effects)
   const open = useStore((s) => s.rack)
   const shown = open === 'master' || tracks.some((t) => t.id === open) ? open : null
-  const fx = (owner: number | 'master', name: string, chain: Effect[]) => (
-    <button className={shown === owner ? 'fx on' : chain.length ? 'fx used' : 'fx'} aria-expanded={shown === owner} aria-label={`${name} effects`} title={`${name} effects`}
+  const strips = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    strips.current?.querySelector(`[data-track="${shown}"]`)?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  }, [shown])
+  const fx = (owner: number | 'master', name: string, chain: Effect[], sending = false) => (
+    <button className={shown === owner ? 'fx on' : chain.length || sending ? 'fx used' : 'fx'} aria-expanded={shown === owner} aria-label={`${name} effects`} title={`${name} effects`}
       onClick={() => setRack(shown === owner ? null : owner)}>FX{chain.length > 0 && ` ${chain.length}`}</button>
   )
   return (
     <section className="mixer" aria-label="Mixer">
       {shown !== null && <Rack project={project} track={shown === 'master' ? null : shown} onClose={() => setRack(null)} />}
-      <div className="strips">
-        {tracks.map((t, i) => {
+      <div className="strips" ref={strips}>
+        {/* Shared effects sit next to master, after every track that feeds them. */}
+        {tracks.map((t, i) => ({ t, i })).sort((a, b) => Number(a.t.shared) - Number(b.t.shared)).map(({ t, i }) => {
           const source = project.channels.find((c) => c.track === t.id)
           return (
-            <Strip key={t.id} name={t.name} color={source ? channelColor(source.id) : INK.strong}>
-              {fx(t.id, t.name, t.effects)}
+            <Strip key={t.id} id={t.id} name={t.name} color={source ? channelColor(source.id) : t.shared ? INK.cream : INK.strong} className={t.shared ? 'shared' : ''}>
+              {fx(t.id, t.name, t.effects, Object.keys(t.sends).length > 0)}
               <Automatable target={{ type: 'trackPan', track: t.id }}><Knob small label={`${t.name} pan`} value={t.pan} min={-1} max={1} reset={0} show={panText} onChange={(pan) => edit({ type: 'setTrackPan', track: t.id, pan }, true)} /></Automatable>
               <div className="level">
                 <Automatable target={{ type: 'trackGain', track: t.id }}><Fader label={`${t.name} volume`} value={t.gain} reset={1} onChange={(gain) => ({ type: 'setTrackGain', track: t.id, gain })} /></Automatable>
@@ -67,6 +73,8 @@ export function Mixer({ project }: { project: Project }) {
           )
         })}
       </div>
+      <Menu label="Add a shared effect" className="addShared" up content={['reverb', 'delay'].flatMap((kind) => specs.filter((s) => s.kind === kind))
+        .map((s) => ({ name: `Shared ${s.label.toLowerCase()}`, run: () => addShared(s) }))}><Icon name="plus" />Shared</Menu>
       <Strip name="Master" color={INK.cream} className="master">
         {fx('master', 'Master', effects)}
         <div className="level">

@@ -79,6 +79,7 @@ pub enum Target {
     Master,
     TrackGain { track: Id },
     TrackPan { track: Id },
+    TrackSend { track: Id, to: Id },
     Synth { channel: Id, setting: SynthSetting },
     Effect { effect: Id, kind: EffectKind, name: String },
 }
@@ -113,6 +114,7 @@ impl Target {
         match self {
             Target::Master | Target::TrackGain { .. } => (0.0, MAX_GAIN, false),
             Target::TrackPan { .. } => (-1.0, 1.0, false),
+            Target::TrackSend { .. } => (0.0, 1.0, false),
             Target::Synth { setting, .. } => setting.limits(),
             Target::Effect { kind, name, .. } => kind.param(name).map_or((0.0, 1.0, false), |p| (p.min, p.max, p.log)),
         }
@@ -167,11 +169,15 @@ impl Song {
 impl Project {
     /// The current value of a control, or `None` if it does not exist.
     pub fn control(&self, target: &Target) -> Option<f32> {
-        let track = |id: &Id| self.mixer.tracks.iter().find(|t| t.id == *id);
+        let track = |id: &Id| self.track(*id);
         match target {
             Target::Master => Some(self.mixer.master_gain),
             Target::TrackGain { track: id } => track(id).map(|t| t.gain),
             Target::TrackPan { track: id } => track(id).map(|t| t.pan),
+            Target::TrackSend { track: id, to } => {
+                track(to).filter(|t| t.shared)?;
+                track(id).filter(|t| !t.shared).map(|t| t.sends.get(to).copied().unwrap_or(0.0))
+            }
             Target::Synth { channel, setting } => Some(self.channel(*channel)?.synth?.get(*setting)),
             Target::Effect { effect, kind, name } => {
                 let e = self.effect(*effect).filter(|e| e.kind == *kind)?;
@@ -260,7 +266,11 @@ impl Project {
         for id in unused {
             self.remove_channel(id);
         }
-        let tracks: Vec<Id> = self.mixer.tracks.iter().map(|t| t.id).collect();
+        let ids = |shared| -> Vec<Id> { self.mixer.tracks.iter().filter(|t| t.shared == shared).map(|t| t.id).collect() };
+        let (tracks, shared) = (ids(false), ids(true));
+        for t in &mut self.mixer.tracks {
+            t.sends.retain(|to, _| shared.contains(to));
+        }
         for e in self.chains_mut().flatten() {
             e.key = e.key.filter(|k| tracks.contains(k));
         }

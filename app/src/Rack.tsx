@@ -1,5 +1,5 @@
 import { Automatable } from './Automatable'
-import { paramText } from './controls'
+import { feeds, paramText, percent } from './controls'
 import { type Effect, edit, type Project, useStore } from './store'
 import { Icon, Knob, Menu } from './ui'
 
@@ -37,10 +37,32 @@ function Unit({ project, effect, first, last, own }: { project: Project; effect:
           <label title="Turns this track down whenever the chosen track plays">Duck from
             <select aria-label="Duck from" value={effect.key ?? ''} onChange={(e) => edit({ type: 'setEffectKey', effect: id, track: e.target.value ? Number(e.target.value) : null })}>
               <option value="">Itself</option>
-              {project.mixer.tracks.filter((t) => t.id !== own).map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+              {project.mixer.tracks.filter((t) => t.id !== own && !t.shared).map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
             </select>
           </label>
         )}
+      </div>
+    </div>
+  )
+}
+
+/** How much a track sends to each shared effect or, for a shared effect, how much each track sends to it. */
+function Sends({ project, track, shared }: { project: Project; track: number; shared: boolean }) {
+  const pairs = feeds(project).filter(([from, to]) => (shared ? to : from).id === track)
+  if (!pairs.length) return null
+  return (
+    <div className="unit sends" role="group" aria-label={shared ? 'Fed by' : 'Send to'}>
+      <header><strong>{shared ? 'Fed by' : 'Send to'}</strong></header>
+      <div className="knobs">
+        {pairs.map(([from, to]) => {
+          const other = shared ? from : to
+          return (
+            <Automatable key={other.id} target={{ type: 'trackSend', track: from.id, to: to.id }}>
+              <Knob label={other.name} value={from.sends[to.id] ?? 0} min={0} max={1} reset={0} show={percent}
+                onChange={(amount) => edit({ type: 'setSend', track: from.id, to: to.id, amount }, true)} />
+            </Automatable>
+          )
+        })}
       </div>
     </div>
   )
@@ -56,9 +78,11 @@ export function Rack({ project, track, onClose }: { project: Project; track: num
       <div className="title">
         <strong>{owner?.name ?? 'Master'}</strong>
         <Menu label="Add effect" up content={specs.map((s) => ({ name: s.label, run: () => edit({ type: 'addEffect', track, kind: s.kind }) }))}><Icon name="plus" />Effect</Menu>
+        {owner?.shared && <button className="quiet" title="Remove this shared effect" onClick={() => edit({ type: 'removeShared', track: owner.id })}>Remove</button>}
         <button className="quiet" onClick={onClose}>Close</button>
       </div>
       <div className="chain">
+        {owner && <Sends project={project} track={owner.id} shared={owner.shared} />}
         {!chain.length && <p className="hint">No effects yet. Sound passes through them from left to right.</p>}
         {chain.map((e, i) => <Unit key={e.id} project={project} effect={e} first={i === 0} last={i === chain.length - 1} own={track} />)}
       </div>

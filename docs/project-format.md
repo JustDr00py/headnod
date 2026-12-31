@@ -28,6 +28,10 @@ Each mixer track, and `mixer` itself for the whole mix, has `effects` that run i
 effect has a `kind`, whether it is `on`, and `values` by name; the names, ranges and defaults are in
 `crates/model/src/effect.rs`. A compressor's `key` is the track it follows instead of its own.
 
+A track marked `shared` has no sound of its own. Other tracks feed it through their `sends`: the shared track's
+id, and how much goes there from 0 to 1, taken after the feeding track's volume and pan. Shared tracks cannot
+feed each other.
+
 `versions/<id>.json` holds an earlier save: its `time` in milliseconds since 1970, an optional `name`, and the
 whole `project`. Versions share the audio in `samples/`, so the app never deletes anything there. It keeps the
 newest 30 unnamed versions, then the last of each day, and never removes named ones.

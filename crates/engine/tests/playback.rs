@@ -468,3 +468,79 @@ fn a_full_chain_never_allocates_while_playing() {
     }
     assert!(out.iter().flatten().all(|x| x.is_finite()));
 }
+
+/// Two tracks, of which only the first feeds a shared echo half a second later.
+fn shared_echo() -> (Project, Id, Id) {
+    let mut p = clicks(&[0]);
+    p.apply(&AddChannel { name: "Other".into(), sample: p.channels[0].sample.clone() }).unwrap();
+    let other = p.channels[1].id;
+    p.apply(&SetChannelGain { channel: other, gain: 1.0 }).unwrap();
+    p.apply(&SetStep { pattern: 1, channel: other, step: 8, velocity: Some(1.0) }).unwrap();
+    p.apply(&AddShared { name: "Echo".into(), kind: EffectKind::Delay }).unwrap();
+    let (first, echo) = (p.mixer.tracks[0].id, p.mixer.tracks[2].id);
+    p.apply(&SetSend { track: first, to: echo, amount: 0.5 }).unwrap();
+    (p, first, echo)
+}
+
+/// Loudness from the first click, its echo, and the second click.
+fn heard(p: &Project) -> [f32; 3] {
+    let out = render_offline(plan(p, &sample(1)), RATE, 1);
+    let sum = |from: usize, to: usize| out.get(from..to.min(out.len())).unwrap_or(&[]).iter().map(|f| f[0].abs()).sum::<f32>();
+    [sum(0, 100), sum(100, 48_000), sum(48_000, 48_100)]
+}
+
+#[test]
+fn a_shared_effect_hears_only_the_tracks_that_feed_it() {
+    let (mut p, first, echo) = shared_echo();
+    let [a, wet, b] = heard(&p);
+    assert!((a - 1.0).abs() < 1e-4 && wet > 0.1 && b > 0.99, "{a} {wet} {b}");
+    // The amount scales the echo and nothing else.
+    p.apply(&SetSend { track: first, to: echo, amount: 0.25 }).unwrap();
+    let [a, half, _] = heard(&p);
+    assert!((a - 1.0).abs() < 1e-4 && (half / wet - 0.5).abs() < 0.01, "{half} {wet}");
+    // Turning the track down turns its echo down too.
+    p.apply(&SetTrackGain { track: first, gain: 0.5 }).unwrap();
+    assert!((heard(&p)[1] / wet - 0.25).abs() < 0.01);
+}
+
+#[test]
+fn soloing_works_with_shared_effects() {
+    let (p, first, echo) = shared_echo();
+    let [_, wet, _] = heard(&p);
+    let solo = |track| {
+        let mut p = p.clone();
+        p.apply(&SetTrackSolo { track, solo: true }).unwrap();
+        heard(&p)
+    };
+    // A soloed track keeps its echo.
+    let [a, e, b] = solo(first);
+    assert!(a > 0.99 && (e - wet).abs() < 1e-3 && b < 0.2, "{a} {e} {b}");
+    // A soloed echo is heard without what feeds it.
+    let [a, e, _] = solo(echo);
+    assert!(a < 1e-6 && (e - wet).abs() < 1e-3, "{a} {e}");
+}
+
+#[test]
+fn sends_can_be_automated_and_never_allocate() {
+    let (mut p, first, echo) = shared_echo();
+    p.apply(&SetSend { track: first, to: echo, amount: 0.0 }).unwrap();
+    p.apply(&AddClip { lane: 0, pattern: 1, start: 0, length: BAR }).unwrap();
+    let song = |p: &Project| Plan::compile(p, Scene::Song, |_| Some(sample(1))).unwrap();
+    let loudest = |p: &Project| render_offline(song(p), RATE, 1)[100..40_000].iter().fold(0.0f32, |m, f| m.max(f[0].abs()));
+    assert!(loudest(&p) < 1e-6);
+    p.apply(&AddAutomation { target: Target::TrackSend { track: first, to: echo }, lane: None, start: 0, length: BAR }).unwrap();
+    if let Some(Clip { content: Content::Automation(a), .. }) = p.song.clips.last_mut() {
+        a.points.iter_mut().for_each(|q| q.value = 1.0);
+    }
+    assert!(loudest(&p) > 0.05);
+    let (mut c, mut r) = new(RATE);
+    c.set_plan(song(&p)).unwrap();
+    c.play().unwrap();
+    let mut out = vec![[0.0; 2]; 256];
+    for i in 0..200 {
+        if i == 100 {
+            c.set_plan(song(&p)).unwrap();
+        }
+        assert_no_alloc(|| r.process(&mut out));
+    }
+}

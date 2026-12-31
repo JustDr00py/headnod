@@ -1,6 +1,6 @@
 """Drives the real app through WebKitWebDriver: painting, velocity, undo, playback, patterns, crash recovery.
 
-Usage: python3 -I app/e2e/smoke.py [steps.png] [roll.png] [synth.png] [song.png] [audio.png] [effects.png] [recover.png] [versions.png] [palette.png]
+Usage: python3 -I app/e2e/smoke.py [steps.png] [roll.png] [synth.png] [song.png] [audio.png] [effects.png] [recover.png] [versions.png] [palette.png] [shared.png]
 (build the app first, and the cli package for its demo project; plays silently)
 """
 import base64, json, math, os, signal, struct, subprocess, shutil, sys, tempfile, time, urllib.request, wave
@@ -388,6 +388,27 @@ try:
     invoke("undo")
     find("add delay kick")
     check("adding an effect shows it", js("return document.querySelector('.rack')?.ariaLabel"), "Kick effects")
+    find("send kick room")
+    track = lambda name: next(t for t in song()["mixer"]["tracks"] if t["name"] == name)
+    check("a track can feed a shared effect", track("Kick")["sends"], {str(track("Room")["id"]): 0.25})
+    js("document.querySelector('.addShared').click()")
+    time.sleep(0.3)
+    if len(sys.argv) > 10:
+        Path(sys.argv[10]).write_bytes(base64.b64decode(call("GET", f"/session/{session}/screenshot")))
+    seen = "const e=[...document.querySelectorAll('.mixer [role=menuitem]')].find(b=>b.textContent==='Shared delay'),r=e.getBoundingClientRect(),h=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);"
+    check("the shared effect menu is on screen", js(seen + "return h===e"), True)
+    js(seen + "e.click()")
+    time.sleep(0.5)
+    check("adding a shared effect shows what feeds it", [js("return document.querySelector('.rack')?.ariaLabel"), js("return document.querySelectorAll('.sends [role=slider]').length")], ["Delay effects", 10])
+    x, y = js("const r=document.querySelector('.sends [role=slider][aria-label=Snare]').getBoundingClientRect();return [r.x+r.width/2,r.y+15]")
+    move = lambda y: {"type": "pointerMove", "duration": 60, "x": round(x), "y": round(y)}
+    call("POST", f"/session/{session}/actions", {"actions": [{"type": "pointer", "id": "mouse", "parameters": {"pointerType": "mouse"}, "actions": [move(y), {"type": "pointerDown", "button": 0}, move(y - 200), {"type": "pointerUp", "button": 0}]}]})
+    time.sleep(0.3)
+    check("its knobs set how much each track sends", track("Snare")["sends"].get(str(track("Delay")["id"])), 1)
+    if len(sys.argv) > 10:
+        Path(sys.argv[10]).with_suffix(".2.png").write_bytes(base64.b64decode(call("GET", f"/session/{session}/screenshot")))
+    find("remove shared delay")
+    check("removing it clears what fed it", [len(track("Snare")["sends"]), js("return document.querySelectorAll('.rack').length")], [1, 0])
     find("versions")
     check("an action can open another dialog", dialog(), "Versions")
     js("document.querySelector('dialog').close()")

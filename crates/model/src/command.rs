@@ -26,6 +26,11 @@ pub enum Command {
     SetChannelPan { channel: Id, pan: f32 },
     SetChannelMuted { channel: Id, muted: bool },
     RouteChannel { channel: Id, track: Option<Id> },
+    /// Adds a mixer track with an effect that other tracks can feed.
+    AddShared { name: String, kind: EffectKind },
+    RemoveShared { track: Id },
+    /// Sets how much of a track goes to a shared one.
+    SetSend { track: Id, to: Id, amount: f32 },
     SetTrackGain { track: Id, gain: f32 },
     SetTrackPan { track: Id, pan: f32 },
     SetTrackMuted { track: Id, muted: bool },
@@ -67,6 +72,7 @@ pub enum Command {
 }
 
 const MAX_EFFECTS: usize = 16;
+const MAX_SHARED: usize = 8;
 
 #[derive(Debug, Error, PartialEq)]
 pub enum EditError {
@@ -122,7 +128,7 @@ impl Project {
 
     pub(crate) fn add_channel(&mut self, name: &str, sample: Option<SampleRef>, synth: Option<Synth>) -> Id {
         let (id, track) = (self.new_id(), self.new_id());
-        self.mixer.tracks.push(Track { id: track, name: name.into(), gain: 1.0, pan: 0.0, muted: false, solo: false, effects: vec![] });
+        self.mixer.tracks.push(Track { id: track, name: name.into(), gain: 1.0, pan: 0.0, muted: false, solo: false, ..Track::default() });
         self.channels.push(Channel {
             id, name: name.into(), sample, synth, gain: 0.8, pan: 0.0, muted: false, timeline: false, track: Some(track),
         });
@@ -178,10 +184,36 @@ impl Project {
             SetChannelPan { channel, pan } => self.channel_mut(*channel)?.pan = check(*pan, -1.0, 1.0, "pan")?,
             SetChannelMuted { channel, muted } => self.channel_mut(*channel)?.muted = *muted,
             RouteChannel { channel, track } => {
-                if let Some(t) = track {
-                    self.track_mut(*t)?;
+                if let Some(t) = track
+                    && self.track_mut(*t)?.shared
+                {
+                    return Err(EditError::Range("track"));
                 }
                 self.channel_mut(*channel)?.track = *track;
+            }
+            AddShared { name, kind } => {
+                if self.mixer.tracks.iter().filter(|t| t.shared).count() >= MAX_SHARED {
+                    return Err(EditError::Range("number of shared effects"));
+                }
+                let id = self.new_id();
+                self.mixer.tracks.push(Track { id, name: name.clone(), gain: 1.0, shared: true, ..Track::default() });
+                self.apply(&AddEffect { track: Some(id), kind: *kind })?;
+            }
+            RemoveShared { track } => {
+                if !self.track_mut(*track)?.shared {
+                    return Err(EditError::Range("track"));
+                }
+                self.mixer.tracks.retain(|t| t.id != *track);
+                self.prune();
+            }
+            SetSend { track, to, amount } => {
+                // Only plain tracks feed shared ones, so sound can never go round in a circle.
+                if !self.track_mut(*to)?.shared || self.track_mut(*track)?.shared {
+                    return Err(EditError::Range("send"));
+                }
+                let amount = check(*amount, 0.0, 1.0, "send")?;
+                let sends = &mut self.track_mut(*track)?.sends;
+                if amount > 0.0 { sends.insert(*to, amount) } else { sends.remove(to) };
             }
             SetTrackGain { track, gain } => self.track_mut(*track)?.gain = check(*gain, 0.0, 2.0, "gain")?,
             SetTrackPan { track, pan } => self.track_mut(*track)?.pan = check(*pan, -1.0, 1.0, "pan")?,
@@ -195,7 +227,11 @@ impl Project {
                 if chain.len() >= MAX_EFFECTS {
                     return Err(EditError::Range("number of effects"));
                 }
-                let effect = Effect::new(self.new_id(), *kind);
+                let mut effect = Effect::new(self.new_id(), *kind);
+                // The tracks are heard directly as well, so a shared echo should add only the echo.
+                if track.and_then(|t| self.track(t)).is_some_and(|t| t.shared) && matches!(kind, EffectKind::Reverb | EffectKind::Delay) {
+                    effect.values.insert("mix".into(), 1.0);
+                }
                 match track {
                     Some(t) => self.track_mut(*t)?.effects.push(effect),
                     None => self.mixer.effects.push(effect),
@@ -213,8 +249,10 @@ impl Project {
             }
             SetEffectOn { effect, on } => self.effect_mut(*effect)?.on = *on,
             SetEffectKey { effect, track } => {
-                if let Some(t) = track {
-                    self.track_mut(*t)?;
+                if let Some(t) = track
+                    && self.track_mut(*t)?.shared
+                {
+                    return Err(EditError::Range("track to follow"));
                 }
                 self.effect_mut(*effect)?.key = *track;
             }

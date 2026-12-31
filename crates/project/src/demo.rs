@@ -58,10 +58,9 @@ pub fn demo(bank: &mut Bank) -> Result<Project, Box<dyn Error>> {
         p.apply(&Command::SetChannelGain { channel, gain })?;
         p.apply(&Command::SetChannelPan { channel, pan })?;
     }
-    // Room on the snare, dusty keys, bass that makes way for the kick, and gentle glue on the mix.
+    // Dusty keys, bass that makes way for the kick, and gentle glue on the mix.
     type Setup = (Option<&'static str>, EffectKind, &'static [(&'static str, f32)]);
-    let effects: [Setup; 7] = [
-        (Some("Snare"), EffectKind::Reverb, &[("decay", 0.7), ("mix", 0.1)]),
+    let effects: [Setup; 6] = [
         (Some("Keys"), EffectKind::Lofi, &[]),
         (Some("Keys"), EffectKind::Filter, &[("cutoff", 2600.0)]),
         (Some("Keys"), EffectKind::Delay, &[("mix", 0.12), ("tone", 2000.0)]),
@@ -81,6 +80,14 @@ pub fn demo(bank: &mut Bank) -> Result<Project, Box<dyn Error>> {
             let kick = Some(track(&p, "Kick")?);
             p.apply(&Command::SetEffectKey { effect, track: kick })?;
         }
+    }
+    // One room for the drums and keys to share.
+    p.apply(&Command::AddShared { name: "Room".into(), kind: EffectKind::Reverb })?;
+    let room = track(&p, "Room")?;
+    let reverb = p.next_id - 1;
+    p.apply(&Command::SetEffect { effect: reverb, name: "decay".into(), value: 0.7 })?;
+    for (name, amount) in [("Snare", 0.12), ("Closed hat", 0.04), ("Keys", 0.1)] {
+        p.apply(&Command::SetSend { track: track(&p, name)?, to: room, amount })?;
     }
     // A short song: a drumless intro, the full beat, then the intro again.
     p.apply(&Command::DuplicatePattern { pattern: 1 })?;

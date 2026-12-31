@@ -81,7 +81,7 @@ pub struct Mixer {
     pub effects: Vec<Effect>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Track {
     pub id: Id,
     pub name: String,
@@ -92,6 +92,12 @@ pub struct Track {
     /// Applied in order, before the track's volume and pan.
     #[serde(default)]
     pub effects: Vec<Effect>,
+    /// Holds effects that other tracks feed, instead of a sound of its own.
+    #[serde(default)]
+    pub shared: bool,
+    /// How much of this track goes to each shared one, after its volume and pan. Never zero.
+    #[serde(default)]
+    pub sends: BTreeMap<Id, f32>,
 }
 
 impl Default for Project {
@@ -113,6 +119,9 @@ impl Default for Project {
 impl Project {
     pub fn channel(&self, id: Id) -> Option<&Channel> {
         self.channels.iter().find(|c| c.id == id)
+    }
+    pub fn track(&self, id: Id) -> Option<&Track> {
+        self.mixer.tracks.iter().find(|t| t.id == id)
     }
     /// Every effect chain, master first.
     pub fn chains(&self) -> impl Iterator<Item = &Vec<Effect>> {

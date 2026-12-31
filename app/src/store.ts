@@ -18,13 +18,15 @@ export type Target =
   | { type: 'master' }
   | { type: 'trackGain' | 'trackPan'; track: number }
   | { type: 'effect'; effect: number; kind: string; name: string }
+  | { type: 'trackSend'; track: number; to: number }
   | { type: 'synth'; channel: number; setting: Exclude<keyof Synth, 'wave'> }
 /** Holds exactly one of a pattern, audio or automation. */
 export interface Clip { id: number; lane: number; start: number; length: number; pattern?: number; audio?: Audio; automation?: { target: Target; points: Point[] } }
 export interface Effect { id: number; kind: string; on: boolean; values: Record<string, number>; key: number | null }
 export interface Param { name: string; label: string; min: number; max: number; log: boolean; default: number; unit: string; options: [number, string][] }
 export interface EffectSpec { kind: string; label: string; params: Param[] }
-export interface Track { effects: Effect[]; id: number; name: string; gain: number; pan: number; muted: boolean; solo: boolean }
+/** A shared track holds effects that other tracks feed through their `sends`, by its id. */
+export interface Track { shared: boolean; sends: Record<string, number>; effects: Effect[]; id: number; name: string; gain: number; pan: number; muted: boolean; solo: boolean }
 export interface Project { name: string; tempo: number; swing: number; channels: Channel[]; patterns: Pattern[]; song: { lanes: { name: string; muted: boolean }[]; clips: Clip[] }; mixer: { effects: Effect[]; master_gain: number; tracks: Track[] } }
 export interface View {
   project: Project; pattern: number; song: boolean; focus: number | null; recording: boolean; tidy: boolean; keyboards: string[]; canUndo: boolean; canRedo: boolean; dirty: boolean
@@ -49,6 +51,9 @@ export type Command =
   | { type: 'setTrackPan'; track: number; pan: number }
   | { type: 'setTrackMuted'; track: number; muted: boolean }
   | { type: 'setTrackSolo'; track: number; solo: boolean }
+  | { type: 'addShared'; name: string; kind: string }
+  | { type: 'removeShared'; track: number }
+  | { type: 'setSend'; track: number; to: number; amount: number }
   | { type: 'addEffect'; track: number | null; kind: string }
   | { type: 'removeEffect'; effect: number }
   | { type: 'setEffect'; effect: number; name: string; value: number }
@@ -117,4 +122,13 @@ export async function update(name: string, args?: Record<string, unknown>) {
 }
 
 export const edit = (command: Command, gesture = false) => update('edit', { command, gesture })
+/** Adds an effect that tracks can share, and shows which tracks feed it. */
+export async function addShared({ kind, label }: EffectSpec) {
+  const names = useStore.getState().view?.project.mixer.tracks.map((t) => t.name) ?? []
+  let name = label
+  for (let i = 2; names.includes(name); i++) name = `${label} ${i}`
+  await edit({ type: 'addShared', name, kind })
+  const added = useStore.getState().view?.project.mixer.tracks.at(-1)
+  if (added?.name === name) setRack(added.id)
+}
 export const endGesture = () => call('end_gesture')

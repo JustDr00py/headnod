@@ -47,8 +47,9 @@ impl Job {
         Ok(Report { path: path.into(), files: 1, seconds: audio.frames.len() as f64 / RATE as f64, peak })
     }
 
-    /// One file per track that makes a sound, all starting together. Master effects are left out,
-    /// because they act on the whole mix.
+    /// One file per track that makes a sound, all starting together. Shared effects get files of
+    /// their own, so the files add up to the mix. Master effects are left out, because they act on
+    /// the whole mix.
     pub fn stems(&self, folder: &Path) -> Result<Report, String> {
         std::fs::create_dir(folder).map_err(|e| format!("Could not create the folder: {e}"))?;
         let tracks = &self.project.mixer.tracks;
@@ -58,7 +59,10 @@ impl Job {
             while let Some((i, track)) = Some(next.fetch_add(1, Relaxed)).and_then(|i| Some((i, tracks.get(i)?))) {
                 let mut p = self.project.clone();
                 p.mixer.effects.clear();
-                p.mixer.tracks.iter_mut().for_each(|t| t.solo = t.id == track.id);
+                for t in &mut p.mixer.tracks {
+                    t.solo = t.id == track.id;
+                    t.muted |= t.shared && !track.shared;
+                }
                 let (audio, peak) = self.render(&p)?;
                 if peak >= SILENCE {
                     let name = format!("{:02} {}.wav", i + 1, file_name(&track.name));
@@ -112,8 +116,8 @@ mod tests {
         let (song, _) = job.render(&job.project).unwrap();
         let stems: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|f| project::read_wav(&f.unwrap().path()).unwrap()).collect();
         std::fs::remove_dir_all(&dir).unwrap();
-        // The demo uses eight of its ten sounds.
-        assert_eq!((report.files, stems.len()), (8, 8));
+        // The demo uses eight of its ten sounds, and one shared effect.
+        assert_eq!((report.files, stems.len()), (9, 9));
         let worst = (0..song.frames.len()).step_by(7).map(|i| {
             let sum: f32 = stems.iter().filter_map(|s| s.frames.get(i)).map(|f| f[0]).sum();
             (sum - song.frames[i][0]).abs()

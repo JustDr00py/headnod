@@ -128,6 +128,8 @@ struct Automated {
 enum Control {
     Volume(usize),
     Pan(usize),
+    /// Bus, and place in its list of sends.
+    Send(usize, usize),
     Synth(usize, SynthSetting),
     /// Bus, place in its chain, and setting.
     Effect(usize, usize, usize),
@@ -168,14 +170,33 @@ pub(crate) struct Bus {
     pan: Option<f32>,
     on: bool,
     effects: Vec<PlanEffect>,
+    /// Fed by other tracks, so it is mixed after them.
+    pub shared: bool,
+    /// Whether master hears the track itself. Off when only a shared effect is soloed.
+    pub direct: Smooth,
+    /// One for every shared track.
+    sends: Vec<PlanSend>,
+}
+
+struct PlanSend {
+    to: usize,
+    id: Id,
+    gain: Smooth,
 }
 
 impl Bus {
     fn new(id: Id, volume: f32, pan: Option<f32>, on: bool) -> Self {
-        let mut b = Self { id, gain: Smooth::new([0.0; 2]), buffer: vec![[0.0; 2]; BLOCK], volume, pan, on, effects: vec![] };
+        let mut b = Self { id, gain: Smooth::new([0.0; 2]), buffer: vec![[0.0; 2]; BLOCK], volume, pan, on, effects: vec![], shared: false, direct: Smooth::new([1.0; 2]), sends: vec![] };
         b.aim();
         b.gain = Smooth::new(b.gain.target);
         b
+    }
+    /// Every gain, for gliding.
+    fn gains(&mut self) -> impl Iterator<Item = &mut Smooth> {
+        [&mut self.gain, &mut self.direct].into_iter().chain(self.sends.iter_mut().map(|s| &mut s.gain))
+    }
+    pub fn prepare(&mut self, amount: f32) {
+        self.gains().for_each(|g| g.prepare(amount));
     }
     fn aim(&mut self) {
         let volume = if self.on { self.volume } else { 0.0 };
@@ -236,7 +257,21 @@ impl Plan {
         };
         let solo = project.mixer.tracks.iter().any(|t| t.solo);
         let mut buses = vec![Bus::new(0, project.mixer.master_gain, None, true)];
-        buses.extend(project.mixer.tracks.iter().map(|t| Bus::new(t.id, t.gain, Some(t.pan), !t.muted && (!solo || t.solo))));
+        // Soloing a track keeps the shared effects it feeds. Soloing a shared effect keeps its feeds,
+        // but not their direct sound.
+        let soloed = |shared| project.mixer.tracks.iter().any(|t| t.solo && t.shared == shared);
+        let solos = [soloed(false), soloed(true)];
+        let shared: Vec<_> = project.mixer.tracks.iter().enumerate().filter(|(_, t)| t.shared).map(|(i, t)| (i + 1, t.id)).collect();
+        buses.extend(project.mixer.tracks.iter().map(|t| {
+            let mut b = Bus::new(t.id, t.gain, Some(t.pan), !t.muted && (!solos[t.shared as usize] || t.solo));
+            b.shared = t.shared;
+            if !t.shared {
+                b.direct = Smooth::new([if solos[1] && !solos[0] { 0.0 } else { 1.0 }; 2]);
+                let amount = |id: &Id| t.sends.get(id).copied().unwrap_or(0.0);
+                b.sends = shared.iter().map(|(to, id)| PlanSend { to: *to, id: *id, gain: Smooth::new([amount(id); 2]) }).collect();
+            }
+            b
+        }));
 
         let mut keys: Vec<(usize, Vec<Frame>)> = vec![];
         for (bus, chain) in project.chains().enumerate() {
@@ -294,6 +329,7 @@ impl Plan {
             match a.control {
                 Control::Volume(i) => self.buses[i].volume = v,
                 Control::Pan(i) => self.buses[i].pan = Some(v),
+                Control::Send(bus, i) => self.buses[bus].sends[i].gain.target = [v; 2],
                 Control::Effect(bus, i, param) => self.buses[bus].effects[i].target[param] = v,
                 Control::Synth(i, setting) => {
                     if let Some(s) = &mut self.channels[i].synth {
@@ -310,7 +346,7 @@ impl Plan {
     /// Skips the glide to the current settings, for a fade that has to start from silence.
     pub(crate) fn settle(&mut self) {
         for b in &mut self.buses {
-            b.gain.now = b.gain.target;
+            b.gains().for_each(|g| g.now = g.target);
             for e in &mut b.effects {
                 e.now = e.target;
             }
@@ -322,6 +358,36 @@ impl Plan {
         for (bus, copy) in &mut self.keys {
             copy[..frames].copy_from_slice(&self.buses[*bus].buffer[..frames]);
         }
+    }
+
+    /// Runs a track's effects, then adds it to master and to the shared tracks it feeds. Returns its
+    /// highest level. Shared tracks must come after all others.
+    pub(crate) fn mix_track(&mut self, bus: usize, frames: usize, rate: f64) -> f32 {
+        self.run_effects(bus, frames, rate);
+        // Taking a list out leaves an empty one behind, which allocates nothing.
+        let mut buffer = std::mem::take(&mut self.buses[bus].buffer);
+        let sends = std::mem::take(&mut self.buses[bus].sends);
+        let (gain, direct) = (self.buses[bus].gain, self.buses[bus].direct);
+        let mut peak = 0.0f32;
+        for (i, (x, m)) in buffer[..frames].iter_mut().zip(&mut self.buses[0].buffer).enumerate() {
+            let t = i as f32 / frames as f32;
+            let (g, d) = (gain.at(t), direct.at(t));
+            *x = [x[0] * g[0], x[1] * g[1]];
+            m[0] += x[0] * d[0];
+            m[1] += x[1] * d[1];
+            peak = peak.max(x[0].abs()).max(x[1].abs());
+        }
+        for s in sends.iter().filter(|s| s.gain.now[0].max(s.gain.next[0]) > 1e-6) {
+            for (i, (x, o)) in buffer[..frames].iter().zip(&mut self.buses[s.to].buffer).enumerate() {
+                let g = s.gain.at(i as f32 / frames as f32);
+                o[0] += x[0] * g[0];
+                o[1] += x[1] * g[1];
+            }
+        }
+        let b = &mut self.buses[bus];
+        (b.buffer, b.sends) = (buffer, sends);
+        b.gains().for_each(|g| g.now = g.next);
+        peak
     }
 
     pub(crate) fn run_effects(&mut self, bus: usize, frames: usize, rate: f64) {
@@ -358,6 +424,10 @@ impl Plan {
         for b in &mut self.buses {
             if let Some(o) = old.buses.iter().find(|o| o.id == b.id) {
                 b.gain.now = o.gain.now;
+                b.direct.now = o.direct.now;
+                for s in &mut b.sends {
+                    s.gain.now = o.sends.iter().find(|o| o.id == s.id).map_or([0.0; 2], |o| o.gain.now);
+                }
             }
         }
         for c in &mut self.channels {
@@ -424,6 +494,7 @@ fn automation(project: &Project, channels: &[PlanChannel], buses: &[Bus], lane_o
             Target::Master => Some(Control::Volume(0)),
             Target::TrackGain { track } => bus(*track).map(Control::Volume),
             Target::TrackPan { track } => bus(*track).map(Control::Pan),
+            Target::TrackSend { track, to } => bus(*track).and_then(|b| Some(Control::Send(b, buses[b].sends.iter().position(|s| s.id == *to)?))),
             Target::Synth { channel, setting } => channels.iter().position(|c| c.id == *channel).map(|i| Control::Synth(i, *setting)),
             Target::Effect { effect, name, .. } => buses.iter().enumerate().find_map(|(bus, b)| {
                 let i = b.effects.iter().position(|e| e.id == *effect)?;

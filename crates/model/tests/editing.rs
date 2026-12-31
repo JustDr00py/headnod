@@ -16,6 +16,9 @@ fn command() -> impl Strategy<Value = Command> {
         id.clone().prop_map(|clip| Command::RemoveClip { clip }),
         id.clone().prop_map(|track| Command::AddEffect { track: Some(track), kind: EffectKind::Filter }),
         id.clone().prop_map(|effect| Command::RemoveEffect { effect }),
+        Just(Command::AddShared { name: "Room".into(), kind: EffectKind::Reverb }),
+        id.clone().prop_map(|track| Command::RemoveShared { track }),
+        (id.clone(), id.clone(), 0.0f32..1.2).prop_map(|(track, to, amount)| Command::SetSend { track, to, amount }),
         (id.clone(), any::<bool>()).prop_map(|(effect, later)| Command::MoveEffect { effect, later }),
         id.clone().prop_map(|clip| Command::RepeatClip { clip }),
         (id.clone(), 0u32..9000).prop_map(|(clip, at)| Command::SplitClip { clip, at }),
@@ -246,4 +249,29 @@ fn replacing_the_whole_project_is_one_undo_step() {
     assert_eq!(h.project(), &before);
     assert!(h.redo());
     assert_eq!(h.project(), &after);
+}
+
+#[test]
+fn shared_effects_are_fed_by_plain_tracks_only() {
+    let mut p = Project::default();
+    p.apply(&Command::AddChannel { name: "Snare".into(), sample: None }).unwrap();
+    let snare = p.mixer.tracks[0].id;
+    for (name, kind) in [("Room", EffectKind::Reverb), ("Echo", EffectKind::Delay)] {
+        p.apply(&Command::AddShared { name: name.into(), kind }).unwrap();
+    }
+    let [room, echo] = [1, 2].map(|i| p.mixer.tracks[i].id);
+    // Only the reverb is added, because the track is heard directly as well.
+    assert_eq!(p.mixer.tracks[1].effects[0].values["mix"], 1.0);
+    let send = |track, to, amount| Command::SetSend { track, to, amount };
+    p.apply(&send(snare, room, 0.4)).unwrap();
+    for bad in [send(room, echo, 0.4), send(room, room, 0.4), send(snare, snare, 0.4), send(snare, room, f32::NAN), send(snare, 99, 0.1)] {
+        p.apply(&bad).unwrap_err();
+    }
+    p.apply(&Command::RouteChannel { channel: p.channels[0].id, track: Some(room) }).unwrap_err();
+    p.apply(&Command::RemoveShared { track: snare }).unwrap_err();
+    p.apply(&Command::AddAutomation { target: Target::TrackSend { track: snare, to: room }, lane: None, start: 0, length: BAR }).unwrap();
+    let text = serde_json::to_string(&p).unwrap();
+    assert_eq!(serde_json::from_str::<Project>(&text).unwrap(), p);
+    p.apply(&Command::RemoveShared { track: room }).unwrap();
+    assert!(p.mixer.tracks[0].sends.is_empty() && p.song.clips.is_empty());
 }

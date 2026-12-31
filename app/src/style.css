@@ -222,3 +222,13 @@ dialog.palette { margin-top: 12vh; max-height: 62vh; padding: 10px; gap: 8px; }
 .palette li span { flex: 1; font-size: 13px; color: inherit; }
 .palette li kbd { font: inherit; font-size: 11px; color: var(--soft); }
 .palette p { padding: 8px 12px; }
+
+/* Shared effects */
+.strip.shared { background: var(--raised); }
+.strip.shared button:not(.on), .strip.master button:not(.on) { background: var(--well); }
+.mixer > .menu { flex: none; display: flex; }
+.mixer > .menu .popup { left: auto; right: 0; }
+.addShared { width: 34px; padding: 8px 0; writing-mode: vertical-rl; background: none; border: 1px dashed var(--line); color: var(--soft); font-size: 11px; }
+.unit.sends { background: var(--well); box-shadow: inset 2px 0 var(--mint); }
+.unit.sends .knob { width: 62px; }
+.unit.sends .knob span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }

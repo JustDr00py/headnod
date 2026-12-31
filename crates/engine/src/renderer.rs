@@ -314,7 +314,7 @@ impl Renderer {
             }
             for b in &mut plan.buses {
                 b.buffer[..frames].fill([0.0; 2]);
-                b.gain.prepare(glide);
+                b.prepare(glide);
             }
             for c in &mut plan.channels {
                 c.gain.prepare(glide);
@@ -337,24 +337,16 @@ impl Renderer {
         out.copy_from_slice(&self.preview[..frames]);
         if let Some(plan) = &mut self.plan {
             plan.save_keys(frames);
-            for bus in 1..plan.buses.len() {
-                plan.run_effects(bus, frames, self.rate);
-            }
-            let (master, tracks) = plan.buses.split_at_mut(1);
-            let master = &mut master[0];
-            for (index, t) in tracks.iter_mut().enumerate() {
-                let mut peak = 0.0f32;
-                for (i, (m, x)) in master.buffer.iter_mut().zip(&t.buffer[..frames]).enumerate() {
-                    let g = t.gain.at(i as f32 / frames as f32);
-                    let y = [x[0] * g[0], x[1] * g[1]];
-                    m[0] += y[0];
-                    m[1] += y[1];
-                    peak = peak.max(y[0].abs()).max(y[1].abs());
+            for shared in [false, true] {
+                for bus in 1..plan.buses.len() {
+                    if plan.buses[bus].shared != shared {
+                        continue;
+                    }
+                    let peak = plan.mix_track(bus, frames, self.rate);
+                    if let Some(p) = self.status.tracks.get(bus - 1) {
+                        p.fetch_max(peak.to_bits(), Relaxed);
+                    }
                 }
-                if let Some(p) = self.status.tracks.get(index) {
-                    p.fetch_max(peak.to_bits(), Relaxed);
-                }
-                t.gain.now = t.gain.next;
             }
             plan.run_effects(0, frames, self.rate);
             let master = &mut plan.buses[0];
@@ -421,7 +413,7 @@ impl Renderer {
         mix_clips(plan, 0..frames, frames, *tick, self.rate, Edge::Leaving { level: *level });
         for (index, b) in plan.buses.iter().enumerate() {
             // The master volume is applied to previews later.
-            let gain = if index == 0 { [1.0; 2] } else { b.gain.now };
+            let gain = if index == 0 { [1.0; 2] } else { std::array::from_fn(|s| b.gain.now[s] * b.direct.now[s]) };
             for (o, x) in self.preview.iter_mut().zip(&b.buffer[..frames]) {
                 o[0] += x[0] * gain[0];
                 o[1] += x[1] * gain[1];

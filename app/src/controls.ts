@@ -4,7 +4,7 @@ import { channelColor, INK } from './theme'
 export type Setting = Exclude<keyof Synth, 'wave'>
 type Control = { label: string; min: number; max: number; log?: boolean; show: (v: number) => string }
 
-const percent = (v: number) => `${Math.round(v * 100)}%`
+export const percent = (v: number) => `${Math.round(v * 100)}%`
 const hertz = (v: number) => (v < 1000 ? `${Math.round(v)} Hz` : `${(v / 1000).toFixed(1)} kHz`)
 const seconds = (v: number) => (v < 1 ? `${Math.round(v * 1000)} ms` : `${v.toFixed(1)} s`)
 export const decibels = (gain: number) => (gain < 0.001 ? '−∞ dB' : `${(20 * Math.log10(gain)).toFixed(1)} dB`)
@@ -44,6 +44,8 @@ export function paramText(p: Param, v: number): string {
 const VOLUME: Control = { label: 'volume', min: 0, max: 1.5, show: decibels }
 const PAN: Control = { label: 'pan', min: -1, max: 1, show: panText }
 
+const SEND: Control = { label: 'send', min: 0, max: 1, show: percent }
+
 function effectControl(kind: string, name: string): Control {
   const spec = useStore.getState().effects.find((e) => e.kind === kind)
   const p = spec?.params.find((p) => p.name === name)
@@ -55,10 +57,10 @@ const chains = (p: Project): { track?: Project['mixer']['tracks'][number]; effec
 const ownerOf = (p: Project, effect: number) => chains(p).find((c) => c.effects.some((e) => e.id === effect))?.track
 
 const control = (t: Target): Control =>
-  t.type === 'effect' ? effectControl(t.kind, t.name) : t.type === 'trackPan' ? PAN : t.type === 'synth' ? SETTINGS.flatMap((g) => g.items).find((i) => i.key === t.setting)! : VOLUME
+  t.type === 'effect' ? effectControl(t.kind, t.name) : t.type === 'trackPan' ? PAN : t.type === 'trackSend' ? SEND : t.type === 'synth' ? SETTINGS.flatMap((g) => g.items).find((i) => i.key === t.setting)! : VOLUME
 
 export const sameTarget = (a: Target, b: Target) =>
-  a.type === b.type && (['track', 'channel', 'setting', 'effect', 'name'] as const).every((k) => (a as Record<string, unknown>)[k] === (b as Record<string, unknown>)[k])
+  a.type === b.type && (['track', 'channel', 'setting', 'effect', 'name', 'to'] as const).every((k) => (a as Record<string, unknown>)[k] === (b as Record<string, unknown>)[k])
 
 /** What a control reads at a position from 0 to 1. */
 export function targetText(t: Target, position: number): string {
@@ -68,6 +70,7 @@ export function targetText(t: Target, position: number): string {
 
 export function targetName(p: Project, t: Target): string {
   const owner = t.type === 'master' ? 'Master' : t.type === 'effect' ? (ownerOf(p, t.effect)?.name ?? 'Master') : t.type === 'synth' ? p.channels.find((c) => c.id === t.channel)?.name : p.mixer.tracks.find((x) => x.id === t.track)?.name
+  if (t.type === 'trackSend') return `${owner ?? '?'} to ${p.mixer.tracks.find((x) => x.id === t.to)?.name ?? '?'}`
   return `${owner ?? '?'} ${control(t).label.toLowerCase()}`
 }
 
@@ -77,10 +80,14 @@ export function targetColor(p: Project, t: Target): string {
   return c ? channelColor(c.id) : INK.cream
 }
 
+/** Every pair of a track and a shared effect it can feed. */
+export const feeds = (p: Project) => p.mixer.tracks.filter((t) => !t.shared).flatMap((t) => p.mixer.tracks.filter((s) => s.shared).map((to) => [t, to] as const))
+
 /** Every control that a clip can move. */
 export const allTargets = (p: Project): Target[] => [
   { type: 'master' },
   ...p.mixer.tracks.flatMap((t): Target[] => [{ type: 'trackGain', track: t.id }, { type: 'trackPan', track: t.id }]),
+  ...feeds(p).map(([t, to]): Target => ({ type: 'trackSend', track: t.id, to: to.id })),
   ...p.channels.filter((c) => c.synth).flatMap((c) => SETTINGS.flatMap((g) => g.items.map((i): Target => ({ type: 'synth', channel: c.id, setting: i.key })))),
   ...chains(p).flatMap((c) => c.effects.flatMap((e) => (useStore.getState().effects.find((s) => s.kind === e.kind)?.params ?? [])
     .filter((x) => !x.options.length).map((x): Target => ({ type: 'effect', effect: e.id, kind: e.kind, name: x.name })))),

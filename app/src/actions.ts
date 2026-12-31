@@ -1,8 +1,8 @@
-import { allTargets, targetName } from './controls'
+import { allTargets, feeds, targetName } from './controls'
 import { setTyping } from './keys'
 import { type Action, localActions } from './palette'
 import { PRESETS } from './presets'
-import { call, edit, type Effect, ROOT_PITCH, setRack, type Target, togglePanel, update, useStore, type View } from './store'
+import { addShared, call, edit, type Effect, ROOT_PITCH, setRack, type Target, togglePanel, update, useStore, type View } from './store'
 
 /** What only the app shell can do. */
 export interface Shell {
@@ -71,6 +71,15 @@ export function allActions(view: View, shell: Shell): Action[] {
     chain(t.id, t.name, t.effects)
   }
   chain(null, 'Master', project.mixer.effects)
+  for (const s of effects) add('Mixer', `Add shared effect: ${s.label}`, () => addShared(s))
+  for (const [from, to] of feeds(project)) {
+    const amount = from.sends[to.id] ?? 0
+    add('Mixer', amount ? `Stop sending ${from.name} to ${to.name}` : `Send ${from.name} to ${to.name}`, async () => {
+      await edit({ type: 'setSend', track: from.id, to: to.id, amount: amount ? 0 : 0.25 })
+      setRack(from.id)
+    })
+  }
+  for (const t of project.mixer.tracks) if (t.shared) add('Mixer', `Remove shared ${t.name}`, () => edit({ type: 'removeShared', track: t.id }))
 
   add('Song', 'Add a lane', () => edit({ type: 'addLane' }))
   project.song.lanes.forEach((l, lane) => add('Song', `${l.muted ? 'Unmute' : 'Mute'} ${l.name}`, () => edit({ type: 'setLaneMuted', lane, muted: !l.muted })))
