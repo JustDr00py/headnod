@@ -1,60 +1,72 @@
-import { useEffect, useRef } from 'react'
+import { type ReactNode, useEffect, useRef } from 'react'
 import { type Command, edit, endGesture, type Project } from './store'
-import { onTransport } from './transport'
+import { decibels } from './Sequencer'
+import { channelColor, INK } from './theme'
+import { onTransport, type Transport } from './transport'
+import { Knob } from './ui'
 
-const db = (gain: number) => (gain === 0 ? '−∞' : (20 * Math.log10(gain)).toFixed(1))
+const pan = (v: number) => (Math.abs(v) < 0.01 ? 'Centre' : `${Math.round(Math.abs(v) * 100)}% ${v < 0 ? 'left' : 'right'}`)
 
-export function Slider({ label, value, min, max, reset, onChange, className }: {
-  label: string; value: number; min: number; max: number; reset: number; className?: string; onChange: (v: number) => Command
-}) {
+function Fader({ label, value, reset, onChange }: { label: string; value: number; reset: number; onChange: (v: number) => Command }) {
   return (
-    <input type="range" className={className} aria-label={label} title={`${label} (double-click to reset)`}
-      min={min} max={max} step={0.01} value={value}
-      onChange={(e) => edit(onChange(Number(e.target.value)), true)}
+    <input type="range" className="fader" aria-label={label} aria-valuetext={decibels(value)} title={`${label}: ${decibels(value)}. Double-click to reset.`}
+      min={0} max={1.5} step={0.01} value={value} onChange={(e) => edit(onChange(Number(e.target.value)), true)}
       onPointerUp={endGesture} onKeyUp={endGesture} onDoubleClick={() => edit(onChange(reset))} />
   )
 }
 
-function Meter() {
-  const bars = [useRef<HTMLDivElement>(null), useRef<HTMLDivElement>(null)]
+/** Shows -48 dB to 0 dB. Updates the page directly, so playback never re-renders the mixer. */
+function Meter({ read }: { read: (t: Transport) => number }) {
+  const bar = useRef<HTMLDivElement>(null)
+  const latest = useRef(read)
+  latest.current = read
   useEffect(() => {
-    const level = [0, 0]
-    return onTransport((t) => bars.forEach((bar, s) => {
-      level[s] = Math.max(t.peaks[s]!, level[s]! * 0.9)
-      // Shows -48 dB to 0 dB.
-      const height = Math.min(1, Math.max(0, 1 + (20 * Math.log10(level[s]! + 1e-6)) / 48))
+    let level = 0
+    return onTransport((t) => {
+      level = Math.max(latest.current(t), level * 0.88)
       if (!bar.current) return
-      bar.current.style.transform = `scaleY(${height})`
-      bar.current.classList.toggle('hot', level[s]! >= 1)
-    }))
+      // Covering the unlit part keeps the colours fixed to their levels.
+      bar.current.style.transform = `scaleY(${1 - Math.min(1, Math.max(0, 1 + (20 * Math.log10(level + 1e-6)) / 48))})`
+    })
   }, [])
-  return <div className="meter">{bars.map((r, i) => <div key={i}><div ref={r} /></div>)}</div>
+  return <div className="meter"><div ref={bar} /></div>
+}
+
+function Strip({ name, color, className = '', children }: { name: string; color: string; className?: string; children: ReactNode }) {
+  return <div className={`strip ${className}`} style={{ '--tint': color }}><strong title={name}>{name}</strong>{children}</div>
 }
 
 export function Mixer({ project }: { project: Project }) {
   const { tracks, master_gain } = project.mixer
   return (
     <section className="mixer" aria-label="Mixer">
-      {tracks.map((t) => (
-        <div className="strip" key={t.id}>
-          <strong title={t.name}>{t.name}</strong>
-          <Slider label={`${t.name} pan`} className="pan" value={t.pan} min={-1} max={1} reset={0} onChange={(pan) => ({ type: 'setTrackPan', track: t.id, pan })} />
-          <Slider label={`${t.name} volume`} className="fader" value={t.gain} min={0} max={1.5} reset={1} onChange={(gain) => ({ type: 'setTrackGain', track: t.id, gain })} />
-          <output>{db(t.gain)}</output>
-          <div className="pair">
-            <button className={t.muted ? 'on mute' : ''} aria-pressed={t.muted} title="Mute" onClick={() => edit({ type: 'setTrackMuted', track: t.id, muted: !t.muted })}>M</button>
-            <button className={t.solo ? 'on' : ''} aria-pressed={t.solo} title="Solo" onClick={() => edit({ type: 'setTrackSolo', track: t.id, solo: !t.solo })}>S</button>
-          </div>
-        </div>
-      ))}
-      <div className="strip master">
-        <strong>Master</strong>
-        <div className="masterRow">
-          <Slider label="Master volume" className="fader" value={master_gain} min={0} max={1.5} reset={0.8} onChange={(gain) => ({ type: 'setMasterGain', gain })} />
-          <Meter />
-        </div>
-        <output>{db(master_gain)}</output>
+      <div className="strips">
+        {tracks.map((t, i) => {
+          const source = project.channels.find((c) => c.track === t.id)
+          return (
+            <Strip key={t.id} name={t.name} color={source ? channelColor(source.id) : INK.strong}>
+              <Knob small label={`${t.name} pan`} value={t.pan} min={-1} max={1} reset={0} show={pan} onChange={(pan) => edit({ type: 'setTrackPan', track: t.id, pan }, true)} />
+              <div className="level">
+                <Fader label={`${t.name} volume`} value={t.gain} reset={1} onChange={(gain) => ({ type: 'setTrackGain', track: t.id, gain })} />
+                <Meter read={(s) => s.tracks[i] ?? 0} />
+              </div>
+              <output>{decibels(t.gain).replace(' dB', '')}</output>
+              <div className="pair">
+                <button className={t.muted ? 'mute on' : ''} aria-pressed={t.muted} aria-label={`Mute ${t.name}`} title="Mute" onClick={() => edit({ type: 'setTrackMuted', track: t.id, muted: !t.muted })}>M</button>
+                <button className={t.solo ? 'solo on' : ''} aria-pressed={t.solo} aria-label={`Solo ${t.name}`} title="Solo" onClick={() => edit({ type: 'setTrackSolo', track: t.id, solo: !t.solo })}>S</button>
+              </div>
+            </Strip>
+          )
+        })}
       </div>
+      <Strip name="Master" color={INK.cream} className="master">
+        <div className="level">
+          <Fader label="Master volume" value={master_gain} reset={0.8} onChange={(gain) => ({ type: 'setMasterGain', gain })} />
+          <Meter read={(s) => s.peaks[0]} />
+          <Meter read={(s) => s.peaks[1]} />
+        </div>
+        <output>{decibels(master_gain)}</output>
+      </Strip>
     </section>
   )
 }

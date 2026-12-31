@@ -9,9 +9,9 @@ export function Browser() {
     <aside className="browser" aria-label="Sample browser">
       <header>
         <h2>Sounds</h2>
-        <button onClick={async () => show(await call<Listing | null>('pick_sample_folder'))}>Choose folder</button>
+        <button title="Choose a sample folder" onClick={async () => show(await call<Listing | null>('pick_sample_folder'))}>Choose…</button>
       </header>
-      {!list && <p>Choose a folder of WAV files. Click one to hear it, then press + to add it to your beat.</p>}
+      {!list && <p>Choose a folder of WAV files. Click a sound to hear it, and press + to add it to your beat.</p>}
       {list && (
         <ul>
           {list.parent && <li><button onClick={() => open(list.parent!)}>↑ Up a folder</button></li>}

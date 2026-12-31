@@ -31,14 +31,14 @@ def invoke(name, args=None):
 
 
 def click(label):
-    js("[...document.querySelectorAll('button')].find(b=>b.textContent.includes(arguments[0])).click()", label)
+    js("[...document.querySelectorAll('button')].find(b=>b.textContent.includes(arguments[0])||(b.ariaLabel??'').includes(arguments[0])).click()", label)
     time.sleep(0.3)
 
 
 def drag(points):
     """Presses at the first (step, row) pad, passes through the rest, releases. Offsets are in pixels."""
-    box = js("const r=document.querySelector('.grid canvas').getBoundingClientRect();return [r.x,r.y]")
-    at = lambda p: {"type": "pointerMove", "duration": 40, "x": int(box[0] + p[0] * 30 + p[0] // 4 * 10 + 15), "y": int(box[1] + p[1] * 42 + 21 + (p[2] if len(p) > 2 else 0))}
+    box = js("const c=document.querySelector('.grid canvas'),r=c.getBoundingClientRect();return [r.x,r.y,Number(c.dataset.pad)]")
+    at = lambda p: {"type": "pointerMove", "duration": 40, "x": int(box[0] + p[0] * box[2] + p[0] // 4 * 10 + box[2] / 2), "y": int(box[1] + p[1] * 42 + 21 + (p[2] if len(p) > 2 else 0))}
     moves = [at(points[0]), {"type": "pointerDown", "button": 0}, *map(at, points[1:]), {"type": "pointerUp", "button": 0}]
     call("POST", f"/session/{session}/actions", {"actions": [{"type": "pointer", "id": "mouse", "parameters": {"pointerType": "mouse"}, "actions": moves}]})
     time.sleep(0.3)
@@ -92,6 +92,8 @@ try:
     time.sleep(1)
     session = call("POST", "/session", {"capabilities": {"alwaysMatch": {"webkitgtk:browserOptions": {"binary": str(ROOT / "target/release/openstudio"), "args": []}}}})["sessionId"]
     time.sleep(2)
+    # The panel layout is stored with the user's own settings, so put it back afterwards.
+    layout = js("return localStorage.getItem('panels')")
     invoke("edit", {"command": {"type": "setMasterGain", "gain": 0}, "gesture": False})
 
     drag([(0, 0)])
@@ -143,22 +145,24 @@ try:
     check("a chord is stamped with the last length", melody(KEYS_ROW)[1:], [[1920, p, 720] for p in (60, 63, 67, 70)])
     if len(sys.argv) > 2:
         Path(sys.argv[2]).write_bytes(base64.b64decode(call("GET", f"/session/{session}/screenshot")))
-    click("Steps")
+    click("Beat")
 
-    click("+ Synth")
+    click("Synth")
     synth = lambda: invoke("view")["project"]["channels"][-1]["synth"]
     check("adding a synth opens its controls", js("return document.querySelectorAll('.synth').length"), 1)
     js("""const s=document.querySelector('.synth select');s.value='Pluck';s.dispatchEvent(new Event('change',{bubbles:true}))""")
     time.sleep(0.3)
     check("choosing a preset applies it", [synth()["wave"], synth()["sustain"]], ["saw", 0])
-    js("""const i=document.querySelector('.synth input[aria-label=Cutoff]');
-          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(i,'1');i.dispatchEvent(new Event('input',{bubbles:true}))""")
+    turn = lambda x: call("POST", f"/session/{session}/actions", {"actions": [{"type": "pointer", "id": "mouse", "parameters": {"pointerType": "mouse"}, "actions": x}]})
+    x, y = js("const r=document.querySelector('[role=slider][aria-label=Cutoff]').getBoundingClientRect();return [Math.round(r.x+r.width/2),Math.round(r.y+15)]")
+    turn([{"type": "pointerMove", "duration": 40, "x": x, "y": y}, {"type": "pointerDown", "button": 0},
+          {"type": "pointerMove", "duration": 80, "x": x, "y": max(2, y - 200)}, {"type": "pointerUp", "button": 0}])
     time.sleep(0.3)
-    check("a slider reaches its maximum", synth()["cutoff"], 18000)
+    check("dragging a knob up reaches its maximum", synth()["cutoff"], 18000)
     roll([(10, 60)])
     check("the synth has notes in the roll", len(melody(-1)), 1)
     click("▾")
-    check("the synth panel folds away", js("return document.querySelectorAll('.synth input').length"), 0)
+    check("the synth panel folds away", js("return document.querySelectorAll('.synth [role=slider]').length"), 0)
     click("Undo")
     click("Play with keyboard")
     click("Rec")
@@ -178,8 +182,9 @@ try:
     click("Play with keyboard")
     if len(sys.argv) > 3:
         Path(sys.argv[3]).write_bytes(base64.b64decode(call("GET", f"/session/{session}/screenshot")))
-    click("Steps")
+    click("Beat")
 
+    click("Pattern actions")
     click("Duplicate")
     v = invoke("view")
     check("duplicate makes a second pattern", len(v["project"]["patterns"]), 2)
@@ -215,6 +220,11 @@ try:
         Path(sys.argv[1]).write_bytes(base64.b64decode(call("GET", f"/session/{session}/screenshot")))
 finally:
     if session:
+        try:
+            js("arguments[0]===null?localStorage.removeItem('panels'):localStorage.setItem('panels',arguments[0])", layout)
+            time.sleep(1)
+        except Exception as e:
+            print("could not restore the panel layout:", e)
         try:
             call("DELETE", f"/session/{session}")
         except Exception as e:

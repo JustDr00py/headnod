@@ -48,8 +48,26 @@ export type Command =
   | { type: 'setStep'; pattern: number; channel: number; step: number; velocity: number | null }
   | { type: 'setNotes'; pattern: number; channel: number; notes: Note[] }
 
-export const useStore = create<{ view: View | null; error: string | null; synthOpen: boolean; typing: boolean }>(() => ({
-  view: null, error: null, synthOpen: true, typing: false,
+export interface Panels { browser: boolean; mixer: boolean; synth: boolean }
+
+/** The panel layout from last time. */
+function saved(): Partial<Panels> {
+  try {
+    return JSON.parse(localStorage.getItem('panels') ?? '{}')
+  } catch {
+    return {}
+  }
+}
+
+export function togglePanel(name: keyof Panels) {
+  const panels = { ...useStore.getState().panels }
+  panels[name] = !panels[name]
+  localStorage.setItem('panels', JSON.stringify(panels))
+  useStore.setState({ panels })
+}
+
+export const useStore = create<{ view: View | null; error: string | null; typing: boolean; panels: Panels }>(() => ({
+  view: null, error: null, typing: false, panels: { browser: (globalThis.innerWidth ?? 0) >= 1200, mixer: true, synth: true, ...saved() },
 }))
 
 /** Calls the backend, showing any failure to the user. */

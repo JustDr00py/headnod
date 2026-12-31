@@ -4,9 +4,6 @@ export const BAR = 3840
 export const LANE = 54
 export const RULER = 24
 
-const COLORS = ['#f0c987', '#86c9a5', '#e59a7f', '#8fb8d6', '#c9a3cf', '#c3c77f', '#7fc4c2', '#dba0b0']
-export const colorOf = (pattern: number) => COLORS[pattern % COLORS.length]!
-
 /** How many clips share a pattern. */
 export const uses = (clips: Clip[], pattern: number) => clips.filter((c) => c.pattern === pattern).length
 

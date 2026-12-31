@@ -127,6 +127,7 @@ struct Transport {
     playing: bool,
     song: bool,
     peaks: [f32; 2],
+    tracks: Vec<f32>,
     dropouts: u32,
 }
 
@@ -139,6 +140,7 @@ fn transport(s: Shared) -> Option<Transport> {
         playing: c.status.playing(),
         song: s.song,
         peaks: c.status.take_peaks(),
+        tracks: c.status.take_track_peaks(s.history.project().mixer.tracks.len()),
         dropouts: o.health.xruns.load(std::sync::atomic::Ordering::Relaxed),
     })
 }

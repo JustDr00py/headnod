@@ -1,6 +1,7 @@
 import { type KeyboardEvent, type PointerEvent, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { BAR, clipAt, clipNotes, colorOf, LANE, moveClip, resizeClip, RULER, uses } from './song'
+import { BAR, clipAt, clipNotes, LANE, moveClip, resizeClip, RULER, uses } from './song'
 import { call, type Clip, edit, type Project, STEP, update } from './store'
+import { INK, patternColor } from './theme'
 import { onTransport } from './transport'
 
 const GRIDS: Record<string, number> = { Bar: BAR, '1/2 bar': BAR / 2, Beat: BAR / 4, Step: STEP }
@@ -35,20 +36,20 @@ export function Song({ project, pattern }: { project: Project; pattern: number }
     if (!g || !v) return
     const x = (tick: number) => tick * zoom - v.scrollLeft
     g.setTransform(devicePixelRatio, 0, 0, devicePixelRatio, 0, 0)
-    g.fillStyle = '#182026'
+    g.fillStyle = INK.base
     g.fillRect(0, 0, width, height)
     lanes.forEach((_, i) => {
-      g.fillStyle = i % 2 ? '#1d272d' : '#212c33'
+      g.fillStyle = i % 2 ? INK.well : '#1b2228'
       g.fillRect(0, RULER + i * LANE, width, LANE - 1)
     })
     g.font = '11px system-ui'
     // Label every bar, or every fourth when they are narrow.
     const every = BAR * zoom < 34 ? 4 : 1
     for (let bar = Math.floor(v.scrollLeft / zoom / BAR); x(bar * BAR) < width; bar++) {
-      g.fillStyle = bar % 4 ? '#2c3b44' : '#465a64'
+      g.fillStyle = bar % 4 ? '#28333b' : '#3a4954'
       g.fillRect(x(bar * BAR), 0, 1, height)
       if (bar % every) continue
-      g.fillStyle = '#a9b4b3'
+      g.fillStyle = INK.soft
       g.fillText(String(bar + 1), x(bar * BAR) + 5, 16)
     }
     for (const c of shown) {
@@ -62,9 +63,9 @@ export function Song({ project, pattern }: { project: Project; pattern: number }
       g.beginPath()
       g.roundRect(left, top, wide, LANE - 5, 6)
       g.clip()
-      g.fillStyle = '#2a3840'
+      g.fillStyle = INK.raised
       g.fillRect(left, top, wide, LANE)
-      g.fillStyle = colorOf(c.pattern)
+      g.fillStyle = patternColor(c.pattern)
       g.fillRect(left, top, wide, 16)
       const notes = clipNotes(c, p)
       const pitches = notes.map((n) => n.pitch)
@@ -74,21 +75,21 @@ export function Song({ project, pattern }: { project: Project; pattern: number }
         g.fillRect(left + n.start * zoom, top + 20 + y * (LANE - 30), Math.max(1.5, n.length * zoom - 1), 2.5)
       }
       // Show where the pattern starts again.
-      g.fillStyle = '#18202699'
+      g.fillStyle = '#12171b99'
       for (let t = p.steps * STEP; t < c.length; t += p.steps * STEP) g.fillRect(left + t * zoom, top, 1.5, LANE)
-      g.fillStyle = '#182026'
+      g.fillStyle = INK.base
       const count = uses(clips, c.pattern)
       g.fillText(count > 1 ? `⧉${count}  ${p.name}` : p.name, left + 6, top + 12)
       g.restore()
       if (c.id === chosen) {
-        g.strokeStyle = '#f0e2c4'
+        g.strokeStyle = INK.cream
         g.lineWidth = 2
         g.beginPath()
         g.roundRect(left, top, wide, LANE - 5, 6)
         g.stroke()
       }
     }
-    g.fillStyle = '#f26b4c'
+    g.fillStyle = INK.coral
     g.fillRect(x(playhead.current), 0, 2, height)
   }
   const latest = useRef(draw)
@@ -197,8 +198,8 @@ export function Song({ project, pattern }: { project: Project; pattern: number }
       <div className="arrange">
         <div className="lanes" style={{ paddingTop: RULER }}>
           {lanes.map((l, i) => (
-            <div key={i} style={{ height: LANE }}>
-              <button className={l.muted ? 'lamp off' : 'lamp'} aria-pressed={!l.muted} aria-label={`${l.muted ? 'Unmute' : 'Mute'} ${l.name}`}
+            <div key={i} className={l.muted ? 'muted' : ''} style={{ height: LANE }}>
+              <button className="lamp" aria-pressed={!l.muted} aria-label={`${l.muted ? 'Unmute' : 'Mute'} ${l.name}`}
                 onClick={() => edit({ type: 'setLaneMuted', lane: i, muted: !l.muted })} />
               {l.name}
             </div>
@@ -210,7 +211,7 @@ export function Song({ project, pattern }: { project: Project; pattern: number }
           <div style={{ width: extent * zoom, height: 1 }} />
         </div>
       </div>
-      <p className="hint">Choose a pattern above, then click a lane to place it. Drag to move, drag the right edge to loop it, right-click to remove. Click the bar numbers to jump there.</p>
+      <p className="hint">Click a lane to place the chosen pattern · drag to move · drag the right edge to loop · right-click to remove · click bar numbers to jump</p>
     </section>
   )
 }

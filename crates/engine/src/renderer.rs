@@ -6,6 +6,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 
 const VOICES: usize = 128;
+/// Mixer tracks past this many play but have no meter.
+const METERS: usize = 256;
 const QUEUE: usize = 64;
 /// Fade for a voice that is cut short.
 const FADE_SECONDS: f32 = 0.004;
@@ -29,6 +31,8 @@ pub struct Status {
     position: AtomicU64,
     playing: AtomicBool,
     peaks: [AtomicU32; 2],
+    /// One per mixer track, in order.
+    tracks: Vec<AtomicU32>,
 }
 
 impl Status {
@@ -41,6 +45,13 @@ impl Status {
     /// Highest output level per side since the last call.
     pub fn take_peaks(&self) -> Frame {
         std::array::from_fn(|s| f32::from_bits(self.peaks[s].swap(0, Relaxed)))
+    }
+}
+
+impl Status {
+    /// Highest level of each of the first `count` mixer tracks since the last call.
+    pub fn take_track_peaks(&self, count: usize) -> Vec<f32> {
+        self.tracks.iter().take(count).map(|p| f32::from_bits(p.swap(0, Relaxed))).collect()
     }
 }
 
@@ -135,7 +146,7 @@ pub struct Renderer {
 pub fn new(rate: u32) -> (Controller, Renderer) {
     let (messages, messages_rx) = RingBuffer::new(QUEUE);
     let (garbage, garbage_rx) = RingBuffer::new(QUEUE);
-    let status = Arc::new(Status::default());
+    let status = Arc::new(Status { tracks: (0..METERS).map(|_| AtomicU32::new(0)).collect(), ..Status::default() });
     let renderer = Renderer {
         rate: rate as f64,
         plan: None,
@@ -284,11 +295,17 @@ impl Renderer {
         if let Some(plan) = &mut self.plan {
             let (master, tracks) = plan.buses.split_at_mut(1);
             let master = &mut master[0];
-            for t in tracks {
+            for (index, t) in tracks.iter_mut().enumerate() {
+                let mut peak = 0.0f32;
                 for (i, (m, x)) in master.buffer.iter_mut().zip(&t.buffer[..frames]).enumerate() {
                     let g = t.gain.at(i as f32 / frames as f32);
-                    m[0] += x[0] * g[0];
-                    m[1] += x[1] * g[1];
+                    let y = [x[0] * g[0], x[1] * g[1]];
+                    m[0] += y[0];
+                    m[1] += y[1];
+                    peak = peak.max(y[0].abs()).max(y[1].abs());
+                }
+                if let Some(p) = self.status.tracks.get(index) {
+                    p.fetch_max(peak.to_bits(), Relaxed);
                 }
                 t.gain.now = t.gain.next;
             }

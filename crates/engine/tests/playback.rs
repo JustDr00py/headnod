@@ -215,3 +215,17 @@ fn songs_play_clips_in_place_repeat_them_and_skip_muted_lanes() {
     assert_eq!(onsets(&out), [48_000, 96_000, 144_000]);
     assert!(out.len() >= 192_000, "the song lasts two whole bars");
 }
+
+#[test]
+fn track_meters_follow_their_own_track() {
+    let mut p = clicks(&[0]);
+    p.apply(&AddChannel { name: "Quiet".into(), sample: None }).unwrap();
+    p.apply(&SetTrackGain { track: p.mixer.tracks[0].id, gain: 0.5 }).unwrap();
+    let (mut c, mut r) = new(RATE);
+    c.set_plan(plan(&p, &sample(100))).unwrap();
+    c.play().unwrap();
+    r.process(&mut vec![[0.0; 2]; 4000]);
+    let peaks = c.status.take_track_peaks(2);
+    assert!((peaks[0] - 0.5).abs() < 0.01 && peaks[1] == 0.0, "{peaks:?}");
+    assert_eq!(c.status.take_track_peaks(2), [0.0, 0.0]);
+}

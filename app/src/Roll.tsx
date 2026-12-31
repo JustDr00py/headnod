@@ -2,6 +2,7 @@ import { type KeyboardEvent, type PointerEvent, useEffect, useLayoutEffect, useR
 import { type Edit, type Keys, keyOf, move, NOTE_NAMES, noteAt, pitchName, quantize, remove, repeat, resize, SCALES, setVelocity, STAMPS, stamp } from './roll'
 import { call, type Channel, edit, type Note, type Pattern, STEP } from './store'
 import { SynthPanel } from './SynthPanel'
+import { channelColor, INK } from './theme'
 import { onTransport } from './transport'
 
 const KEYS = 58
@@ -16,8 +17,8 @@ type Drag =
   | { kind: 'velocity'; notes: Note[]; keys: Keys }
   | { kind: 'keys'; pitch: number }
 
-export function Roll({ channels, channel, pattern, onChannel }: {
-  channels: Channel[]; channel: Channel; pattern: Pattern; onChannel: (id: number | null) => void
+export function Roll({ channels, channel, pattern, onChannel, onClose }: {
+  channels: Channel[]; channel: Channel; pattern: Pattern; onChannel: (id: number) => void; onClose: () => void
 }) {
   const view = useRef<HTMLDivElement>(null)
   const canvas = useRef<HTMLCanvasElement>(null)
@@ -66,83 +67,86 @@ export function Roll({ channels, channel, pattern, onChannel }: {
     const y = (pitch: number) => (127 - pitch) * ROW - v.scrollTop
     const inScale = (p: number) => SCALES[scale]!.includes((p - root + 12) % 12)
     g.setTransform(devicePixelRatio, 0, 0, devicePixelRatio, 0, 0)
-    g.fillStyle = '#182026'
+    g.fillStyle = INK.base
     g.fillRect(0, 0, w, h)
 
     const top = 127 - Math.floor(v.scrollTop / ROW)
     const low = Math.max(0, top - Math.ceil(bottom / ROW))
     for (let p = low; p <= top; p++) {
-      g.fillStyle = (p - root + 12) % 12 === 0 ? '#2b4a45' : inScale(p) ? '#24323a' : '#1b242a'
+      g.fillStyle = (p - root + 12) % 12 === 0 ? '#263a3a' : inScale(p) ? '#1f282e' : '#171d22'
       g.fillRect(KEYS, y(p), w, ROW - 1)
     }
     // Grid lines closer than 6 pixels would only add noise.
     const line = Math.max(snap, STEP / 2) * zoom >= 6 ? Math.max(snap, STEP / 2) : 960
     for (let t = Math.floor(v.scrollLeft / zoom / line) * line; t <= length && x(t) < w; t += line) {
-      g.fillStyle = t % 3840 === 0 ? '#6b7f88' : t % 960 === 0 ? '#465a64' : '#2c3b44'
+      g.fillStyle = t % 3840 === 0 ? '#566873' : t % 960 === 0 ? '#3a4954' : '#28333b'
       g.fillRect(x(t), 0, 1, h)
     }
 
     const bar = (n: Note) => g.roundRect(x(n.start) + 0.5, y(n.pitch) + 0.5, Math.max(3, n.length * zoom - 1.5), ROW - 2, 3)
     if (ghosts) {
-      g.fillStyle = '#86c9a540'
-      g.beginPath()
-      for (const c of channels) if (c.id !== channel.id) for (const n of pattern.notes[c.id] ?? []) bar(n)
-      g.fill()
+      for (const c of channels) {
+        if (c.id === channel.id) continue
+        g.fillStyle = `${channelColor(c.id)}38`
+        g.beginPath()
+        for (const n of pattern.notes[c.id] ?? []) bar(n)
+        g.fill()
+      }
     }
     for (const n of notes) {
       const chosen = keys.has(keyOf(n))
       g.globalAlpha = 0.45 + 0.55 * n.velocity
-      g.fillStyle = chosen ? '#f26b4c' : '#f0e2c4'
+      g.fillStyle = chosen ? INK.cream : channelColor(channel.id)
       g.beginPath()
       bar(n)
       g.fill()
       g.globalAlpha = 1
       if (n.length * zoom > 26) {
-        g.fillStyle = '#182026'
+        g.fillStyle = INK.base
         g.font = '10px system-ui'
         g.fillText(pitchName(n.pitch), x(n.start) + 5, y(n.pitch) + 11.5)
       }
     }
     // Anything past the end of the pattern does not play.
-    g.fillStyle = '#11171bcc'
+    g.fillStyle = '#0d1114cc'
     g.fillRect(x(length), 0, w, h)
 
     const d = drag.current
     if (d?.kind === 'box') {
-      g.fillStyle = '#86c9a530'
-      g.strokeStyle = '#86c9a5'
+      g.fillStyle = '#7fd1a830'
+      g.strokeStyle = INK.mint
       const [a, b] = [Math.max(d.pitch, d.toPitch), Math.min(d.pitch, d.toPitch)]
       const box = [x(Math.min(d.tick, d.toTick)), y(a), Math.abs(d.toTick - d.tick) * zoom, (a - b + 1) * ROW] as const
       g.fillRect(...box)
       g.strokeRect(...box)
     }
 
-    g.fillStyle = '#1f2a31'
+    g.fillStyle = INK.panel
     g.fillRect(0, bottom, w, LANE)
-    g.fillStyle = '#34454f'
+    g.fillStyle = INK.line
     g.fillRect(0, bottom, w, 1)
     for (const n of notes) {
-      g.fillStyle = keys.has(keyOf(n)) ? '#f26b4c' : '#f0e2c4'
+      g.fillStyle = keys.has(keyOf(n)) ? INK.cream : channelColor(channel.id)
       const tall = n.velocity * (LANE - 10)
       g.fillRect(x(n.start) + 1, h - tall, 5, tall)
     }
     if (playhead.current !== null) {
-      g.fillStyle = '#f26b4c'
+      g.fillStyle = INK.coral
       g.fillRect(x(playhead.current), 0, 2, h)
     }
 
     for (let p = low; p <= top; p++) {
-      g.fillStyle = NOTE_NAMES[p % 12]!.includes('♯') ? '#2e3f48' : '#d9ccb0'
+      g.fillStyle = NOTE_NAMES[p % 12]!.includes('♯') ? '#2a343c' : '#cfc6b2'
       g.fillRect(0, y(p), KEYS - 3, ROW - 1)
       if (p % 12 === 0 || p % 12 === root) {
-        g.fillStyle = NOTE_NAMES[p % 12]!.includes('♯') ? '#f0e2c4' : '#182026'
+        g.fillStyle = NOTE_NAMES[p % 12]!.includes('♯') ? INK.cream : INK.base
         g.font = '10px system-ui'
         g.fillText(pitchName(p), 6, y(p) + 11.5)
       }
     }
-    g.fillStyle = '#1f2a31'
+    g.fillStyle = INK.panel
     g.fillRect(0, bottom + 1, KEYS - 3, LANE)
-    g.fillStyle = '#a9b4b3'
+    g.fillStyle = INK.soft
     g.font = '11px system-ui'
     g.fillText('Velocity', 6, bottom + 18)
   }
@@ -322,7 +326,7 @@ export function Roll({ channels, channel, pattern, onChannel }: {
     const action = e.ctrlKey
       ? { a: () => setKeys(new Set(notes.map(keyOf))), d: doRepeat }[key]
       : {
-          delete: doDelete, backspace: doDelete, q: doQuantize, escape: () => (keys.size ? setKeys(new Set()) : onChannel(null)),
+          delete: doDelete, backspace: doDelete, q: doQuantize, escape: () => (keys.size ? setKeys(new Set()) : onClose()),
           arrowleft: () => nudge(-snap, 0), arrowright: () => nudge(snap, 0),
           arrowup: () => nudge(0, e.shiftKey ? 12 : 1), arrowdown: () => nudge(0, e.shiftKey ? -12 : -1),
         }[key]
@@ -337,9 +341,8 @@ export function Roll({ channels, channel, pattern, onChannel }: {
   return (
     <section className="roll" aria-label="Piano roll">
       <div className="tools">
-        <button onClick={() => onChannel(null)}>← Steps</button>
-        <label>Sound
-          <select value={channel.id} onChange={(e) => onChannel(Number(e.target.value))}>
+        <label>
+          <select aria-label="Sound" value={channel.id} onChange={(e) => onChannel(Number(e.target.value))}>
             {channels.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
           </select>
         </label>
@@ -350,7 +353,7 @@ export function Roll({ channels, channel, pattern, onChannel }: {
         <button className={ghosts ? 'on' : ''} aria-pressed={ghosts} title="Show other sounds' notes" onClick={() => setGhosts(!ghosts)}>Ghosts</button>
         <button disabled={snap === 1} title="Snap selected notes, or all of them, to the grid (Q)" onClick={doQuantize}>Quantize</button>
         <button title="Repeat selected notes, or all of them (Ctrl+D)" onClick={doRepeat}>Repeat</button>
-        <button disabled={!keys.size} title="Delete selected notes (Delete)" onClick={doDelete}>Delete notes</button>
+        <button disabled={!keys.size} title="Delete selected notes (Delete)" onClick={doDelete}>Delete</button>
       </div>
       {channel.synth && <SynthPanel channel={channel.id} synth={channel.synth} />}
       <div className="rollView" ref={view} tabIndex={0} aria-label={`${channel.name} notes`} data-zoom={zoom} onScroll={draw} onKeyDown={onKey}>
@@ -359,7 +362,7 @@ export function Roll({ channels, channel, pattern, onChannel }: {
         {/* Gives the scrollbars their range; the canvas only ever covers what is visible. */}
         <div style={{ width: KEYS + length * zoom + 120, height: 128 * ROW + LANE - size.height, minHeight: 0 }} />
       </div>
-      <p className="hint">Click to draw, drag to move, drag the right edge to resize, right-click to delete. Shift-drag selects. Ctrl+scroll zooms.</p>
+      <p className="hint">Click to draw · drag to move · drag the right edge to resize · right-click to delete · Shift-drag to select · Ctrl+scroll to zoom</p>
     </section>
   )
 }
