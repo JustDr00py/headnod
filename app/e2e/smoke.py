@@ -818,7 +818,8 @@ try:
     spin("Loop start", 30)
     spin("Loop tuning", -30)
     shape = stack()[0]["shape"]
-    check("each has its own start and tuning", [0.02 < shape["delay"] < 0.1, -24 < shape["tune"] < -4, row(song(), "Snare")["shape"]["delay"]], [True, True, 0])
+    moved = 0.02 < shape["delay"] < 0.1 and -24 < shape["tune"] < -4
+    check("each has its own start and tuning", [moved or shape, row(song(), "Snare")["shape"]["delay"]], [True, 0])
     if len(sys.argv) > 17:
         Path(sys.argv[17]).write_bytes(base64.b64decode(call("GET", f"/session/{session}/screenshot")))
     for layer in (None, 0, 1):
