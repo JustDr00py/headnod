@@ -1,5 +1,5 @@
 [package]
-name = "openstudio"
+name = "headnod"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

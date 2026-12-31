@@ -8,8 +8,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 PORT = 4455
-# Set OPENSTUDIO_BIN to test a packaged copy.
-BINARY = os.environ.get("OPENSTUDIO_BIN", str(ROOT / "target/release/openstudio"))
+# Set HEADNOD_BIN to test a packaged copy.
+BINARY = os.environ.get("HEADNOD_BIN", str(ROOT / "target/release/headnod"))
 data = tempfile.mkdtemp(prefix="smoke-data-")
 # All sound goes to a temporary virtual device, which the recording test also listens to. Neither the
 # speakers nor the microphone are used.
@@ -22,7 +22,7 @@ voice_module = subprocess.run(["pactl", "load-module", "module-null-sink", "medi
 # The app's own settings send its sound there. This has to be written before it starts.
 Path(data, "sound.json").write_text(json.dumps({"output": f"pipewire:{sink}", "buffer": 256}))
 players = []
-driver = subprocess.Popen(["WebKitWebDriver", f"--port={PORT}"], env={**os.environ, "OPENSTUDIO_DATA": data, "TAURI_AUTOMATION": "true", "TAURI_WEBVIEW_AUTOMATION": "true"})
+driver = subprocess.Popen(["WebKitWebDriver", f"--port={PORT}"], env={**os.environ, "HEADNOD_DATA": data, "TAURI_AUTOMATION": "true", "TAURI_WEBVIEW_AUTOMATION": "true"})
 session = None
 folder = None
 
@@ -49,7 +49,7 @@ def crash():
     """Kills the app this test started, giving it no chance to tidy up."""
     global session
     for pid in subprocess.run(["pgrep", "-P", str(driver.pid)], capture_output=True, text=True).stdout.split():
-        if os.path.basename(os.readlink(f"/proc/{pid}/exe")) == "openstudio":
+        if os.path.basename(os.readlink(f"/proc/{pid}/exe")) == "headnod":
             os.kill(int(pid), signal.SIGKILL)
             break
     else:
@@ -625,7 +625,7 @@ try:
         for line in subprocess.run(["pw-link", "-l"], capture_output=True, text=True).stdout.splitlines():
             if not line.startswith(" "):
                 port = line
-            elif "alsa_playback.openstudio:" in line and port.split(":")[0] in (sink, other):
+            elif "alsa_playback.headnod:" in line and port.split(":")[0] in (sink, other):
                 found.add(port.split(":")[0])
         return found
     invoke("set_input", {"id": f"pulseaudio:{voice}"})

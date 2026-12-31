@@ -15,7 +15,7 @@ use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 
-const APP_NAME: &str = "OpenStudio";
+const APP_NAME: &str = "Headnod";
 /// The most work a crash can lose.
 const AUTOSAVE: Duration = Duration::from_secs(2);
 /// Where unsaved work is stored. Empty in benchmarks and while closing. Lock it before the session.
@@ -524,8 +524,11 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .setup(move |app| {
             // Tests use their own folder, to stay away from the user's work and settings.
-            let test_data = std::env::var_os("OPENSTUDIO_DATA").map(PathBuf::from);
-            let data = if bench { None } else { Some(test_data.clone().map_or_else(|| app.path().app_data_dir(), Ok)?) };
+            let test_data = std::env::var_os("HEADNOD_DATA").map(PathBuf::from);
+            // Not Tauri's own choice of folder, which would change with the app's identifier.
+            let usual = || app.path().data_dir().map(|d| d.join("headnod"));
+            let data = if bench { None } else { Some(test_data.map_or_else(usual, Ok)?) };
+            let window_data = data.as_ref().map(|d| d.join("window"));
             let sound_file = data.as_ref().map(|d| d.join("sound.json"));
             let mut session = Session::new(bench, bench || demo, sound_file.as_deref().map(Sound::load).unwrap_or_default())?;
             if let Some(path) = std::env::args_os().skip(1).find(|a| !a.to_string_lossy().starts_with('-')) {
@@ -553,9 +556,10 @@ fn main() {
             let page = if empty { "index.html#bench-empty" } else if bench { "index.html#bench" } else { "index.html" };
             let mut window = WebviewWindowBuilder::new(app, "main", WebviewUrl::App(page.into()))
                 .title(APP_NAME).inner_size(1280.0, 800.0).min_inner_size(900.0, 560.0);
-            if let Some(data) = test_data {
-                window = window.data_directory(data.join("window"));
-            }
+            window = match window_data {
+                Some(folder) => window.data_directory(folder),
+                None => window.incognito(true),
+            };
             window.build()?;
             let (keys, names) = (app.handle().clone(), app.handle().clone());
             midi::listen(

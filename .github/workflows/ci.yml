@@ -17,4 +17,4 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y libasound2-dev libdbus-1-dev libwebkit2gtk-4.1-dev librsvg2-dev libayatana-appindicator3-dev libxdo-dev
       - run: npm ci && npm test && npm run build
         working-directory: app
-      - run: cargo clippy -p openstudio --all-targets -- -D warnings
+      - run: cargo clippy -p headnod --all-targets -- -D warnings

@@ -1,7 +1,7 @@
-# OpenStudio (working title)
+# Headnod
 
 An open-source beat-making studio for Linux, with a Rust audio engine. It has its own design, instruments
-and sounds. The name will change before release, because another open-source project already uses it.
+and sounds.
 
 **Working now:** step sequencer, piano roll, synth, MIDI and computer-keyboard recording, a synthesized boom bap
 kit, WAV browser, song arrangement with audio clips and automation, auto-routed mixer with eight effects and shared reverb and delay, WAV export of the
@@ -13,20 +13,20 @@ A crash loses at most the last moments of a recording in progress.
 Hearing yourself while recording, plain or through any mixer track.
 A choice of sound output and buffer size.
 An AppImage, which runs on most Linux systems without installing anything.
-**Next:** a Flatpak and the final name.
+**Next:** a Flatpak.
 
 ## Build and run
 
 Install [Tauri's Linux prerequisites](https://v2.tauri.app/start/prerequisites/), Rust and Node, then:
 
     cd app && npm install && npm run build && cd ..
-    cargo run --release -p openstudio --features tauri/custom-protocol -- --demo
+    cargo run --release -p headnod --features tauri/custom-protocol -- --demo
 
 ## Package
 
     packaging/build-appimage.sh      # needs podman; writes dist/*.AppImage
 
-It builds inside Ubuntu 22.04, so the result also runs on older systems. To test it, set `OPENSTUDIO_BIN` for
+It builds inside Ubuntu 22.04, so the result also runs on older systems. To test it, set `HEADNOD_BIN` for
 `smoke.py` to its path, and use the `WebKitWebDriver` from Ubuntu's `webkit2gtk-driver`, because the versions have to match.
 
 ## Checks
@@ -35,6 +35,6 @@ It builds inside Ubuntu 22.04, so the result also runs on older systems. To test
     (cd app && npm test)             # interface logic
     python3 -I app/e2e/smoke.py      # drives the built app (needs WebKitWebDriver and pactl)
     cargo run --release -p cli -- check-audio   # also builds what smoke.py needs
-    target/release/openstudio --bench
+    target/release/headnod --bench
 
 Project files are described in [docs/project-format.md](docs/project-format.md). Licence: GPL-3.0-or-later.
