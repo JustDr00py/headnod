@@ -1,6 +1,6 @@
 """Drives the real app through WebKitWebDriver: painting, velocity, undo, playback, patterns, crash recovery.
 
-Usage: python3 -I app/e2e/smoke.py [steps.png] [roll.png] [synth.png] [song.png] [audio.png] [effects.png] [recover.png] [versions.png] [palette.png] [shared.png] [record.png] [takes.png] [hear.png] [sound.png] [drop.png]
+Usage: python3 -I app/e2e/smoke.py [steps.png] [roll.png] [synth.png] [song.png] [audio.png] [effects.png] [recover.png] [versions.png] [palette.png] [shared.png] [record.png] [takes.png] [hear.png] [sound.png] [drop.png] [layer.png] [layers.png]
 (build the app first, and the cli package for its demo project; plays silently)
 """
 import base64, json, math, os, signal, struct, subprocess, shutil, sys, tempfile, time, urllib.request, wave
@@ -469,7 +469,7 @@ try:
     channel = next(c for c in song()["channels"] if c["id"] == take["audio"]["channel"])
     check("the take is on the song where it was recorded", [channel["name"], take["start"] / 3840, take["audio"]["fit"], 4 < take["audio"]["seconds"] < 6.5], ["Recording 1", 12, None, True])
     # The metronome was recorded back, so its first click shows how well the take lines up.
-    shape = invoke("waveform", {"hash": channel["sample"]["hash"]})
+    shape = invoke("waveform", {"hash": channel["sample"]["hash"]})["levels"]
     first = next(i for i, x in enumerate(shape) if x > 0.05) / len(shape) * take["audio"]["seconds"]
     check("it lines up with the beat", first < 0.005, True)
     check("the playhead goes back to its start", invoke("transport")["position"] / 3840, 12)
@@ -490,7 +490,7 @@ try:
     comp = lambda: next(c for c in song()["song"]["clips"] if (c.get("audio") or {}).get("takes"))
     takes = lambda: [[round(p["from"], 2), p["take"]] for p in comp()["audio"]["takes"]["parts"]]
     check("each pass is a take, and the last whole one plays", [comp()["start"] / 3840, comp()["length"] / 3840, comp()["audio"]["takes"]["count"], takes()], [15, 2, 3, [[0, 1]]])
-    shape = invoke("waveform", {"hash": next(c for c in song()["channels"] if c["id"] == comp()["audio"]["channel"])["sample"]["hash"]})
+    shape = invoke("waveform", {"hash": next(c for c in song()["channels"] if c["id"] == comp()["audio"]["channel"])["sample"]["hash"]})["levels"]
     each = len(shape) / comp()["audio"]["seconds"]
     late = [next(i for i in range(int(t * 2 * each) + (0 if t == 0 else -20), len(shape)) if shape[i] > 0.05) / each - t * 2 for t in range(3)]
     check("every take lines up with the beat", all(abs(x) < 0.015 for x in late), True)
@@ -540,7 +540,7 @@ try:
     sound = clips[0]["audio"]
     check("at most the last moments are missing", 4.5 < sound["seconds"] < 7.5, True)
     print("     recovered", round(sound["seconds"], 1), "of about 7 seconds")
-    shape = invoke("waveform", {"hash": next(c for c in song()["channels"] if c["id"] == sound["channel"])["sample"]["hash"]})
+    shape = invoke("waveform", {"hash": next(c for c in song()["channels"] if c["id"] == sound["channel"])["sample"]["hash"]})["levels"]
     first = next(i for i, x in enumerate(shape) if x > 0.05) / len(shape) * sound["seconds"]
     check("and it still lines up with the beat", first < 0.005, True)
     crash()
@@ -615,7 +615,7 @@ try:
     invoke("stop")
     new = song()["channels"][-1]
     check("a recording goes on the track it was heard through", [new["track"], len(tracks())], [tracks()[at]["id"], count])
-    shape = invoke("waveform", {"hash": new["sample"]["hash"]})
+    shape = invoke("waveform", {"hash": new["sample"]["hash"]})["levels"]
     check("the recording has none of the reverb", sum(x < 0.002 for x in shape) / len(shape) > 0.6, True)
     invoke("set_input", {"id": None})
     check("closing the input stops it", [invoke("view")["hear"], invoke("transport")["delay"]], [None, None])
@@ -662,6 +662,38 @@ try:
     time.sleep(0.3)
     check("other files are refused with a reason", ["Only WAV" in js("return document.querySelector('.error')?.textContent ?? ''"), song() == whole], [True, True])
     js("document.querySelector('.error button').click()")
+    # Layers.
+    file = js("const r=document.querySelector('[data-file]').getBoundingClientRect();return [r.x+20,r.y+8]")
+    right = js("const g=document.querySelector('.grid').getBoundingClientRect();return g.right-60")
+    y = at_row(snare)[1]
+    call("POST", f"/session/{session}/actions", {"actions": [{"type": "pointer", "id": "mouse", "parameters": {"pointerType": "mouse"}, "actions": [go(*file), press_, go(file[0] + 30, file[1] + 30), go(right, y)]}]})
+    time.sleep(0.3)
+    check("the right half of a row adds a layer", [js("return document.querySelector('.dragged small').textContent"), js("return document.querySelector('.rowTarget .on').textContent")], ["Layer on Snare", "Layer on top"])
+    if len(sys.argv) > 16:
+        Path(sys.argv[16]).write_bytes(base64.b64decode(call("GET", f"/session/{session}/screenshot")))
+    mouse([lift])
+    time.sleep(0.4)
+    stack = lambda: row(song(), "Snare")["layers"]
+    check("dropping it there keeps the sound and stacks the new one", [kinds(), [l["sample"]["name"] for l in stack()]], [was, ["Loop"]])
+    check("the layers open", js("return [...document.querySelectorAll('.layer .sound')].map((b)=>b.textContent)"), ["Snare", "Loop"])
+    drawn = "const c=document.querySelectorAll('.layer canvas')[1],d=c.getContext('2d').getImageData(0,0,c.width,c.height).data;let n=0;for(let i=3;i<d.length;i+=4)n+=d[i]>0;return n>200"
+    check("with their waves drawn", js(drawn), True)
+    spin = lambda label, y: (lambda b: mouse([go(b[0], b[1]), press_, go(b[0], b[1] - y), lift]))(js("const r=document.querySelector(`.layer [aria-label=\"${arguments[0]}\"]`).getBoundingClientRect();return [r.x+r.width/2,r.y+12]", label))
+    spin("Loop start", 30)
+    spin("Loop tuning", -30)
+    shape = stack()[0]["shape"]
+    check("each has its own start and tuning", [0.02 < shape["delay"] < 0.1, -24 < shape["tune"] < -4, row(song(), "Snare")["shape"]["delay"]], [True, True, 0])
+    if len(sys.argv) > 17:
+        Path(sys.argv[17]).write_bytes(base64.b64decode(call("GET", f"/session/{session}/screenshot")))
+    for layer in (None, 0, 1):
+        invoke("preview_channel", {"channel": before["id"], "pitch": 60, "layer": layer})
+    js("document.querySelectorAll('.layer [aria-label^=Remove]')[0].click()")
+    time.sleep(0.4)
+    left = row(song(), "Snare")
+    check("removing the first leaves the other", [left["sample"]["name"], left["shape"] == shape, left["layers"]], ["Loop", True, []])
+    for _ in range(4):
+        invoke("undo")
+    check("each step can be undone", song() == whole, True)
     # Sound settings. A second virtual output stands in for a pair of headphones.
     other = f"other{os.getpid()}"
     extra.append(subprocess.run(["pactl", "load-module", "module-null-sink", f"sink_name={other}"], capture_output=True, text=True, check=True).stdout.strip())

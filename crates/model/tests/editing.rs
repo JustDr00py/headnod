@@ -415,3 +415,47 @@ fn replacing_a_sound_keeps_everything_else() {
     assert_eq!(p.track(track).unwrap().name, "Bass");
     assert!(p.apply(&Command::ReplaceSound { channel: 999, name: "x".into(), sample }).is_err());
 }
+
+#[test]
+fn sounds_can_be_layered() {
+    let mut p = Project::default();
+    let sample = |s: &str| SampleRef { hash: s.into(), name: s.into() };
+    p.apply(&Command::AddChannel { name: "Kick".into(), sample: Some(sample("deep")) }).unwrap();
+    let channel = p.channels[0].id;
+    let names = |p: &Project| p.channels[0].samples().map(|(s, _)| s.name.clone()).collect::<Vec<_>>();
+    assert!(p.apply(&Command::RemoveLayer { channel, layer: 0 }).is_err(), "a row keeps its only sound");
+    p.apply(&Command::AddLayer { channel, sample: sample("click") }).unwrap();
+    p.apply(&Command::AddLayer { channel, sample: sample("air") }).unwrap();
+    let shape = Shape { gain: 0.5, tune: 3.0, delay: 0.01, muted: false };
+    p.apply(&Command::SetLayer { channel, layer: 1, shape }).unwrap();
+    assert_eq!(p.channels[0].layers[0].shape, shape);
+    for bad in [Shape { gain: 3.0, ..shape }, Shape { tune: f32::NAN, ..shape }, Shape { delay: 1.0, ..shape }] {
+        assert!(p.apply(&Command::SetLayer { channel, layer: 1, shape: bad }).is_err());
+    }
+    assert!(p.apply(&Command::SetLayer { channel, layer: 3, shape }).is_err());
+    assert!(p.apply(&Command::RemoveLayer { channel, layer: 3 }).is_err());
+
+    // Without the first, the next takes its place, with its own settings.
+    p.apply(&Command::RemoveLayer { channel, layer: 0 }).unwrap();
+    assert_eq!((names(&p), p.channels[0].shape), (vec!["click".into(), "air".into()], shape));
+    p.apply(&Command::RemoveLayer { channel, layer: 1 }).unwrap();
+    assert_eq!(names(&p), ["click"]);
+
+    for _ in 1..MAX_LAYERS {
+        p.apply(&Command::AddLayer { channel, sample: sample("more") }).unwrap();
+    }
+    assert!(p.apply(&Command::AddLayer { channel, sample: sample("more") }).is_err());
+    p.apply(&Command::ReplaceSound { channel, name: "New".into(), sample: sample("new") }).unwrap();
+    assert_eq!((names(&p), p.channels[0].shape), (vec!["new".into()], Shape::default()));
+
+    // Synths have no samples to stack on.
+    p.apply(&Command::AddSynth { name: "Bass".into(), synth: Default::default() }).unwrap();
+    assert!(p.apply(&Command::AddLayer { channel: p.channels[1].id, sample: sample("x") }).is_err());
+
+    // Projects from before layers still load.
+    let mut old = serde_json::to_value(&p).unwrap();
+    for c in old["channels"].as_array_mut().unwrap() {
+        c.as_object_mut().unwrap().retain(|k, _| k != "shape" && k != "layers");
+    }
+    assert_eq!(serde_json::from_value::<Project>(old).unwrap(), p);
+}

@@ -24,6 +24,12 @@ pub enum Command {
     SetChannelSample { channel: Id, sample: Option<SampleRef> },
     /// Changes what a channel plays, and its name to match. Its notes, level and effects stay.
     ReplaceSound { channel: Id, name: String, sample: SampleRef },
+    /// Stacks another sample on a channel.
+    AddLayer { channel: Id, sample: SampleRef },
+    /// Layer 0 is the channel's own sample.
+    SetLayer { channel: Id, layer: usize, shape: Shape },
+    /// Removing layer 0 puts the next one in its place.
+    RemoveLayer { channel: Id, layer: usize },
     SetChannelGain { channel: Id, gain: f32 },
     SetChannelPan { channel: Id, pan: f32 },
     SetChannelMuted { channel: Id, muted: bool },
@@ -91,6 +97,8 @@ pub enum EditError {
     Range(&'static str),
     #[error("a project needs at least one pattern")]
     LastPattern,
+    #[error("a sound can have at most {} layers", MAX_LAYERS)]
+    Layers,
     #[error("only audio clips can be split")]
     NotAudio,
 }
@@ -139,7 +147,7 @@ impl Project {
         let (id, track) = (self.new_id(), self.new_id());
         self.mixer.tracks.push(Track { id: track, name: name.into(), gain: 1.0, pan: 0.0, muted: false, solo: false, ..Track::default() });
         self.channels.push(Channel {
-            id, name: name.into(), sample, synth, gain: CHANNEL_GAIN, pan: 0.0, muted: false, timeline: false, track: Some(track),
+            id, name: name.into(), sample, shape: Shape::default(), layers: vec![], synth, gain: CHANNEL_GAIN, pan: 0.0, muted: false, timeline: false, track: Some(track),
         });
         id
     }
@@ -192,7 +200,7 @@ impl Project {
                 if c.timeline {
                     return Err(EditError::Range("sound"));
                 }
-                (c.sample, c.synth) = (Some(sample.clone()), None);
+                (c.sample, c.synth, c.shape, c.layers) = (Some(sample.clone()), None, Shape::default(), vec![]);
                 let old = std::mem::replace(&mut c.name, name.clone());
                 let track = c.track;
                 // A mixer track is renamed too, unless the user named it or other sounds use it.
@@ -203,6 +211,35 @@ impl Project {
                 }
                 // A synth's settings may have been automated.
                 self.prune();
+            }
+            AddLayer { channel, sample } => {
+                let c = self.channel_mut(*channel)?;
+                if c.timeline || c.synth.is_some() || c.sample.is_none() {
+                    return Err(EditError::Range("sound"));
+                }
+                if c.layers.len() + 1 >= MAX_LAYERS {
+                    return Err(EditError::Layers);
+                }
+                c.layers.push(Layer { sample: sample.clone(), shape: Shape::default() });
+            }
+            SetLayer { channel, layer, shape } => {
+                let shape = shape.check()?;
+                let c = self.channel_mut(*channel)?;
+                let place = match layer {
+                    0 => &mut c.shape,
+                    n => &mut c.layers.get_mut(n - 1).ok_or(EditError::Range("layer"))?.shape,
+                };
+                *place = shape;
+            }
+            RemoveLayer { channel, layer } => {
+                let c = self.channel_mut(*channel)?;
+                if *layer > c.layers.len() || c.layers.is_empty() {
+                    return Err(EditError::Range("layer"));
+                }
+                let gone = c.layers.remove(layer.saturating_sub(1));
+                if *layer == 0 {
+                    (c.sample, c.shape) = (Some(gone.sample), gone.shape);
+                }
             }
             SetChannelGain { channel, gain } => {
                 self.channel_mut(*channel)?.gain = check(*gain, 0.0, 2.0, "gain")?

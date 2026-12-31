@@ -14,6 +14,10 @@ linear, pan runs from -1 to 1, and velocity from 0 to 1.
 A channel with `synth` settings plays the built-in synth instead of its sample. Files without that field still
 load.
 
+A channel can play several samples on every note: its own `sample`, played by `shape`, and `layers`, each with a
+`sample` and a `shape`. A shape has a `gain`, a `tune` in semitones, a `delay` in seconds, and `muted`. A negative
+delay skips that much of the sample's start. Audio clips ignore all of this.
+
 `song` holds lanes and clips. A clip lasts `length` ticks from `start` and has one of:
 
 - `pattern`: the pattern it plays, repeated to fill the clip. Clips with the same pattern share its notes.

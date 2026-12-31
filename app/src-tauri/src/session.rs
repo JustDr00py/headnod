@@ -218,7 +218,7 @@ impl Session {
 
     pub fn view(&mut self) -> View {
         self.revision += 1;
-        let refs = self.history.project().channels.iter().filter_map(|c| c.sample.as_ref());
+        let refs = self.history.project().channels.iter().flat_map(|c| c.samples()).map(|(r, _)| r);
         let missing = refs.filter(|r| self.bank.get(&r.hash).is_none()).map(|r| r.name.clone()).collect();
         View {
             project: self.history.project().clone(),
@@ -531,15 +531,23 @@ impl Session {
         Some((t.id, Recording { rate: input.rate(), skip, start: t.start, pass: t.pass }, frames))
     }
 
-    pub fn preview_channel(&mut self, channel: Id, pitch: u8) -> Result<(), String> {
-        if let Some(s) = self.history.project().channel(channel).and_then(|c| c.synth) {
+    /// Plays a channel, or just one of its layers, even if that is muted.
+    pub fn preview_channel(&mut self, channel: Id, pitch: u8, layer: Option<usize>) -> Result<(), String> {
+        let mut channel = self.history.project().channel(channel).cloned().ok_or("That sound is gone.")?;
+        if let Some(s) = channel.synth {
             return self.audio()?.preview_synth(s, pitch).map_err(|e| e.to_string());
         }
-        let sample = self.history.project().channel(channel).and_then(|c| c.sample.as_ref()).and_then(|r| self.bank.get(&r.hash));
-        match sample {
-            Some(s) => self.audio()?.preview(s, pitch).map_err(|e| e.to_string()),
-            None => Err("This channel has no sound loaded.".into()),
+        if let Some(layer) = layer {
+            channel.shape.muted = layer != 0;
+            for (i, l) in channel.layers.iter_mut().enumerate() {
+                l.shape.muted = layer != i + 1;
+            }
         }
+        if channel.samples().all(|(r, _)| self.bank.get(&r.hash).is_none()) {
+            return Err("This channel has no sound loaded.".into());
+        }
+        let layers = engine::layers(&channel, |h| self.bank.get(h));
+        self.audio()?.preview_layers(layers, pitch).map_err(|e| e.to_string())
     }
 
     pub fn preview(&mut self, path: &Path, sample: dsp::Sample) -> Result<(), String> {
@@ -563,6 +571,12 @@ impl Session {
         self.edit(Command::ReplaceSound { channel, name, sample }, false)
     }
 
+    /// Stacks a file on what a channel already plays.
+    pub fn add_layer(&mut self, channel: Id, path: &Path, sample: dsp::Sample) -> Result<View, String> {
+        let sample = self.bank.add(&file_name(path), sample);
+        self.edit(Command::AddLayer { channel, sample }, false)
+    }
+
     /// Puts a file on the timeline, fitted to the tempo if it is close to a whole number of bars.
     pub fn add_audio(&mut self, path: &Path, sample: dsp::Sample, lane: Option<usize>, start: u32) -> Result<View, String> {
         if sample.frames.is_empty() {
@@ -584,7 +598,7 @@ impl Session {
     /// Copies what an export needs.
     pub fn export(&self) -> crate::export::Job {
         let project = self.history.project().clone();
-        let hashes = project.channels.iter().filter_map(|c| c.sample.as_ref()).map(|s| s.hash.clone());
+        let hashes = project.channels.iter().flat_map(|c| c.samples()).map(|(s, _)| s.hash.clone());
         let samples = hashes.filter_map(|h| Some((h.clone(), self.bank.get(&h)?))).collect();
         crate::export::Job { project, samples, pattern: self.pattern }
     }

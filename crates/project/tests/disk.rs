@@ -15,13 +15,16 @@ fn kit_project(bank: &mut Bank) -> Project {
 fn round_trip_is_exact() {
     let dir = tempfile::tempdir().unwrap();
     let mut bank = Bank::default();
-    let p = kit_project(&mut bank);
+    let mut p = kit_project(&mut bank);
+    let sample = bank.add("Top", dsp::Sample { rate: 44_100, frames: vec![[0.25, -0.5]; 9] });
+    p.apply(&model::Command::AddLayer { channel: p.channels[0].id, sample }).unwrap();
     save(dir.path(), &p, &bank).unwrap();
     let mut fresh = Bank::default();
     let (loaded, missing) = load(dir.path(), &mut fresh).unwrap();
     assert_eq!(loaded, p);
     assert!(missing.is_empty());
-    for r in p.channels.iter().filter_map(|c| c.sample.as_ref()) {
+    for (r, _) in p.channels.iter().flat_map(|c| c.samples()) {
+        assert!(bank.get(&r.hash).is_some());
         assert_eq!(fresh.get(&r.hash), bank.get(&r.hash));
     }
 }

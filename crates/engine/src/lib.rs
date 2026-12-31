@@ -7,5 +7,5 @@ pub mod record;
 mod renderer;
 
 pub use monitor::Monitor;
-pub use plan::{Plan, Scene};
+pub use plan::{Layers, Plan, Scene, layers};
 pub use renderer::{Controller, Renderer, Status, new, render_offline};

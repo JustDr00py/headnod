@@ -13,6 +13,7 @@ const ICONS = {
   more: <path d="M3 6.8h2.4v2.4H3zm3.8 0h2.4v2.4H6.8zm3.8 0H13v2.4h-2.4z" />,
   metronome: <path d="M6 2h4l2.6 11.5H3.4zm1.1 1.4L5.9 8.8h1.6l3-4.6-.6-.8zM5.4 10.900l-.3 1.200h5.800l-.3-1.200z" />,
   search: <path d="M7 2.5a4.5 4.5 0 1 0 2.7 8.1l3 3 1-1-3-3A4.5 4.5 0 0 0 7 2.5zm0 1.5a3 3 0 1 1 0 6 3 3 0 0 1 0-6z" />,
+  layers: <path d="M8 2 14.500 5.500 8 9 1.500 5.500zM3.300 7.700 1.500 8.700 8 12.200l6.500-3.500-1.800-1L8 10.300z" />,
   plus: <path d="M7.2 3h1.6v4.2H13v1.6H8.8V13H7.2V8.8H3V7.2h4.2z" />,
 }
 export const Icon = ({ name }: { name: keyof typeof ICONS }) => <svg className="icon" viewBox="0 0 16 16" aria-hidden>{ICONS[name]}</svg>
@@ -52,8 +53,8 @@ const arc = (from: number, to: number) => {
 }
 
 /** Drag up or down to turn; hold Shift for fine control; double-click to reset. */
-export function Knob({ label, value, min, max, reset, log, small, color, show, onChange }: {
-  label: string; value: number; min: number; max: number; reset: number; log?: boolean; small?: boolean; color?: string
+export function Knob({ label, text, value, min, max, reset, log, small, color, show, onChange }: {
+  label: string; /** Shown instead of a long label. */ text?: string; value: number; min: number; max: number; reset: number; log?: boolean; small?: boolean; color?: string
   show: (v: number) => string; onChange: (v: number) => void
 }) {
   const drag = useRef<{ y: number; at: number } | null>(null)
@@ -102,7 +103,7 @@ export function Knob({ label, value, min, max, reset, log, small, color, show, o
         <circle className="cap" cx="16" cy="16" r="9" />
         <path className="mark" d={`M${point(at, 4)}L${point(at, 8.2)}`} />
       </svg>
-      {!small && <span>{turning ? show(value) : label}</span>}
+      {!small && <span>{turning ? show(value) : (text ?? label)}</span>}
     </div>
   )
 }

@@ -5,6 +5,7 @@ import { allActions } from './actions'
 import { Browser } from './Browser'
 import { sameTarget, targetName } from './controls'
 import { dragLeave, dragOver, dropSounds } from './drop'
+import { LayerPanel } from './LayerPanel'
 import { computerKeys, setTyping } from './keys'
 import { Mixer } from './Mixer'
 import { Palette } from './Palette'
@@ -243,6 +244,7 @@ export function App() {
         {tab === 'Notes' && <Roll key={`${focused!.id}:${pattern.id}`} channels={beats} channel={focused!} pattern={pattern} onChannel={openNotes} onClose={() => setNotes(false)} />}
         {tab === 'Beat' && <>
           <Sequencer channels={beats} pattern={pattern} focus={view.focus} onOpenNotes={openNotes} onAddSynth={() => addSynth('Round bass')} />
+          {focused?.sample && !focused.synth && !focused.timeline && <LayerPanel channel={focused} />}
           <p className="hint">Click or drag to paint steps · right-drag or Shift-drag up and down to set how hard a step hits</p>
         </>}
       </main>

@@ -1,8 +1,10 @@
 import { type PointerEvent, useEffect, useRef, useState } from 'react'
+import { layerDrop, MAX_LAYERS } from './LayerPanel'
 import { dragLeave, dragOver, dropSounds } from './drop'
-import { call, type Listing, update } from './store'
+import { call, type Channel, type Listing, update } from './store'
+import { Icon } from './ui'
 
-export function Browser({ song, addToSong, focused }: { song: boolean; addToSong: (path: string) => void; focused?: { id: number; name: string } | undefined }) {
+export function Browser({ song, addToSong, focused }: { song: boolean; addToSong: (path: string) => void; focused?: Channel | undefined }) {
   const [list, setList] = useState<Listing | null>(null)
   const [dragged, setDragged] = useState<{ name: string; x: number; y: number; action: string } | null>(null)
   const press = useRef<{ name: string; x: number; y: number; moved: boolean } | null>(null)
@@ -45,7 +47,7 @@ export function Browser({ song, addToSong, focused }: { song: boolean; addToSong
         <h2>Sounds</h2>
         <button title="Choose a sample folder" onClick={async () => show(await call<Listing | null>('pick_sample_folder'))}>Choose…</button>
       </header>
-      <p>{!list && 'Choose a folder of WAV files. '}{song ? 'Click to hear a sound. Drag it onto a lane, or press +, to add it to the song.' : 'Click to hear a sound. Drag it onto a row to replace that sound, or below the rows to add it.'}</p>
+      <p>{!list && 'Choose a folder of WAV files. '}{song ? 'Click to hear a sound. Drag it onto a lane, or press +, to add it to the song.' : 'Click to hear a sound. Drag it onto a row to replace or layer that sound, or below the rows to add it.'}</p>
       {list && (
         <ul>
           {list.parent && <li><button onClick={() => open(list.parent!)}>↑ Up a folder</button></li>}
@@ -59,13 +61,15 @@ export function Browser({ song, addToSong, focused }: { song: boolean; addToSong
               }} onPointerMove={move} onPointerUp={up} onPointerCancel={cancel} onKeyDown={(e) => e.key === 'Enter' && call('preview_file', { path: full(f) })}>{f}</button>
               {!song && focused && <button className="add swap" aria-label={`Replace ${focused.name} with ${f}`} title={`Replace ${focused.name} with this`}
                 onClick={() => update('replace_sound', { channel: focused.id, path: full(f) })}>⇄</button>}
+              {!song && focused?.sample && !focused.synth && focused.layers.length + 1 < MAX_LAYERS && <button className="add swap" aria-label={`Layer ${f} on ${focused.name}`}
+                title={`Layer this on ${focused.name}`} onClick={() => layerDrop(focused.id, [full(f)])}><Icon name="layers" /></button>}
               <button className="add" aria-label={`Add ${f}`} title={song ? 'Add to the song' : 'Add to the beat'} onClick={() => add(f)}>+</button>
             </li>
           ))}
           {!list.folders.length && !list.files.length && <li>No WAV files here.</li>}
         </ul>
       )}
-      {dragged && <div className="dragged" style={{ left: dragged.x + 12, top: dragged.y + 8 }}>{dragged.name}{dragged.action && <small>{dragged.action}</small>}</div>}
+      {dragged && <div className="dragged" style={{ top: dragged.y + 8, ...(dragged.x > innerWidth - 240 ? { right: innerWidth - dragged.x + 8 } : { left: dragged.x + 12 }) }}>{dragged.name}{dragged.action && <small>{dragged.action}</small>}</div>}
     </aside>
   )
 }

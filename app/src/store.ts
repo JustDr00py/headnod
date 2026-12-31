@@ -10,7 +10,11 @@ export interface Synth {
   wave: Wave; detune: number; sub: number; noise: number; cutoff: number; resonance: number
   sweep: number; sweep_decay: number; attack: number; decay: number; sustain: number; release: number
 }
-export interface Channel { synth: Synth | null; id: number; name: string; sample: { hash: string; name: string } | null; gain: number; pan: number; muted: boolean; timeline: boolean; track: number | null }
+export interface SampleRef { hash: string; name: string }
+/** How one sample of a channel plays. Tuning is in semitones, delay in seconds. */
+export interface Shape { gain: number; tune: number; delay: number; muted: boolean }
+/** `sample` played by `shape`, and `layers` along with it. */
+export interface Channel { synth: Synth | null; id: number; name: string; sample: SampleRef | null; shape: Shape; layers: { sample: SampleRef; shape: Shape }[]; gain: number; pan: number; muted: boolean; timeline: boolean; track: number | null }
 export interface Pattern { id: number; name: string; steps: number; notes: Record<string, Note[]> }
 export interface Audio { channel: number; seconds: number; offset: number; fit: number | null; takes?: TakeList }
 /** Takes of one loop, one after another in the sample. Each part lasts until the next. Times are seconds within a take. */
@@ -48,6 +52,9 @@ export type Command =
   | { type: 'addSynth'; name: string; synth: Synth }
   | { type: 'setSynth'; channel: number; synth: Synth }
   | { type: 'removeChannel'; channel: number }
+  /** Layer 0 is the channel's own sample. */
+  | { type: 'setLayer'; channel: number; layer: number; shape: Shape }
+  | { type: 'removeLayer'; channel: number; layer: number }
   | { type: 'setChannelGain'; channel: number; gain: number }
   | { type: 'setChannelMuted'; channel: number; muted: boolean }
   | { type: 'setTrackGain'; track: number; gain: number }
@@ -80,7 +87,7 @@ export type Command =
   | { type: 'setStep'; pattern: number; channel: number; step: number; velocity: number | null }
   | { type: 'setNotes'; pattern: number; channel: number; notes: Note[] }
 
-export interface Panels { browser: boolean; mixer: boolean; synth: boolean }
+export interface Panels { browser: boolean; mixer: boolean; synth: boolean; layers: boolean }
 
 /** The panel layout from last time. */
 function saved(): Partial<Panels> {
@@ -99,7 +106,7 @@ export function togglePanel(name: keyof Panels) {
 }
 
 export const useStore = create<{ view: View | null; error: string | null; typing: boolean; effects: EffectSpec[]; info: string | null; panels: Panels; /** Whose effects are showing. */ rack: number | 'master' | null; automate: { target: Target; x: number; y: number } | null }>(() => ({
-  view: null, error: null, typing: false, effects: [], info: null, rack: null, automate: null, panels: { browser: (globalThis.innerWidth ?? 0) >= 1200, mixer: true, synth: true, ...saved() },
+  view: null, error: null, typing: false, effects: [], info: null, rack: null, automate: null, panels: { browser: (globalThis.innerWidth ?? 0) >= 1200, mixer: true, synth: true, layers: false, ...saved() },
 }))
 
 /** Shows one track's effects, opening the mixer if it is hidden. */

@@ -121,7 +121,7 @@ pub fn read_wav(path: &Path) -> Result<Sample, Error> {
 fn write_samples(dir: &Path, project: &Project, bank: &Bank) -> Result<(), Error> {
     let samples = dir.join("samples");
     fs::create_dir_all(&samples)?;
-    for r in project.channels.iter().filter_map(|c| c.sample.as_ref()) {
+    for r in project.channels.iter().flat_map(|c| c.samples()).map(|(r, _)| r) {
         let path = samples.join(format!("{}.wav", r.hash));
         if let Some(sample) = bank.get(&r.hash).filter(|_| !path.exists()) {
             write_wav(&path, &sample)?;
@@ -133,7 +133,7 @@ fn write_samples(dir: &Path, project: &Project, bank: &Bank) -> Result<(), Error
 /// Adds a project's audio to `bank`, and returns the names of samples that could not be read.
 fn read_samples(dir: &Path, project: &Project, bank: &mut Bank) -> Result<Vec<String>, Error> {
     let mut missing = vec![];
-    for r in project.channels.iter().filter_map(|c| c.sample.as_ref()) {
+    for r in project.channels.iter().flat_map(|c| c.samples()).map(|(r, _)| r) {
         // The hash becomes a file name, so a crafted project must not point outside its folder.
         if r.hash.len() != 64 || !r.hash.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(Error::BadReference);

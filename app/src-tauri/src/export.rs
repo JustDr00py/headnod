@@ -98,7 +98,7 @@ mod tests {
     fn job() -> Job {
         let mut bank = project::Bank::default();
         let project = project::demo(&mut bank).unwrap();
-        let hashes = project.channels.iter().filter_map(|c| c.sample.as_ref()).map(|s| s.hash.clone());
+        let hashes = project.channels.iter().flat_map(|c| c.samples()).map(|(s, _)| s.hash.clone());
         let samples = hashes.filter_map(|h| Some((h.clone(), bank.get(&h)?))).collect();
         Job { project, samples, pattern: 1 }
     }

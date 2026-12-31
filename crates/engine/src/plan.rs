@@ -1,6 +1,6 @@
 use crate::renderer::Source;
 use dsp::{Context, EffectUnit, Frame, Sample, pan_gains};
-use model::{Automation, Content, Effect, EffectKind, Id, MAX_PARAMS, PPQ, Project, ROOT_PITCH, STEP, Synth, SynthSetting, Target};
+use model::{Automation, Content, Effect, EffectKind, Id, MAX_LAYERS, MAX_PARAMS, PPQ, Project, ROOT_PITCH, STEP, Synth, SynthSetting, Target};
 use std::sync::Arc;
 
 /// Most frames mixed in one pass; larger device buffers are split.
@@ -9,6 +9,28 @@ pub(crate) const BLOCK: usize = 512;
 /// Playback speed that makes a sample sound at `pitch`.
 pub(crate) fn pitch_ratio(pitch: u8) -> f64 {
     2f64.powf((pitch as f64 - ROOT_PITCH as f64) / 12.0)
+}
+
+/// One of the samples a note plays.
+#[derive(Clone)]
+pub struct LayerSound {
+    pub(crate) sample: Arc<Sample>,
+    pub(crate) gain: f32,
+    /// Speed, on top of the note's own.
+    pub(crate) ratio: f32,
+    pub(crate) delay: f32,
+}
+
+/// Has a fixed size so that the audio thread can copy it without allocating.
+pub type Layers = [Option<LayerSound>; MAX_LAYERS];
+
+/// The samples a channel plays, without muted ones and those that `find` does not have.
+pub fn layers(channel: &model::Channel, find: impl Fn(&str) -> Option<Arc<Sample>>) -> Layers {
+    let mut out = Layers::default();
+    for (o, (r, shape)) in out.iter_mut().zip(channel.samples().filter(|(_, shape)| !shape.muted)) {
+        *o = find(&r.hash).map(|sample| LayerSound { sample, gain: shape.gain, ratio: 2f32.powf(shape.tune / 12.0), delay: shape.delay });
+    }
+    out
 }
 
 /// What to play.
@@ -157,7 +179,9 @@ pub(crate) struct Event {
 
 pub(crate) struct PlanChannel {
     pub id: Id,
+    /// For audio clips, which play the sample as it is.
     pub sample: Option<Arc<Sample>>,
+    pub layers: Layers,
     pub synth: Option<Synth>,
     pub bus: usize,
     pub gain: Smooth,
@@ -231,7 +255,7 @@ impl PlanChannel {
     pub fn source(&self) -> Option<Source> {
         match self.synth {
             Some(s) => Some(Source::Synth(s)),
-            None => self.sample.clone().map(Source::Sample),
+            None => self.layers.iter().any(Option::is_some).then(|| Source::Samples(self.layers.clone())),
         }
     }
 }
@@ -286,6 +310,7 @@ impl Plan {
             PlanChannel {
                 id: c.id,
                 sample: c.sample.as_ref().and_then(|s| find(&s.hash)),
+                layers: layers(c, &find),
                 synth: c.synth,
                 bus: track.map_or(0, |i| i + 1),
                 gain: Smooth::new(pan_gains(if on { c.gain } else { 0.0 }, c.pan)),

@@ -1,3 +1,4 @@
+use crate::command::{EditError, check};
 use crate::{Effect, Song, Synth};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -34,6 +35,11 @@ pub struct Channel {
     pub id: Id,
     pub name: String,
     pub sample: Option<SampleRef>,
+    #[serde(default)]
+    pub shape: Shape,
+    /// More samples that play along with `sample` on every note.
+    #[serde(default)]
+    pub layers: Vec<Layer>,
     /// Plays instead of the sample when present.
     #[serde(default)]
     pub synth: Option<Synth>,
@@ -45,6 +51,48 @@ pub struct Channel {
     pub timeline: bool,
     /// Mixer track this channel plays through. `None` goes straight to master.
     pub track: Option<Id>,
+}
+
+/// Most samples one channel plays at once, including its own.
+pub const MAX_LAYERS: usize = 6;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Layer {
+    pub sample: SampleRef,
+    pub shape: Shape,
+}
+
+/// How one of a channel's samples plays.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Shape {
+    pub gain: f32,
+    /// Semitones.
+    pub tune: f32,
+    /// Seconds after the note. Negative skips the start of the sample instead.
+    pub delay: f32,
+    pub muted: bool,
+}
+
+impl Default for Shape {
+    fn default() -> Self {
+        Self { gain: 1.0, tune: 0.0, delay: 0.0, muted: false }
+    }
+}
+
+impl Shape {
+    pub(crate) fn check(&self) -> Result<Self, EditError> {
+        check(self.gain, 0.0, 2.0, "gain")?;
+        check(self.tune, -24.0, 24.0, "tuning")?;
+        check(self.delay, -0.1, 0.1, "start")?;
+        Ok(*self)
+    }
+}
+
+impl Channel {
+    /// Every sample it plays, its own first.
+    pub fn samples(&self) -> impl Iterator<Item = (&SampleRef, &Shape)> {
+        self.sample.iter().map(|s| (s, &self.shape)).chain(self.layers.iter().map(|l| (&l.sample, &l.shape)))
+    }
 }
 
 /// Points at audio by content hash, so moving a source file never breaks a project.

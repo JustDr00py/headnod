@@ -1,5 +1,5 @@
 use crate::monitor::Monitor;
-use crate::plan::{BLOCK, Plan, pitch_ratio};
+use crate::plan::{BLOCK, LayerSound, Layers, Plan, pitch_ratio};
 use dsp::{Frame, Sample, SynthVoice, pan_gains};
 use model::{BAR, CHANNEL_GAIN, Id, PPQ, Synth};
 use rtrb::{Consumer, Producer, PushError, RingBuffer};
@@ -16,6 +16,8 @@ const AUTOMATION_BLOCK: usize = 64;
 const FADE_SECONDS: f32 = 0.004;
 /// How long a previewed synth note is held.
 const PREVIEW_SECONDS: f64 = 0.4;
+/// Fade in for a sample that does not play from its start.
+const RISE_SECONDS: f64 = 0.001;
 const GLIDE_SECONDS: f32 = 0.005;
 
 enum Message {
@@ -142,7 +144,13 @@ impl Controller {
     }
     /// Plays a sample once at a MIDI pitch, through the master volume only. The caller must keep it alive.
     pub fn preview(&mut self, sample: Arc<Sample>, pitch: u8) -> Result<(), Stalled> {
-        self.send(Message::Preview(Source::Sample(sample), pitch))
+        let mut layers = Layers::default();
+        layers[0] = Some(LayerSound { sample, gain: 1.0, ratio: 1.0, delay: 0.0 });
+        self.preview_layers(layers, pitch)
+    }
+    /// Plays a channel's layers together, as a note would. The same rule as for `preview` applies.
+    pub fn preview_layers(&mut self, layers: Layers, pitch: u8) -> Result<(), Stalled> {
+        self.send(Message::Preview(Source::Samples(layers), pitch))
     }
     /// Plays a short synth note.
     pub fn preview_synth(&mut self, synth: Synth, pitch: u8) -> Result<(), Stalled> {
@@ -152,12 +160,13 @@ impl Controller {
 
 /// What a channel plays.
 pub(crate) enum Source {
-    Sample(Arc<Sample>),
+    Samples(Layers),
     Synth(Synth),
 }
 
 enum Sound {
-    Sample { sample: Arc<Sample>, position: f64, step: f64 },
+    /// Silent while `position` is negative. `cut` means its start was skipped.
+    Sample { sample: Arc<Sample>, position: f64, step: f64, cut: bool },
     Synth { voice: SynthVoice, settings: Synth },
 }
 
@@ -487,18 +496,26 @@ impl Renderer {
     }
 
     fn start(&mut self, source: Source, channel: Option<Id>, pitch: u8, velocity: f32, hold: f64) {
+        match source {
+            Source::Synth(settings) => {
+                let voice = SynthVoice::new(pitch, self.rate as f32, self.started as u32 + 1);
+                self.start_voice(Sound::Synth { voice, settings }, channel, pitch, velocity, hold);
+            }
+            Source::Samples(layers) => {
+                for LayerSound { sample, gain, ratio, delay } in layers.into_iter().flatten() {
+                    let step = sample.rate as f64 / self.rate * pitch_ratio(pitch) * ratio as f64;
+                    let position = -(delay as f64 * self.rate).round() * step;
+                    let sound = Sound::Sample { sample, position, step, cut: delay < 0.0 };
+                    self.start_voice(sound, channel, pitch, velocity * gain, hold);
+                }
+            }
+        }
+    }
+
+    fn start_voice(&mut self, sound: Sound, channel: Option<Id>, pitch: u8, velocity: f32, hold: f64) {
         // Use a free slot, or steal the oldest voice.
         let slot = (0..VOICES).min_by_key(|&i| self.voices[i].as_ref().map_or(0, |v| v.age)).unwrap_or(0);
         self.started += 1;
-        let sound = match source {
-            Source::Sample(sample) => {
-                let step = sample.rate as f64 / self.rate * pitch_ratio(pitch);
-                Sound::Sample { sample, position: 0.0, step }
-            }
-            Source::Synth(settings) => {
-                Sound::Synth { voice: SynthVoice::new(pitch, self.rate as f32, self.started as u32), settings }
-            }
-        };
         self.voices[slot] = Some(Voice {
             sound, pitch, channel, hold, elapsed: 0.0, velocity, level: 1.0, releasing: false, age: self.started,
         });
@@ -677,8 +694,13 @@ impl Renderer {
             };
             for (i, o) in buffer[from..to].iter_mut().enumerate() {
                 let x = match &mut v.sound {
-                    Sound::Sample { sample, position, step } => {
-                        let x = sample.read(*position);
+                    Sound::Sample { sample, position, step, cut } => {
+                        // Slack for rounding, which must not make a delayed sample a frame late.
+                        let mut x = if *position < -1e-6 { [0.0; 2] } else { sample.read(position.max(0.0)) };
+                        if *cut {
+                            let rise = (v.elapsed / (RISE_SECONDS * self.rate)).min(1.0) as f32;
+                            x = x.map(|x| x * rise);
+                        }
                         *position += *step;
                         x
                     }

@@ -1,7 +1,8 @@
 import { type PointerEvent, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { decibels } from './controls'
 import { useDropZone } from './drop'
-import { call, type Channel, edit, endGesture, type Pattern, ROOT_PITCH, STEP, update } from './store'
+import { layerDrop, MAX_LAYERS } from './LayerPanel'
+import { call, type Channel, edit, endGesture, type Pattern, ROOT_PITCH, STEP, togglePanel, update, useStore } from './store'
 import { GAP, padFor, passed, ROW, stepAt, stepX, velocities } from './steps'
 import { channelColor, INK } from './theme'
 import { onTransport } from './transport'
@@ -17,8 +18,9 @@ export function Sequencer({ channels, pattern, focus, onOpenNotes, onAddSynth }:
   const head = useRef<HTMLDivElement>(null)
   const drag = useRef<{ row: number; velocity: number | null; step: number; startY: number; level: boolean } | null>(null)
   const zone = useRef<HTMLElement>(null)
-  /** The row a dragged sound would replace. One past the last adds a row. */
-  const [target, setTarget] = useState<number | null>(null)
+  /** The row under a dragged sound, one past the last for a new row, and whether it would be a layer there. */
+  const [aim, setAim] = useState<{ row: number; layer: boolean } | null>(null)
+  const target = aim?.row ?? null
   const playing = useRef(false)
   const [space, setSpace] = useState(0)
   const pad = padFor(space, pattern.steps)
@@ -67,17 +69,26 @@ export function Sequencer({ channels, pattern, focus, onOpenNotes, onAddSynth }:
     const row = Math.floor((y - canvas.current!.getBoundingClientRect().top) / ROW)
     return row < 0 ? null : Math.min(row, channels.length)
   }
+  const canLayer = (c: Channel | undefined) => !!c?.sample && !c.synth && c.layers.length + 1 < MAX_LAYERS
+  /** The left half of a row replaces its sound, and the right half adds a layer. */
+  const aimAt = (x: number, y: number) => {
+    const row = rowAt(y)
+    const box = grid.current!.getBoundingClientRect()
+    return row === null ? null : { row, layer: canLayer(channels[row]) && x > box.left + box.width / 2 }
+  }
   useDropZone(zone, {
-    over: (_, y) => {
-      const row = rowAt(y)
-      setTarget(row)
-      return row === null ? '' : channels[row] ? `Replace ${channels[row].name}` : 'Add to the beat'
+    over: (x, y) => {
+      const to = aimAt(x, y)
+      setAim(to)
+      const channel = to && channels[to.row]
+      return !to ? '' : !channel ? 'Add to the beat' : to.layer ? `Layer on ${channel.name}` : `Replace ${channel.name}`
     },
-    leave: () => setTarget(null),
-    drop: async (paths, _, y) => {
-      const row = rowAt(y)
-      if (row === null) return
-      const channel = channels[row]
+    leave: () => setAim(null),
+    drop: async (paths, x, y) => {
+      const to = aimAt(x, y)
+      if (!to) return
+      const channel = channels[to.row]
+      if (channel && to.layer) return layerDrop(channel.id, paths, !playing.current)
       // Several files replace one sound and add the rest.
       if (channel) await update('replace_sound', { channel: channel.id, path: paths[0] })
       for (const path of channel ? paths.slice(1) : paths) await update('add_file', { path })
@@ -145,6 +156,10 @@ export function Sequencer({ channels, pattern, focus, onOpenNotes, onAddSynth }:
               void update('focus_channel', { channel: c.id })
               void call('preview_channel', { channel: c.id, pitch: ROOT_PITCH })
             }}>{c.name}</button>
+            {c.layers.length > 0 && <button className="quiet stack" title={`${c.layers.length + 1} layers`} aria-label={`${c.name}: show ${c.layers.length + 1} layers`} onClick={() => {
+              void update('focus_channel', { channel: c.id })
+              if (!useStore.getState().panels.layers) togglePanel('layers')
+            }}><Icon name="layers" />{c.layers.length + 1}</button>}
             <button className="quiet reveal" title={`Remove ${c.name}`} aria-label={`Remove ${c.name}`} onClick={() => edit({ type: 'removeChannel', channel: c.id })}>×</button>
             <button className="quiet" title={`Edit ${c.name} in the piano roll`} aria-label={`Edit ${c.name} notes`} onClick={() => onOpenNotes(c.id)}><Icon name="keys" /></button>
             <Knob small label={`${c.name} level`} value={c.gain} min={0} max={1.5} reset={0.8} show={decibels} color={channelColor(c.id)}
@@ -160,7 +175,10 @@ export function Sequencer({ channels, pattern, focus, onOpenNotes, onAddSynth }:
           </div>
           <canvas ref={canvas} data-pad={pad} data-gap={GAP} style={{ width, height, background: INK.well }} onPointerDown={down} onPointerMove={move}
             onPointerUp={release} onPointerCancel={up} onLostPointerCapture={up} onContextMenu={(e) => e.preventDefault()} />
-          {target !== null && target < channels.length && <div className="rowTarget" style={{ top: 18 + target * ROW, height: ROW }} />}
+          {aim && channels[aim.row] && <div className="rowTarget" style={{ top: 18 + aim.row * ROW, height: ROW, left: grid.current!.scrollLeft, width: Math.min(width, grid.current!.clientWidth) }}>
+            <span className={aim.layer ? '' : 'on'}>Replace</span>
+            {canLayer(channels[aim.row]) && <span className={aim.layer ? 'on' : ''}>Layer on top</span>}
+          </div>}
           <div ref={head} className="playhead" style={{ width: pad }} />
         </div>
       </div>

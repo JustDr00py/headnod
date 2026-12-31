@@ -261,8 +261,8 @@ fn transport(s: Shared) -> Option<Transport> {
 }
 
 #[tauri::command]
-fn preview_channel(s: Shared, channel: Id, pitch: u8) -> Reply<()> {
-    lock(&s).preview_channel(channel, pitch)
+fn preview_channel(s: Shared, channel: Id, pitch: u8, layer: Option<usize>) -> Reply<()> {
+    lock(&s).preview_channel(channel, pitch, layer)
 }
 
 #[derive(Serialize)]
@@ -320,19 +320,34 @@ async fn replace_sound(s: Shared<'_>, channel: Id, path: PathBuf) -> Reply<View>
 }
 
 #[tauri::command]
+async fn add_layer(s: Shared<'_>, channel: Id, path: PathBuf) -> Reply<View> {
+    let sample = project::read_wav(&path).map_err(text)?;
+    lock(&s).add_layer(channel, &path, sample)
+}
+
+#[tauri::command]
 async fn add_audio(s: Shared<'_>, path: PathBuf, lane: Option<usize>, start: u32) -> Reply<View> {
     let sample = project::read_wav(&path).map_err(text)?;
     lock(&s).add_audio(&path, sample, lane, start)
 }
 
+#[derive(Default, Serialize)]
+struct Waveform {
+    seconds: f64,
+    levels: Vec<f32>,
+}
+
 /// The loudest level in each of up to 4,096 equal parts of a sample, for drawing it.
 #[tauri::command]
-async fn waveform(s: Shared<'_>, hash: String) -> Reply<Vec<f32>> {
+async fn waveform(s: Shared<'_>, hash: String) -> Reply<Waveform> {
     // The lock is released before the slow part.
     let sample = lock(&s).sample(&hash);
-    let Some(sample) = sample else { return Ok(vec![]) };
+    let Some(sample) = sample else { return Ok(Waveform::default()) };
     let part = sample.frames.len().div_ceil(4096).clamp(1, 512);
-    Ok(sample.frames.chunks(part).map(|c| c.as_flattened().iter().fold(0.0f32, |m, x| m.max(x.abs()))).collect())
+    let levels = sample.frames.chunks(part).map(|c| c.as_flattened().iter().fold(0.0f32, |m, x| m.max(x.abs()))).collect();
+    // The last part may be short, so this is the time that all of them cover.
+    let seconds = (sample.frames.len().div_ceil(part) * part) as f64 / sample.rate.max(1) as f64;
+    Ok(Waveform { seconds, levels })
 }
 
 #[derive(Serialize)]
@@ -604,7 +619,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             view, edit, end_gesture, undo, redo, select_pattern, play, stop, set_song, edit_pattern, seek, record, inputs, outputs, set_sound, set_input, set_hear, set_side, record_audio, set_loop, set_metronome, set_tidy, focus_channel,
             release_keys, key, transport, preview_channel, browse,
-            pick_sample_folder, preview_file, add_file, replace_sound, add_audio, waveform, effects, export, new_project, open_project, save_project, versions, save_version, restore_version,
+            pick_sample_folder, preview_file, add_file, replace_sound, add_layer, add_audio, waveform, effects, export, new_project, open_project, save_project, versions, save_version, restore_version,
             unsaved, recover, forget_unsaved, bench_done
         ])
         .run(tauri::generate_context!());

@@ -729,3 +729,54 @@ fn an_input_is_heard_through_its_track() {
     c.set_input(None).unwrap();
     assert_eq!(listen(&mut c, Some(0)).0, 0.0);
 }
+
+#[test]
+fn layers_play_together_with_their_own_settings() {
+    let mut p = clicks(&[0, 4]);
+    let channel = p.channels[0].id;
+    for hash in ["ramp", "ramp", "ramp"] {
+        p.apply(&AddLayer { channel, sample: SampleRef { hash: hash.into(), name: hash.into() } }).unwrap();
+    }
+    let shape = Shape::default();
+    let set = |p: &mut Project, layer, shape| p.apply(&SetLayer { channel, layer, shape }).unwrap();
+    // 480 frames late, an octave up, and one that is muted.
+    set(&mut p, 1, Shape { gain: 0.5, delay: 0.01, ..shape });
+    set(&mut p, 2, Shape { gain: 0.25, tune: 12.0, delay: 0.02, ..shape });
+    set(&mut p, 3, Shape { muted: true, ..shape });
+    let ramp = Arc::new(Sample { rate: RATE, frames: (0..200).map(|i| [i as f32 / 200.0; 2]).collect() });
+    let compile = |p: &Project| Plan::compile(p, Scene::Pattern(1), |h| Some(if h == "x" { sample(1) } else { ramp.clone() })).unwrap();
+    let out = render_offline(compile(&p), RATE, 1);
+    let near = |i: usize, want: f32| assert!((out[i][0] - want).abs() < 1e-4, "frame {i}: {} instead of {want}", out[i][0]);
+    for start in [0, 24000] {
+        near(start, 1.0);
+        near(start + 1, 0.0);
+        near(start + 479, 0.0);
+        near(start + 480 + 100, 0.25);
+        near(start + 480 + 200, 0.0);
+        near(start + 960 + 50, 0.125);
+        near(start + 960 + 100, 0.0);
+    }
+
+    // An early layer starts partway in, without a click.
+    set(&mut p, 1, Shape { delay: -0.002, ..shape });
+    set(&mut p, 2, Shape { muted: true, ..shape });
+    set(&mut p, 0, Shape { muted: true, ..shape });
+    let out = render_offline(compile(&p), RATE, 1);
+    assert_eq!(out[0][0], 0.0);
+    assert!((out[60][0] - 156.0 / 200.0).abs() < 1e-4);
+    assert!(out.windows(2).take(100).all(|w| (w[1][0] - w[0][0]).abs() < 0.03));
+
+    // Everything muted is silent, and starting six layers live does not allocate.
+    set(&mut p, 1, Shape { muted: true, ..shape });
+    assert!(render_offline(compile(&p), RATE, 1).iter().all(|f| f[0] == 0.0));
+    for layer in 0..4 {
+        set(&mut p, layer, shape);
+    }
+    let (mut c, mut r) = new(RATE);
+    c.set_plan(compile(&p)).unwrap();
+    c.play().unwrap();
+    c.preview_layers(engine::layers(&p.channels[0], |_| Some(ramp.clone())), 60).unwrap();
+    let mut out = vec![[0.0; 2]; RATE as usize];
+    assert_no_alloc(|| out.chunks_mut(256).for_each(|b| r.process(b)));
+    assert!(out[100][0] > 1.4);
+}
