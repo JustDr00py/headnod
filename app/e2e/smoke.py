@@ -8,6 +8,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 PORT = 4455
+# Set OPENSTUDIO_BIN to test a packaged copy.
+BINARY = os.environ.get("OPENSTUDIO_BIN", str(ROOT / "target/release/openstudio"))
 data = tempfile.mkdtemp(prefix="smoke-data-")
 # All sound goes to a temporary virtual device, which the recording test also listens to. Neither the
 # speakers nor the microphone are used.
@@ -36,7 +38,7 @@ def call(method, path, body=None):
 
 def start(*args):
     global session
-    session = call("POST", "/session", {"capabilities": {"alwaysMatch": {"webkitgtk:browserOptions": {"binary": str(ROOT / "target/release/openstudio"), "args": list(args)}}}})["sessionId"]
+    session = call("POST", "/session", {"capabilities": {"alwaysMatch": {"webkitgtk:browserOptions": {"binary": BINARY, "args": list(args)}}}})["sessionId"]
     time.sleep(2)
     got = invoke("view")
     if got["sound"]["output"] != f"pipewire:{sink}" or got["audioError"]:
@@ -657,6 +659,17 @@ try:
     check("and can be changed back", playing_to(), {sink})
     invoke("set_input", {"id": None})
     click("Done")
+    # Older web views draw upright controls wrongly, so this checks where things are and not only that they work.
+    level = lambda: song()["mixer"]["master_gain"]
+    before = level()
+    for part in (0.25, 0.75):
+        x, y, w, h = js("const r=document.querySelector('.master .fader').getBoundingClientRect();return [r.x,r.y,r.width,r.height]")
+        call("POST", f"/session/{session}/actions", {"actions": [{"type": "pointer", "id": "mouse", "parameters": {"pointerType": "mouse"}, "actions": [
+            {"type": "pointerMove", "duration": 40, "x": int(x + w / 2), "y": round(y + h * (1 - part))}, {"type": "pointerDown", "button": 0}, {"type": "pointerUp", "button": 0}]}]})
+        time.sleep(0.4)
+        check(f"clicking {part:.0%} of the way up the fader sets that level", [w < h, abs(level() / 1.5 - part) < 0.06], [True, True])
+    edit(type="setMasterGain", gain=before)
+    check("the shared button's label fits inside it", js("const b=document.querySelector('.addShared').getBoundingClientRect(),s=document.querySelector('.addShared span').getBoundingClientRect();return s.left>=b.left&&s.right<=b.right&&s.height>s.width"), True)
     check("no error is shown at the end", js("return document.querySelectorAll('.error').length"), 0)
 finally:
     if session:

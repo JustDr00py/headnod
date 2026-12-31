@@ -154,9 +154,11 @@ main { grid-row: 3; grid-column: -2 / -1; min-width: 0; min-height: 0; display: 
 .strip.master { width: 88px; background: var(--raised); }
 .level { display: flex; gap: 4px; height: 92px; }
 .master .level { flex: 1; min-height: 92px; }
-.strip .fader { writing-mode: vertical-lr; direction: rtl; height: 100%; width: 24px; }
-.strip .fader::-webkit-slider-runnable-track { width: 4px; height: 100%; margin: 0 auto; }
-.strip .fader::-webkit-slider-thumb { width: 24px; height: 13px; margin: 0 0 0 -10px; border-radius: 3px; background: linear-gradient(var(--cream) 42%, var(--base) 42% 58%, var(--cream) 58%); }
+/* A sideways slider, turned. Older web views cannot draw upright controls. */
+.faderBox { position: relative; width: 24px; height: 100%; container-type: size; }
+.strip .fader { position: absolute; top: 50%; left: 50%; width: 100cqh; height: 24px; transform: translate(-50%, -50%) rotate(-90deg); }
+.strip .fader::-webkit-slider-runnable-track { height: 4px; }
+.strip .fader::-webkit-slider-thumb { width: 13px; height: 24px; margin-top: -10px; border-radius: 3px; background: linear-gradient(90deg, var(--cream) 42%, var(--base) 42% 58%, var(--cream) 58%); }
 .pair { display: flex; gap: 3px; }
 .strip .pair button { width: 25px; padding: 2px 0; font-size: 11px; font-weight: 600; }
 button.mute.on { background: var(--coral); }
@@ -228,7 +230,8 @@ dialog.palette { margin-top: 12vh; max-height: 62vh; padding: 10px; gap: 8px; }
 .strip.shared button:not(.on), .strip.master button:not(.on) { background: var(--well); }
 .mixer > .menu { flex: none; display: flex; }
 .mixer > .menu .popup { left: auto; right: 0; }
-.addShared { width: 34px; padding: 8px 0; writing-mode: vertical-rl; background: none; border: 1px dashed var(--line); color: var(--soft); font-size: 11px; }
+.addShared span { writing-mode: vertical-rl; display: flex; align-items: center; gap: 6px; }
+.addShared { width: 34px; padding: 8px 0; justify-content: center; background: none; border: 1px dashed var(--line); color: var(--soft); font-size: 11px; }
 .unit.sends { background: var(--well); box-shadow: inset 2px 0 var(--mint); }
 .unit.sends .knob { width: 62px; }
 .unit.sends .knob span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }

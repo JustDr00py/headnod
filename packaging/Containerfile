@@ -1,0 +1,13 @@
+# Builds the Linux packages. An AppImage only starts on systems at least as new as the one that built
+# it, so this uses the oldest Ubuntu that has the web view the app needs.
+FROM docker.io/library/ubuntu:22.04
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential ca-certificates curl desktop-file-utils file patchelf pkg-config xdg-utils xz-utils \
+    libasound2-dev libdbus-1-dev librsvg2-dev libssl-dev libwebkit2gtk-4.1-dev \
+    && rm -rf /var/lib/apt/lists/*
+ARG NODE=24.17.0
+RUN curl -fsSL https://nodejs.org/dist/v$NODE/node-v$NODE-linux-x64.tar.xz | tar -xJ -C /usr/local --strip-components=1
+ENV RUSTUP_HOME=/opt/rust CARGO_HOME=/cache/cargo PATH=/opt/rust/bin:$PATH
+ARG RUST=1.96.0
+RUN curl -fsSL https://sh.rustup.rs | CARGO_HOME=/opt/rust sh -s -- -y --profile minimal --default-toolchain $RUST --no-modify-path

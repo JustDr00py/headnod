@@ -9,9 +9,9 @@ import { Icon, Knob, Menu } from './ui'
 
 function Fader({ label, value, reset, onChange }: { label: string; value: number; reset: number; onChange: (v: number) => Command }) {
   return (
-    <input type="range" className="fader" aria-label={label} aria-valuetext={decibels(value)} title={`${label}: ${decibels(value)}. Double-click to reset.`}
+    <div className="faderBox"><input type="range" className="fader" aria-label={label} aria-valuetext={decibels(value)} title={`${label}: ${decibels(value)}. Double-click to reset.`}
       min={0} max={1.5} step={0.01} value={value} onChange={(e) => edit(onChange(Number(e.target.value)), true)}
-      onPointerUp={endGesture} onKeyUp={endGesture} onDoubleClick={() => edit(onChange(reset))} />
+      onPointerUp={endGesture} onKeyUp={endGesture} onDoubleClick={() => edit(onChange(reset))} /></div>
   )
 }
 
@@ -74,7 +74,7 @@ export function Mixer({ project }: { project: Project }) {
         })}
       </div>
       <Menu label="Add a shared effect" className="addShared" up content={['reverb', 'delay'].flatMap((kind) => specs.filter((s) => s.kind === kind))
-        .map((s) => ({ name: `Shared ${s.label.toLowerCase()}`, run: () => addShared(s) }))}><Icon name="plus" />Shared</Menu>
+        .map((s) => ({ name: `Shared ${s.label.toLowerCase()}`, run: () => addShared(s) }))}><span><Icon name="plus" />Shared</span></Menu>
       <Strip name="Master" color={INK.cream} className="master">
         {fx('master', 'Master', effects)}
         <div className="level">

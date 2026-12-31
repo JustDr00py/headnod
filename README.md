@@ -12,7 +12,8 @@ Loop recording that keeps every pass as a take, and choosing the best parts of e
 A crash loses at most the last moments of a recording in progress.
 Hearing yourself while recording, plain or through any mixer track.
 A choice of sound output and buffer size.
-**Next:** packages to install.
+An AppImage, which runs on most Linux systems without installing anything.
+**Next:** a Flatpak and the final name.
 
 ## Build and run
 
@@ -20,6 +21,13 @@ Install [Tauri's Linux prerequisites](https://v2.tauri.app/start/prerequisites/)
 
     cd app && npm install && npm run build && cd ..
     cargo run --release -p openstudio --features tauri/custom-protocol -- --demo
+
+## Package
+
+    packaging/build-appimage.sh      # needs podman; writes dist/*.AppImage
+
+It builds inside Ubuntu 22.04, so the result also runs on older systems. To test it, set `OPENSTUDIO_BIN` for
+`smoke.py` to its path, and use the `WebKitWebDriver` from Ubuntu's `webkit2gtk-driver`, because the versions have to match.
 
 ## Checks
 
