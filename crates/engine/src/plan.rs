@@ -1,6 +1,6 @@
 use crate::renderer::Source;
 use dsp::{Frame, Sample, pan_gains};
-use model::{Id, PPQ, Project, ROOT_PITCH, STEP, Synth};
+use model::{Clip, Id, PPQ, Project, ROOT_PITCH, STEP, Synth};
 use std::sync::Arc;
 
 /// Most frames mixed in one pass; larger device buffers are split.
@@ -11,7 +11,16 @@ pub(crate) fn pitch_ratio(pitch: u8) -> f64 {
     2f64.powf((pitch as f64 - ROOT_PITCH as f64) / 12.0)
 }
 
-/// Everything the audio thread needs to play one pattern, compiled from a project.
+/// What to play.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Scene {
+    /// One pattern, looped.
+    Pattern(Id),
+    /// The whole arrangement.
+    Song,
+}
+
+/// Everything the audio thread needs to play a scene, compiled from a project.
 ///
 /// Built and freed on the control thread. It owns its mix buffers so the audio thread never allocates.
 pub struct Plan {
@@ -82,8 +91,18 @@ impl Plan {
     ///
     /// The caller must keep every sample alive while the renderer may use it, or the audio thread
     /// would be the one to free it.
-    pub fn compile(project: &Project, pattern: Id, find: impl Fn(&str) -> Option<Arc<Sample>>) -> Option<Self> {
-        let pattern = project.pattern(pattern)?;
+    pub fn compile(project: &Project, scene: Scene, find: impl Fn(&str) -> Option<Arc<Sample>>) -> Option<Self> {
+        // Every scene is a list of clips; playing a pattern is a song with one clip.
+        let (clips, length) = match scene {
+            Scene::Pattern(id) => {
+                let length = project.pattern(id)?.steps * STEP;
+                (vec![Clip { id: 0, lane: 0, pattern: id, start: 0, length }], length)
+            }
+            Scene::Song => {
+                let on = |c: &&Clip| project.song.lanes.get(c.lane).is_some_and(|l| !l.muted);
+                (project.song.clips.iter().filter(on).copied().collect(), project.song.length())
+            }
+        };
         let solo = project.mixer.tracks.iter().any(|t| t.solo);
         let bus = |id, gain| Bus { id, gain: Smooth::new(gain), buffer: vec![[0.0; 2]; BLOCK] };
 
@@ -105,19 +124,22 @@ impl Plan {
             }
         }).collect();
 
-        let length = pattern.steps * STEP;
         let mut events = vec![];
-        for (channel, c) in channels.iter().enumerate() {
-            for n in pattern.notes.get(&c.id).into_iter().flatten().filter(|n| n.start < length) {
-                let late = if n.start / STEP % 2 == 1 { project.swing as f64 * STEP as f64 / 2.0 } else { 0.0 };
-                events.push(Event {
-                    // Swing must not push a note past the loop point, where it would never play.
-                    tick: (n.start as f64 + late).min(length as f64 - 1.0),
-                    channel,
-                    velocity: n.velocity,
-                    length: n.length as f64,
-                    pitch: n.pitch,
-                });
+        for clip in clips {
+            let Some(pattern) = project.pattern(clip.pattern) else { continue };
+            let (repeat, end) = (pattern.steps * STEP, clip.start + clip.length);
+            for (channel, c) in channels.iter().enumerate() {
+                for n in pattern.notes.get(&c.id).into_iter().flatten().filter(|n| n.start < repeat) {
+                    let late = if n.start / STEP % 2 == 1 { project.swing as f64 * STEP as f64 / 2.0 } else { 0.0 };
+                    for start in (clip.start + n.start..end).step_by(repeat as usize) {
+                        // Swing must not push a note past the end of its clip, where it might never play.
+                        let tick = (start as f64 + late).min(end as f64 - 1.0);
+                        // A pattern on its own may ring over the loop point; a clip ends where it is drawn.
+                        let room = if matches!(scene, Scene::Song) { end as f64 - tick } else { f64::INFINITY };
+                        let length = (n.length as f64).min(room);
+                        events.push(Event { tick, channel, velocity: n.velocity, length, pitch: n.pitch });
+                    }
+                }
             }
         }
         events.sort_by(|a, b| a.tick.total_cmp(&b.tick));

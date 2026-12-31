@@ -14,4 +14,7 @@ linear, pan runs from -1 to 1, and velocity from 0 to 1.
 A channel with `synth` settings plays the built-in synth instead of its sample. Files without that field still
 load.
 
+`song` holds lanes and clips. A clip plays its `pattern` from `start` for `length` ticks, repeating it to fill
+the clip. Clips with the same pattern share its notes.
+
 Files are written to a temporary name, synced, then renamed, so a crash leaves the old or the new version.

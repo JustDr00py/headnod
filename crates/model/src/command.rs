@@ -1,4 +1,5 @@
 use crate::project::*;
+use crate::song::{Clip, Lane, MAX_LANES};
 use crate::synth::Synth;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -35,6 +36,14 @@ pub enum Command {
     SetPatternSteps { pattern: Id, steps: u32 },
     /// Sets one sequencer step, or clears it when `velocity` is `None`.
     SetStep { pattern: Id, channel: Id, step: u32, velocity: Option<f32> },
+    AddClip { lane: usize, pattern: Id, start: u32, length: u32 },
+    /// Moves or resizes the clip with the same id.
+    SetClip { clip: Clip },
+    RemoveClip { clip: Id },
+    /// Gives a clip its own copy of its pattern, so editing it leaves the other clips alone.
+    MakeUnique { clip: Id },
+    AddLane,
+    SetLaneMuted { lane: usize, muted: bool },
     /// Replaces all of a channel's notes in a pattern.
     SetNotes { pattern: Id, channel: Id, notes: Vec<Note> },
 }
@@ -67,6 +76,23 @@ impl Project {
     fn new_id(&mut self) -> Id {
         self.next_id += 1;
         self.next_id - 1
+    }
+
+    fn clip_mut(&mut self, id: Id) -> Result<&mut Clip, EditError> {
+        self.song.clips.iter_mut().find(|c| c.id == id).ok_or(EditError::Missing("clip", id))
+    }
+
+    fn copy_pattern(&mut self, pattern: Id) -> Result<Id, EditError> {
+        let mut copy = self.pattern_mut(pattern)?.clone();
+        copy.id = self.new_id();
+        let base = copy.name.split(" · ").next().unwrap_or_default().to_string();
+        let name = |n: usize| format!("{base} · {n}");
+        // There is always a free number, because there are fewer patterns than candidates.
+        copy.name = (2..=self.patterns.len() + 2).map(name).find(|n| self.patterns.iter().all(|p| p.name != *n)).unwrap_or(base.clone());
+        let id = copy.id;
+        let at = self.patterns.iter().position(|p| p.id == pattern).map_or(0, |i| i + 1);
+        self.patterns.insert(at, copy);
+        Ok(id)
     }
 
     fn add_channel(&mut self, name: &str, sample: Option<SampleRef>, synth: Option<Synth>) {
@@ -131,11 +157,7 @@ impl Project {
                 self.patterns.push(Pattern { id, name: name.clone(), steps: 16, notes: Default::default() });
             }
             DuplicatePattern { pattern } => {
-                let mut copy = self.pattern_mut(*pattern)?.clone();
-                copy.id = self.new_id();
-                copy.name += " copy";
-                let at = self.patterns.iter().position(|p| p.id == *pattern).map_or(0, |i| i + 1);
-                self.patterns.insert(at, copy);
+                self.copy_pattern(*pattern)?;
             }
             RemovePattern { pattern } => {
                 self.pattern_mut(*pattern)?;
@@ -143,6 +165,7 @@ impl Project {
                     return Err(EditError::LastPattern);
                 }
                 self.patterns.retain(|p| p.id != *pattern);
+                self.song.clips.retain(|c| c.pattern != *pattern);
             }
             SetPatternSteps { pattern, steps } => {
                 if !(1..=MAX_STEPS).contains(steps) {
@@ -175,6 +198,38 @@ impl Project {
                         }
                     }
                 }
+            }
+            AddClip { lane, pattern, start, length } => {
+                let clip = Clip { id: self.next_id, lane: *lane, pattern: *pattern, start: *start, length: *length };
+                if !self.clip_fits(&clip) {
+                    return Err(EditError::Range("clip"));
+                }
+                self.new_id();
+                self.song.clips.push(clip);
+            }
+            SetClip { clip } => {
+                if !self.clip_fits(clip) {
+                    return Err(EditError::Range("clip"));
+                }
+                *self.clip_mut(clip.id)? = *clip;
+            }
+            RemoveClip { clip } => {
+                self.clip_mut(*clip)?;
+                self.song.clips.retain(|c| c.id != *clip);
+            }
+            MakeUnique { clip } => {
+                let pattern = self.clip_mut(*clip)?.pattern;
+                let copy = self.copy_pattern(pattern)?;
+                self.clip_mut(*clip)?.pattern = copy;
+            }
+            AddLane => {
+                if self.song.lanes.len() >= MAX_LANES {
+                    return Err(EditError::Range("number of lanes"));
+                }
+                self.song.lanes.push(Lane::numbered(self.song.lanes.len() + 1));
+            }
+            SetLaneMuted { lane, muted } => {
+                self.song.lanes.get_mut(*lane).ok_or(EditError::Range("lane"))?.muted = *muted;
             }
             SetNotes { pattern, channel, notes } => {
                 self.channel_mut(*channel)?;

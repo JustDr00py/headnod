@@ -16,11 +16,12 @@ input[type=range]::-webkit-slider-thumb { appearance: none; width: 11px; height:
 label { display: flex; align-items: center; gap: 8px; color: var(--soft); }
 
 .app { height: 100%; display: grid; grid-template: auto auto 1fr auto auto / 250px 1fr; }
-.bar { grid-column: 1 / -1; display: flex; align-items: center; gap: 12px; padding: 10px 14px; background: var(--panel); border-bottom: 1px solid var(--line); }
+.bar button { white-space: nowrap; }
+.bar { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; padding: 10px 14px; background: var(--panel); border-bottom: 1px solid var(--line); }
 .bar .play { background: var(--coral); color: #1b0f0b; font-weight: 700; min-width: 88px; }
 .bar input[type=number] { width: 76px; }
-.bar label input[type=range] { width: 90px; }
-.title { margin: 0 auto; min-width: 90px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bar label input[type=range] { width: 70px; }
+.title { margin: 0 auto; min-width: 70px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pair { display: flex; gap: 4px; }
 .warn { color: var(--coral); white-space: nowrap; }
 .warn:empty { display: none; }
@@ -91,3 +92,14 @@ button.record.on { background: var(--coral); color: #1b0f0b; }
 .status { grid-row: 5; grid-column: 1 / -1; display: flex; align-items: center; gap: 16px; padding: 6px 14px; font-size: 12px; color: var(--soft); background: var(--ink); border-top: 1px solid var(--line); }
 .status button { padding: 3px 9px; }
 .status .midi { margin-left: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.song { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 10px; }
+.linked { color: var(--coral); }
+.arrange { flex: 1; min-height: 0; overflow-y: auto; display: flex; align-items: flex-start; }
+.lanes { flex: none; width: 100px; }
+.lanes > div { display: flex; align-items: center; gap: 8px; }
+.timeline { flex: 1; min-width: 0; overflow-x: auto; overflow-y: hidden; border-radius: 9px; }
+.timeline canvas { position: sticky; left: 0; display: block; touch-action: none; }
+.patterns .swatch { display: inline-block; width: 9px; height: 9px; border-radius: 3px; margin-right: 7px; }
+.clipTools { flex: none; height: 34px; display: flex; align-items: center; gap: 8px; font-size: 13px; white-space: nowrap; overflow: hidden; }
+.clipTools button { flex: none; }
+.clipTools span { overflow: hidden; text-overflow: ellipsis; }

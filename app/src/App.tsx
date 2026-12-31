@@ -5,6 +5,8 @@ import { computerKeys, setTyping } from './keys'
 import { Mixer, Slider } from './Mixer'
 import { Roll } from './Roll'
 import { Sequencer } from './Sequencer'
+import { colorOf } from './song'
+import { Song } from './Song'
 import { PRESETS } from './presets'
 import { call, edit, update, useStore } from './store'
 import { onTransport } from './transport'
@@ -109,8 +111,12 @@ export function App() {
       <Browser />
       <main>
         <nav className="patterns" aria-label="Patterns">
+          <div className="pair">
+            <button className={view.song ? '' : 'on'} aria-pressed={!view.song} onClick={() => update('set_song', { song: false })}>Beat</button>
+            <button className={view.song ? 'on' : ''} aria-pressed={view.song} onClick={() => update('set_song', { song: true })}>Song</button>
+          </div>
           {project.patterns.map((p) => (
-            <button key={p.id} className={p === pattern ? 'on' : ''} aria-pressed={p === pattern} onClick={() => update('select_pattern', { pattern: p.id })}>{p.name}</button>
+            <button key={p.id} className={p === pattern ? 'on' : ''} aria-pressed={p === pattern} onClick={() => update('select_pattern', { pattern: p.id })}><span className="swatch" style={{ background: colorOf(p.id) }} />{p.name}</button>
           ))}
           <button onClick={() => edit({ type: 'addPattern', name: `Pattern ${project.patterns.length + 1}` })}>+ New</button>
           <button onClick={() => edit({ type: 'duplicatePattern', pattern: pattern.id })}>Duplicate</button>
@@ -122,7 +128,7 @@ export function App() {
             </select>
           </label>
         </nav>
-        {rolled ? (
+        {view.song ? <Song project={project} pattern={pattern.id} /> : rolled ? (
           <Roll key={`${rolled.id}:${pattern.id}`} channels={project.channels} channel={rolled} pattern={pattern} onChannel={setRollChannel} />
         ) : <>
         <Sequencer channels={project.channels} pattern={pattern} focus={view.focus} onOpenNotes={setRollChannel} />

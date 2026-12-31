@@ -1,4 +1,4 @@
-use crate::Synth;
+use crate::{Song, Synth};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -23,6 +23,8 @@ pub struct Project {
     pub swing: f32,
     pub channels: Vec<Channel>,
     pub patterns: Vec<Pattern>,
+    #[serde(default)]
+    pub song: Song,
     pub mixer: Mixer,
     pub next_id: Id,
 }
@@ -92,6 +94,7 @@ impl Default for Project {
             swing: 0.0,
             channels: vec![],
             patterns: vec![Pattern { id: 1, name: "Pattern 1".into(), steps: 16, notes: BTreeMap::new() }],
+            song: Song::default(),
             mixer: Mixer { master_gain: 0.8, tracks: vec![] },
             next_id: 2,
         }

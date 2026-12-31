@@ -1,5 +1,5 @@
 use crate::Bank;
-use model::{Command, EditError, Note, Project, ROOT_PITCH, STEP};
+use model::{BAR, Command, EditError, Note, Project, ROOT_PITCH, STEP};
 use std::error::Error;
 
 /// An empty pattern with the starter kit loaded.
@@ -57,6 +57,16 @@ pub fn demo(bank: &mut Bank) -> Result<Project, Box<dyn Error>> {
         let channel = id(&p, name)?;
         p.apply(&Command::SetChannelGain { channel, gain })?;
         p.apply(&Command::SetChannelPan { channel, pan })?;
+    }
+    // A short song: a drumless intro, the full beat, then the intro again.
+    p.apply(&Command::DuplicatePattern { pattern: 1 })?;
+    let intro = p.patterns[1].id;
+    p.patterns[1].name = "Intro".into();
+    for name in ["Kick", "Snare", "Closed hat", "Open hat", "Bass"] {
+        p.apply(&Command::SetNotes { pattern: intro, channel: id(&p, name)?, notes: vec![] })?;
+    }
+    for (lane, pattern, start, bars) in [(0, intro, 0, 2), (1, 1, 2, 8), (0, intro, 10, 2)] {
+        p.apply(&Command::AddClip { lane, pattern, start: start * BAR, length: bars * BAR })?;
     }
     Ok(p)
 }

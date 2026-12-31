@@ -1,4 +1,4 @@
-use engine::{Plan, device, render_offline};
+use engine::{Plan, Scene, device, render_offline};
 use project::Bank;
 use std::error::Error;
 use std::path::Path;
@@ -7,7 +7,7 @@ use std::time::Duration;
 
 const USAGE: &str = "usage:
   cli demo <project-folder>             create a demo beat
-  cli render <project-folder> <out.wav> render the first pattern, looped four times
+  cli render <project-folder> <out.wav> render the song, or the first pattern four times
   cli check-audio [seconds]             silently test playback at a 256-frame buffer";
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -27,8 +27,10 @@ fn main() -> Result<(), Box<dyn Error>> {
             for name in missing {
                 eprintln!("warning: the audio for \"{name}\" is missing");
             }
-            let plan = Plan::compile(&p, p.patterns[0].id, |h| bank.get(h)).ok_or("no pattern")?;
-            let frames = render_offline(plan, 48_000, 4);
+            let first = p.patterns.first().ok_or("no pattern")?.id;
+            let (scene, loops) = if p.song.clips.is_empty() { (Scene::Pattern(first), 4) } else { (Scene::Song, 1) };
+            let plan = Plan::compile(&p, scene, |h| bank.get(h)).ok_or("no pattern")?;
+            let frames = render_offline(plan, 48_000, loops);
             let peak = frames.as_flattened().iter().fold(0.0f32, |m, x| m.max(x.abs()));
             println!("{:.2} s, peak {:.1} dBFS", frames.len() as f32 / 48_000.0, 20.0 * peak.log10());
             project::write_wav(Path::new(out), &dsp::Sample { rate: 48_000, frames })?;
@@ -37,7 +39,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             let seconds = rest.first().map_or(Ok(10), |s| s.parse())?;
             let p = project::demo(&mut bank)?;
             let (mut control, output) = device::open(256, 0.0)?;
-            control.set_plan(Plan::compile(&p, 1, |h| bank.get(h)).ok_or("no pattern")?)?;
+            control.set_plan(Plan::compile(&p, Scene::Pattern(1), |h| bank.get(h)).ok_or("no pattern")?)?;
             control.play()?;
             std::thread::sleep(Duration::from_secs(seconds));
             let h = &output.health;

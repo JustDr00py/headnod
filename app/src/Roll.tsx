@@ -167,7 +167,7 @@ export function Roll({ channels, channel, pattern, onChannel }: {
   }, [size])
   useLayoutEffect(() => draw())
   useEffect(() => onTransport((t) => {
-    const next = t.playing ? t.position : null
+    const next = t.playing && !t.song ? t.position : null
     if (next === playhead.current) return
     playhead.current = next
     latest.current()

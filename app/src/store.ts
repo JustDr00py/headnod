@@ -12,10 +12,11 @@ export interface Synth {
 }
 export interface Channel { synth: Synth | null; id: number; name: string; sample: { hash: string; name: string } | null; gain: number; pan: number; muted: boolean; track: number | null }
 export interface Pattern { id: number; name: string; steps: number; notes: Record<string, Note[]> }
+export interface Clip { id: number; lane: number; pattern: number; start: number; length: number }
 export interface Track { id: number; name: string; gain: number; pan: number; muted: boolean; solo: boolean }
-export interface Project { name: string; tempo: number; swing: number; channels: Channel[]; patterns: Pattern[]; mixer: { master_gain: number; tracks: Track[] } }
+export interface Project { name: string; tempo: number; swing: number; channels: Channel[]; patterns: Pattern[]; song: { lanes: { name: string; muted: boolean }[]; clips: Clip[] }; mixer: { master_gain: number; tracks: Track[] } }
 export interface View {
-  project: Project; pattern: number; focus: number | null; recording: boolean; tidy: boolean; keyboards: string[]; canUndo: boolean; canRedo: boolean; dirty: boolean
+  project: Project; pattern: number; song: boolean; focus: number | null; recording: boolean; tidy: boolean; keyboards: string[]; canUndo: boolean; canRedo: boolean; dirty: boolean
   path: string | null; missing: string[]; audioError: string | null; revision: number
 }
 export interface Listing { path: string; parent: string | null; folders: string[]; files: string[] }
@@ -38,6 +39,12 @@ export type Command =
   | { type: 'duplicatePattern'; pattern: number }
   | { type: 'removePattern'; pattern: number }
   | { type: 'setPatternSteps'; pattern: number; steps: number }
+  | { type: 'addClip'; lane: number; pattern: number; start: number; length: number }
+  | { type: 'setClip'; clip: Clip }
+  | { type: 'removeClip'; clip: number }
+  | { type: 'makeUnique'; clip: number }
+  | { type: 'addLane' }
+  | { type: 'setLaneMuted'; lane: number; muted: boolean }
   | { type: 'setStep'; pattern: number; channel: number; step: number; velocity: number | null }
   | { type: 'setNotes'; pattern: number; channel: number; notes: Note[] }
 

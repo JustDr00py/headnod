@@ -1,5 +1,5 @@
 use engine::device::{self, Output};
-use engine::{Controller, Plan};
+use engine::{Controller, Plan, Scene};
 use model::{Command, History, Id, Note, PPQ, Project, STEP, recorded_length, recorded_start};
 use project::Bank;
 use serde::Serialize;
@@ -26,6 +26,8 @@ pub struct Session {
     audio_error: Option<String>,
     bank: Bank,
     pattern: Id,
+    /// Whether the song plays, rather than the current pattern.
+    pub song: bool,
     /// The channel that keyboards play.
     focus: Option<Id>,
     held: HashMap<u8, Held>,
@@ -44,6 +46,7 @@ pub struct Session {
 pub struct View {
     project: Project,
     pattern: Id,
+    song: bool,
     focus: Option<Id>,
     recording: bool,
     tidy: bool,
@@ -70,7 +73,7 @@ impl Session {
         };
         let mut s = Self {
             history: History::default(), output, path: None, audio_error, bank: Bank::default(), pattern: 1,
-            focus: None, held: HashMap::new(), recording: false, tidy: true, keyboards: vec![],
+            song: false, focus: None, held: HashMap::new(), recording: false, tidy: true, keyboards: vec![],
             saved: Project::default(), missing: vec![], revision: 0,
         };
         s.reset(demo)?;
@@ -90,6 +93,7 @@ impl Session {
         View {
             project: self.history.project().clone(),
             pattern: self.pattern,
+            song: self.song,
             focus: self.focus,
             recording: self.recording,
             tidy: self.tidy,
@@ -113,7 +117,8 @@ impl Session {
         if self.focus.is_none_or(|id| p.channel(id).is_none()) {
             self.focus = p.channels.iter().find(|c| c.synth.is_some()).or(p.channels.first()).map(|c| c.id);
         }
-        if let (Some(plan), Some((c, _))) = (Plan::compile(p, self.pattern, |h| self.bank.get(h)), &mut self.output) {
+        let scene = if self.song { Scene::Song } else { Scene::Pattern(self.pattern) };
+        if let (Some(plan), Some((c, _))) = (Plan::compile(p, scene, |h| self.bank.get(h)), &mut self.output) {
             c.set_plan(plan).map_err(|e| e.to_string())?;
         }
         Ok(self.view())
@@ -127,6 +132,22 @@ impl Session {
     pub fn step_history(&mut self, back: bool) -> Result<View, String> {
         if back { self.history.undo() } else { self.history.redo() };
         self.refresh()
+    }
+
+    /// Switches between playing the song and one pattern, from the start.
+    pub fn set_song(&mut self, song: bool) -> Result<View, String> {
+        if self.song == song {
+            return Ok(self.view());
+        }
+        self.record(false)?;
+        self.song = song;
+        self.refresh()?;
+        self.seek(0.0)?;
+        Ok(self.view())
+    }
+
+    pub fn seek(&mut self, tick: f64) -> Result<(), String> {
+        self.output.as_mut().map_or(Ok(()), |(c, _)| c.seek(tick)).map_err(|e| e.to_string())
     }
 
     pub fn select(&mut self, pattern: Id) -> Result<View, String> {
@@ -190,6 +211,8 @@ impl Session {
         self.release_keys()?;
         self.history.end_gesture();
         if on {
+            // Notes are recorded into a pattern, so that is what has to play.
+            self.set_song(false)?;
             self.audio()?.play().map_err(|e| e.to_string())?;
         }
         self.recording = on;
@@ -233,6 +256,7 @@ impl Session {
     fn replace(&mut self, project: Project, path: Option<PathBuf>, missing: Vec<String>) -> Result<View, String> {
         self.held.clear();
         self.recording = false;
+        self.song = false;
         self.focus = None;
         if let Ok(a) = self.audio() {
             a.stop().map_err(|e| e.to_string())?;

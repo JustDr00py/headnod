@@ -1,6 +1,6 @@
 """Drives the real app through WebKitWebDriver: painting, velocity, undo, playback, patterns.
 
-Usage: python3 -I app/e2e/smoke.py [steps.png] [roll.png] [synth.png]   (build the app first; plays silently)
+Usage: python3 -I app/e2e/smoke.py [steps.png] [roll.png] [synth.png] [song.png]   (build the app first; plays silently)
 """
 import base64, json, os, subprocess, sys, time, urllib.request
 from pathlib import Path
@@ -184,6 +184,32 @@ try:
     v = invoke("view")
     check("duplicate makes a second pattern", len(v["project"]["patterns"]), 2)
     check("unsaved work is flagged", v["dirty"], True)
+    click("Song")
+    def lane(points):
+        r = js("const v=document.querySelector('.timeline'),r=v.getBoundingClientRect();return [r.x-v.scrollLeft,r.y,Number(v.dataset.zoom)]")
+        at = lambda p: {"type": "pointerMove", "duration": 40, "x": round(r[0] + p[0] * 3840 * r[2]), "y": round(r[1] + 24 + p[1] * 54 + 30)}
+        moves = [at(points[0]), {"type": "pointerDown", "button": 0}, *map(at, points[1:]), {"type": "pointerUp", "button": 0}]
+        call("POST", f"/session/{session}/actions", {"actions": [{"type": "pointer", "id": "mouse", "parameters": {"pointerType": "mouse"}, "actions": moves}]})
+        time.sleep(0.4)
+    clips = lambda: [[c["lane"], c["start"] / 3840, c["length"] / 3840] for c in invoke("view")["project"]["song"]["clips"]]
+    lane([(0.5, 0)])
+    lane([(2.5, 1)])
+    check("clicking lanes places clips on bars", clips(), [[0, 0, 1], [1, 2, 1]])
+    lane([(2.4, 1), (4.4, 2)])
+    check("dragging moves a clip", clips()[1], [2, 4, 1])
+    lane([(4.96, 2), (6.96, 2)])
+    check("dragging the edge loops it", clips()[1], [2, 4, 3])
+    check("shared notes are pointed out", js("return document.querySelector('.linked').textContent").startswith("⧉ 2 clips"), True)
+    before = len(invoke("view")["project"]["patterns"])
+    click("Make unique")
+    v = invoke("view")["project"]
+    check("make unique gives the clip its own pattern", [len(v["patterns"]) - before, len({c["pattern"] for c in v["song"]["clips"]})], [1, 2])
+    click("Play")
+    time.sleep(1)
+    check("the song plays", invoke("transport")["playing"] and invoke("transport")["song"], True)
+    click("Stop")
+    if len(sys.argv) > 4:
+        Path(sys.argv[4]).write_bytes(base64.b64decode(call("GET", f"/session/{session}/screenshot")))
     check("no error is shown", js("return document.querySelectorAll('.error').length"), 0)
     if len(sys.argv) > 1:
         Path(sys.argv[1]).write_bytes(base64.b64decode(call("GET", f"/session/{session}/screenshot")))

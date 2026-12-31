@@ -66,6 +66,23 @@ fn stop(s: Shared) -> Reply<View> {
 }
 
 #[tauri::command]
+fn set_song(s: Shared, song: bool) -> Reply<View> {
+    lock(&s).set_song(song)
+}
+
+#[tauri::command]
+fn edit_pattern(s: Shared, pattern: Id) -> Reply<View> {
+    let mut s = lock(&s);
+    s.set_song(false)?;
+    s.select(pattern)
+}
+
+#[tauri::command]
+fn seek(s: Shared, tick: f64) -> Reply<()> {
+    lock(&s).seek(tick)
+}
+
+#[tauri::command]
 fn record(s: Shared, on: bool) -> Reply<View> {
     lock(&s).record(on)
 }
@@ -108,6 +125,7 @@ fn key(app: AppHandle, pitch: u8, down: bool) -> Reply<()> {
 struct Transport {
     position: f64,
     playing: bool,
+    song: bool,
     peaks: [f32; 2],
     dropouts: u32,
 }
@@ -119,6 +137,7 @@ fn transport(s: Shared) -> Option<Transport> {
     Some(Transport {
         position: c.status.position_ticks(),
         playing: c.status.playing(),
+        song: s.song,
         peaks: c.status.take_peaks(),
         dropouts: o.health.xruns.load(std::sync::atomic::Ordering::Relaxed),
     })
@@ -288,7 +307,7 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
-            view, edit, end_gesture, undo, redo, select_pattern, play, stop, record, set_tidy, focus_channel,
+            view, edit, end_gesture, undo, redo, select_pattern, play, stop, set_song, edit_pattern, seek, record, set_tidy, focus_channel,
             release_keys, key, transport, preview_channel, browse,
             pick_sample_folder, preview_file, add_file, new_project, open_project, save_project, bench_done
         ])

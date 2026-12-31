@@ -1,6 +1,6 @@
 use assert_no_alloc::{AllocDisabler, assert_no_alloc};
 use dsp::{Frame, Sample};
-use engine::{Plan, new, render_offline};
+use engine::{Plan, Scene, new, render_offline};
 use model::{Command::*, *};
 use std::sync::Arc;
 
@@ -27,7 +27,7 @@ fn sample(frames: usize) -> Arc<Sample> {
 }
 
 fn plan(p: &Project, s: &Arc<Sample>) -> Plan {
-    Plan::compile(p, 1, |_| Some(s.clone())).unwrap()
+    Plan::compile(p, Scene::Pattern(1), |_| Some(s.clone())).unwrap()
 }
 
 fn onsets(out: &[Frame]) -> Vec<usize> {
@@ -200,4 +200,18 @@ fn audio_thread_never_allocates() {
         assert_no_alloc(|| r.process(&mut out));
         assert!(out.iter().flatten().all(|x| x.is_finite()));
     }
+}
+
+#[test]
+fn songs_play_clips_in_place_repeat_them_and_skip_muted_lanes() {
+    let mut p = clicks(&[0, 8]);
+    // Half a bar in, one and a half patterns long; and another on a lane that gets muted.
+    p.apply(&AddClip { lane: 0, pattern: 1, start: BAR / 2, length: BAR * 3 / 2 }).unwrap();
+    p.apply(&AddClip { lane: 1, pattern: 1, start: BAR / 4, length: BAR }).unwrap();
+    p.apply(&SetLaneMuted { lane: 1, muted: true }).unwrap();
+    let s = sample(1);
+    let song = Plan::compile(&p, Scene::Song, |_| Some(s.clone())).unwrap();
+    let out = render_offline(song, RATE, 1);
+    assert_eq!(onsets(&out), [48_000, 96_000, 144_000]);
+    assert!(out.len() >= 192_000, "the song lasts two whole bars");
 }

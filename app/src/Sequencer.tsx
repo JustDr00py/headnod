@@ -44,7 +44,7 @@ export function Sequencer({ channels, pattern, focus, onOpenNotes }: { focus: nu
 
   useEffect(() => onTransport((t) => {
     if (!head.current) return
-    head.current.style.opacity = t.playing ? '1' : '0'
+    head.current.style.opacity = t.playing && !t.song ? '1' : '0'
     head.current.style.transform = `translateX(${playheadX(t.position)}px)`
   }), [])
 

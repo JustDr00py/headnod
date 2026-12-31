@@ -11,6 +11,9 @@ fn command() -> impl Strategy<Value = Command> {
         (id.clone(), proptest::option::of(id.clone())).prop_map(|(channel, track)| Command::RouteChannel { channel, track }),
         id.clone().prop_map(|pattern| Command::DuplicatePattern { pattern }),
         id.clone().prop_map(|pattern| Command::RemovePattern { pattern }),
+        (0usize..8, id.clone(), 0u32..9000, 0u32..9000).prop_map(|(lane, pattern, start, length)| Command::AddClip { lane, pattern, start, length }),
+        id.clone().prop_map(|clip| Command::MakeUnique { clip }),
+        id.clone().prop_map(|clip| Command::RemoveClip { clip }),
         (id.clone(), id, 0u32..32, proptest::option::of(0.0f32..1.2))
             .prop_map(|(pattern, channel, step, velocity)| Command::SetStep { pattern, channel, step, velocity }),
     ]
@@ -86,4 +89,31 @@ fn synth_settings_are_checked_and_older_files_still_load() {
     let mut json = serde_json::to_value(&p).unwrap();
     json["channels"][0].as_object_mut().unwrap().remove("synth");
     assert_eq!(serde_json::from_value::<Project>(json).unwrap().channels[0].synth, None);
+}
+
+#[test]
+fn a_unique_clip_no_longer_shares_notes() {
+    let mut p = Project::default();
+    p.apply(&Command::AddChannel { name: "Kick".into(), sample: None }).unwrap();
+    let channel = p.channels[0].id;
+    for start in [0, BAR] {
+        p.apply(&Command::AddClip { lane: 0, pattern: 1, start, length: BAR }).unwrap();
+    }
+    p.apply(&Command::MakeUnique { clip: p.song.clips[1].id }).unwrap();
+    let copy = p.song.clips[1].pattern;
+    p.apply(&Command::SetStep { pattern: copy, channel, step: 0, velocity: Some(1.0) }).unwrap();
+    assert!(p.pattern(1).unwrap().notes.get(&channel).is_none_or(|n| n.is_empty()));
+    assert_eq!(p.pattern(copy).unwrap().notes[&channel].len(), 1);
+    p.apply(&Command::RemovePattern { pattern: copy }).unwrap();
+    assert_eq!(p.song.clips.len(), 1);
+}
+
+#[test]
+fn copies_get_their_own_names() {
+    let mut p = Project::default();
+    p.apply(&Command::DuplicatePattern { pattern: 1 }).unwrap();
+    p.apply(&Command::DuplicatePattern { pattern: p.patterns[1].id }).unwrap();
+    let mut names: Vec<_> = p.patterns.iter().map(|p| p.name.as_str()).collect();
+    names.sort();
+    assert_eq!(names, ["Pattern 1", "Pattern 1 · 2", "Pattern 1 · 3"]);
 }

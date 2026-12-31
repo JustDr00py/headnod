@@ -4,5 +4,5 @@ pub mod midi;
 mod plan;
 mod renderer;
 
-pub use plan::Plan;
+pub use plan::{Plan, Scene};
 pub use renderer::{Controller, Renderer, Status, new, render_offline};
