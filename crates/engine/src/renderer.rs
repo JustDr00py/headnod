@@ -1,4 +1,5 @@
 use crate::monitor::Monitor;
+use crate::spectrum::{self, Analyzer, Spectra, Tap, Watch};
 use crate::plan::{BLOCK, LayerSound, Layers, Plan, pitch_ratio};
 use dsp::instrument::{Instrument, InstrumentVoice};
 use dsp::{Frame, Sample, SynthVoice, pan_gains};
@@ -34,6 +35,7 @@ enum Message {
     NoteOff { channel: Id, pitch: u8 },
     Input(Option<Box<Monitor>>),
     Hear(Option<Id>),
+    Watch(Option<Watch>),
 }
 
 /// What the control thread frees.
@@ -89,6 +91,8 @@ impl Status {
 pub struct Controller {
     messages: Producer<Message>,
     garbage: Consumer<Garbage>,
+    watching: Option<Watch>,
+    analyzer: Analyzer,
     pub status: Arc<Status>,
 }
 
@@ -139,6 +143,23 @@ impl Controller {
     /// Plays the input through a mixer track, or through none if `track` is 0.
     pub fn hear(&mut self, track: Option<Id>) -> Result<(), Stalled> {
         self.send(Message::Hear(track))
+    }
+    /// Picks the EQ to look into. Call it before every `spectra`; it does nothing if nothing changed.
+    pub fn watch(&mut self, watch: Option<Watch>) -> Result<(), Stalled> {
+        if watch == self.watching {
+            return Ok(());
+        }
+        let same = |w: &Option<Watch>| w.map(|w| (w.effect, w.other));
+        if same(&watch) != same(&self.watching) {
+            self.analyzer.clear();
+        }
+        self.send(Message::Watch(watch))?;
+        self.watching = watch;
+        Ok(())
+    }
+    /// What went through the watched EQ in the last moments.
+    pub fn spectra(&mut self) -> Spectra {
+        self.analyzer.read()
     }
     pub fn note_off(&mut self, channel: Id, pitch: u8) -> Result<(), Stalled> {
         self.send(Message::NoteOff { channel, pitch })
@@ -230,6 +251,7 @@ pub struct Renderer {
     heard: Vec<Frame>,
     /// Frames still to render in this callback.
     due: usize,
+    tap: Tap,
 }
 
 /// The metronome's sound. It is added after the master volume, so it is heard but never exported.
@@ -266,6 +288,7 @@ impl Click {
 pub fn new(rate: u32) -> (Controller, Renderer) {
     let (messages, messages_rx) = RingBuffer::new(QUEUE);
     let (garbage, garbage_rx) = RingBuffer::new(QUEUE);
+    let (tap, analyzer) = spectrum::new(rate);
     let status = Arc::new(Status { tracks: (0..METERS).map(|_| AtomicU32::new(0)).collect(), ..Status::default() });
     let renderer = Renderer {
         rate: rate as f64,
@@ -295,8 +318,9 @@ pub fn new(rate: u32) -> (Controller, Renderer) {
         hear: None,
         heard: vec![[0.0; 2]; BLOCK],
         due: 0,
+        tap,
     };
-    (Controller { messages, garbage: garbage_rx, status }, renderer)
+    (Controller { messages, garbage: garbage_rx, watching: None, analyzer, status }, renderer)
 }
 
 impl Renderer {
@@ -420,6 +444,7 @@ impl Renderer {
             }
             Message::Metronome(on) => self.metronome = on,
             Message::Hear(track) => self.hear = track,
+            Message::Watch(watch) => self.tap.watch = watch,
             Message::Input(monitor) => {
                 if let Some(old) = std::mem::replace(&mut self.input, monitor) {
                     let _ = self.garbage.push(Garbage::Input { _input: old });
@@ -600,13 +625,17 @@ impl Renderer {
                     if plan.buses[bus].shared != shared {
                         continue;
                     }
-                    let peak = plan.mix_track(bus, frames, self.rate);
+                    let peak = plan.mix_track(bus, frames, self.rate, &mut self.tap);
                     if let Some(p) = self.status.tracks.get(bus - 1) {
                         p.fetch_max(peak.to_bits(), Relaxed);
                     }
                 }
             }
-            plan.run_effects(0, frames, self.rate);
+            plan.run_effects(0, frames, self.rate, &mut self.tap);
+            if let Some(b) = self.tap.other().and_then(|id| plan.buses.iter().skip(1).find(|b| b.id == id)) {
+                self.tap.keep(2, &b.buffer[..frames]);
+            }
+            self.tap.send(frames);
             let master = &mut plan.buses[0];
             for (i, (o, x)) in out.iter_mut().zip(&master.buffer).enumerate() {
                 let g = master.gain.at(i as f32 / frames as f32);

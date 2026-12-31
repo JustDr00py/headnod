@@ -1,5 +1,6 @@
 //! Audio building blocks with no I/O.
 mod effects;
+pub mod eq;
 pub mod instrument;
 pub mod kit;
 mod synth;

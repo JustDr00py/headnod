@@ -1,4 +1,5 @@
 import { Automatable } from './Automatable'
+import { EqButton } from './EqPanel'
 import { feeds, paramText, percent } from './controls'
 import { type Effect, edit, type Project, useStore } from './store'
 import { Icon, Knob, Menu } from './ui'
@@ -18,7 +19,7 @@ function Unit({ project, effect, first, last, own }: { project: Project; effect:
         <button className="quiet" disabled={last} aria-label={`Move ${spec.label} later`} title="Move later" onClick={() => edit({ type: 'moveEffect', effect: id, later: true })}>›</button>
         <button className="quiet" aria-label={`Remove ${spec.label}`} title="Remove" onClick={() => edit({ type: 'removeEffect', effect: id })}>×</button>
       </header>
-      <div className="knobs">
+      {effect.kind === 'eq' ? <EqButton effect={effect} /> : <div className="knobs">
         {spec.params.map((p) => {
           const value = effect.values[p.name] ?? p.default
           return p.options.length ? (
@@ -41,7 +42,7 @@ function Unit({ project, effect, first, last, own }: { project: Project; effect:
             </select>
           </label>
         )}
-      </div>
+      </div>}
     </div>
   )
 }

@@ -932,6 +932,7 @@ dependencies = [
  "midir",
  "model",
  "rtrb",
+ "serde",
  "thiserror 2.0.27",
 ]
 

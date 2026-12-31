@@ -203,7 +203,9 @@ fn parse(json: serde_json::Value) -> Result<Project, Error> {
     if version > FORMAT_VERSION {
         return Err(Error::TooNew(version));
     }
-    Ok(serde_json::from_value(json)?)
+    let mut project: Project = serde_json::from_value(json)?;
+    project.upgrade();
+    Ok(project)
 }
 
 pub fn save(dir: &Path, project: &Project, bank: &Bank) -> Result<(), Error> {

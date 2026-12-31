@@ -5,7 +5,9 @@ mod monitor;
 mod plan;
 pub mod record;
 mod renderer;
+mod spectrum;
 
 pub use monitor::Monitor;
 pub use plan::{Layers, Plan, Scene, layers};
+pub use spectrum::{Spectra, Watch, points};
 pub use renderer::{Controller, Renderer, Status, new, render_offline};

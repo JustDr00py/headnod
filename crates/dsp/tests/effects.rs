@@ -16,7 +16,7 @@ fn run(kind: EffectKind, changes: &[(&str, f32)], input: &[Frame], key: Option<&
     let mut out = input.to_vec();
     for (i, b) in out.chunks_mut(64).enumerate() {
         let key = key.map(|k| &k[i * 64..i * 64 + b.len()]);
-        unit.process(b, &p, &Context { rate: RATE, step: 0.125, key });
+        unit.process(b, &p, &Context { rate: RATE, step: 0.125, key, listen: None });
     }
     out
 }
@@ -42,11 +42,66 @@ fn near(got: f32, wanted: f32, within: f32) {
 fn eq_bands_change_their_own_part_of_the_spectrum() {
     let k = EffectKind::Eq;
     near(change(k, &[], 1000.0, 0.5), 0.0, 0.01);
-    near(change(k, &[("low", 12.0)], 25.0, 0.1), 12.0, 0.5);
-    near(change(k, &[("low", 12.0)], 5000.0, 0.1), 0.0, 0.2);
-    near(change(k, &[("high", -12.0)], 18_000.0, 0.1), -12.0, 0.7);
-    near(change(k, &[("high", -12.0)], 200.0, 0.1), 0.0, 0.2);
-    near(change(k, &[("mid", 6.0), ("mid_freq", 1000.0)], 1000.0, 0.1), 6.0, 0.1);
+    near(change(k, &[("gain1", 12.0)], 25.0, 0.1), 12.0, 0.5);
+    near(change(k, &[("gain1", 12.0)], 5000.0, 0.1), 0.0, 0.2);
+    near(change(k, &[("gain3", -12.0)], 18_000.0, 0.1), -12.0, 0.7);
+    near(change(k, &[("gain3", -12.0)], 200.0, 0.1), 0.0, 0.2);
+    near(change(k, &[("gain2", 6.0), ("freq2", 1000.0)], 1000.0, 0.1), 6.0, 0.1);
+}
+
+#[test]
+fn every_eq_band_type_sounds_like_its_curve() {
+    let k = EffectKind::Eq;
+    let places = [40.0, 150.0, 400.0, 1000.0, 2500.0, 9000.0];
+    for (kind, slope) in [(0.0, 1.0), (1.0, 1.0), (2.0, 1.0), (3.0, 1.0), (3.0, 4.0), (4.0, 2.0), (5.0, 1.0)] {
+        let changes = [("on6", 1.0), ("type6", kind), ("freq6", 700.0), ("gain6", 9.0), ("q6", 0.9), ("slope6", slope)];
+        let (total, bands) = dsp::eq::response(&settings(k, &changes), RATE, &places);
+        assert_eq!(bands.iter().flatten().count(), 4);
+        for (hz, wanted) in places.iter().zip(total).filter(|(_, w)| *w > -70.0) {
+            near(change(k, &changes, *hz, 0.1), wanted, 0.1);
+        }
+    }
+    // The steepest cut takes off 48 dB per octave, and leaves the corner at -3 dB.
+    let cut = settings(k, &[("type1", 3.0), ("freq1", 1000.0), ("slope1", 4.0)]);
+    let (total, _) = dsp::eq::response(&cut, RATE, &[250.0, 500.0, 1000.0, 4000.0]);
+    near(total[1] - total[0], 48.0, 1.0);
+    near(total[2], -3.0, 0.1);
+    near(total[3], 0.0, 0.1);
+}
+
+#[test]
+fn switching_eq_bands_does_not_click() {
+    let k = EffectKind::Eq;
+    let mut unit = EffectUnit::new(k);
+    let mut out = sine(200.0, 0.5, 48_000);
+    for (i, b) in out.chunks_mut(64).enumerate() {
+        let kind = (i / 100 % 6) as f32;
+        let p = settings(k, &[("type2", kind), ("on5", (i / 150 % 2) as f32), ("gain5", 12.0), ("freq2", 3000.0), ("gain2", 6.0)]);
+        let listen = (i / 170 % 2 == 1).then_some(1);
+        unit.process(b, &p, &Context { rate: RATE, step: 0.125, key: None, listen });
+    }
+    // The sine itself moves by up to 0.026 between frames where it is boosted.
+    let jump = out.windows(2).map(|w| (w[1][0] - w[0][0]).abs()).fold(0.0, f32::max);
+    assert!(jump < 0.04, "{jump}");
+}
+
+#[test]
+fn a_band_can_be_heard_alone() {
+    let k = EffectKind::Eq;
+    let level = |hz: f32, band: usize| {
+        let mut unit = EffectUnit::new(k);
+        let mut out = sine(hz, 0.5, 48_000);
+        let p = settings(k, &[("type1", 3.0), ("freq1", 100.0), ("gain2", -20.0), ("freq2", 1000.0)]);
+        for b in out.chunks_mut(64) {
+            unit.process(b, &p, &Context { rate: RATE, step: 0.125, key: None, listen: Some(band) });
+        }
+        20.0 * (out[24_000..].iter().fold(0.0f32, |m, f| m.max(f[0].abs())) / 0.5).log10()
+    };
+    near(level(1000.0, 1), 0.0, 0.1);
+    assert!(level(60.0, 1) < -30.0 && level(12_000.0, 1) < -30.0);
+    // For a low cut, that is what it removes.
+    near(level(30.0, 0), 0.0, 0.5);
+    assert!(level(1000.0, 0) < -60.0);
 }
 
 #[test]

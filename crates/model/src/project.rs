@@ -3,7 +3,7 @@ use crate::{Effect, Song, Synth};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-pub const FORMAT_VERSION: u32 = 1;
+pub const FORMAT_VERSION: u32 = 2;
 /// Ticks per quarter note.
 pub const PPQ: u32 = 960;
 /// Ticks per sequencer step (a 16th note).
@@ -182,6 +182,13 @@ impl Default for Project {
 }
 
 impl Project {
+    /// Brings a project that an older version saved up to date.
+    pub fn upgrade(&mut self) {
+        if self.format_version < 2 {
+            crate::effect::widen_eqs(self);
+        }
+        self.format_version = FORMAT_VERSION;
+    }
     pub fn channel(&self, id: Id) -> Option<&Channel> {
         self.channels.iter().find(|c| c.id == id)
     }

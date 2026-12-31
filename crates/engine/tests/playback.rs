@@ -899,3 +899,36 @@ mod instruments {
         assert!(out.iter().all(|f| f[0].is_finite()));
     }
 }
+
+#[test]
+fn an_eq_can_be_watched_and_heard_without_allocating() {
+    let mut p = Project::default();
+    p.apply(&Command::AddEffect { track: None, kind: EffectKind::Eq }).unwrap();
+    let effect = p.mixer.effects[0].id;
+    p.apply(&Command::SetEffectValues { effect, values: [("gain2".to_string(), 12.0), ("freq2".to_string(), 1000.0)].into() }).unwrap();
+    let tone = Sample { rate: 48_000, frames: (0..48_000).map(|i| [0.1 * (i as f32 * 1000.0 / 48_000.0 * std::f32::consts::TAU).sin(); 2]).collect() };
+    let sample = Arc::new(tone);
+    p.apply(&Command::AddChannel { name: "Tone".into(), sample: Some(SampleRef { hash: "tone".into(), name: "Tone".into() }) }).unwrap();
+    let channel = p.channels[0].id;
+    p.apply(&Command::SetStep { pattern: 1, channel, step: 0, velocity: Some(1.0) }).unwrap();
+    let find = |_: &str| Some(sample.clone());
+    let (mut c, mut r) = engine::new(48_000);
+    c.set_plan(Plan::compile(&p, Scene::Pattern(1), find).unwrap()).unwrap();
+    c.play().unwrap();
+    let mut out = [[0.0; 2]; 512];
+    let mut look = |band| {
+        c.watch(Some(engine::Watch { effect, band, other: Some(p.mixer.tracks[0].id) })).unwrap();
+        for _ in 0..30 {
+            assert_no_alloc(|| r.process(&mut out));
+        }
+        let near = |l: &[f32]| engine::points().iter().zip(l).filter(|(hz, _)| (900.0..1100.0).contains(*hz)).fold(-200.0f32, |m, (_, l)| m.max(*l));
+        let s = c.spectra();
+        [near(&s.before), near(&s.after), near(&s.other)]
+    };
+    let [before, after, other] = look(None);
+    assert!((after - before - 12.0).abs() < 0.2 && before > -40.0, "{before} {after}");
+    assert!((other - before).abs() < 0.2, "{other}");
+    // Alone, a band plays the untouched sound around it.
+    let [before, after, _] = look(Some(1));
+    assert!((after - before).abs() < 0.3, "{before} {after}");
+}

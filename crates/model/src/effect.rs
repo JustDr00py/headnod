@@ -1,9 +1,10 @@
-use crate::project::Id;
+use crate::project::{Id, Project};
+use crate::song::{Content, Target};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// The most settings any effect has.
-pub const MAX_PARAMS: usize = 6;
+pub const MAX_PARAMS: usize = EQ_BANDS * EQ_BAND;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -61,10 +62,25 @@ const fn mix(default: f32) -> Param {
 }
 
 // The engine reads settings by their place in these lists.
-const EQ: &[Param] = &[
-    knob("low", "Low", (-18.0, 18.0, 0.0), "dB"), log("low_freq", "Low at", (40.0, 400.0, 100.0), "Hz"),
-    knob("mid", "Mid", (-18.0, 18.0, 0.0), "dB"), log("mid_freq", "Mid at", (200.0, 8000.0, 800.0), "Hz"),
-    knob("high", "High", (-18.0, 18.0, 0.0), "dB"), log("high_freq", "High at", (2000.0, 16000.0, 7000.0), "Hz"),
+/// Settings of each EQ band, in this order: on, type, frequency, gain, Q and slope.
+pub const EQ_BAND: usize = 6;
+pub const EQ_BANDS: usize = 8;
+
+macro_rules! eq {
+    ($($n:literal: $on:literal $kind:literal $hz:literal $q:literal),*) => { &[$(
+        choice(concat!("on", $n), concat!("Band ", $n), (0.0, 1.0, $on), &[(0.0, "Off"), (1.0, "On")]),
+        choice(concat!("type", $n), concat!("Band ", $n, " type"), (0.0, 5.0, $kind), &[
+            (0.0, "Bell"), (1.0, "Low shelf"), (2.0, "High shelf"), (3.0, "Low cut"), (4.0, "High cut"), (5.0, "Notch"),
+        ]),
+        log(concat!("freq", $n), concat!("Band ", $n, " freq"), (20.0, 20_000.0, $hz), "Hz"),
+        knob(concat!("gain", $n), concat!("Band ", $n, " gain"), (-24.0, 24.0, 0.0), "dB"),
+        log(concat!("q", $n), concat!("Band ", $n, " Q"), (0.2, 12.0, $q), "Q"),
+        choice(concat!("slope", $n), concat!("Band ", $n, " slope"), (1.0, 4.0, 1.0), &[(1.0, "12 dB"), (2.0, "24 dB"), (4.0, "48 dB")]),
+    )*] };
+}
+const EQ: &[Param] = eq![
+    1: 1.0 1.0 100.0 0.70710677, 2: 1.0 0.0 800.0 0.9, 3: 1.0 2.0 7000.0 0.70710677, 4: 0.0 0.0 250.0 0.9,
+    5: 0.0 0.0 2000.0 0.9, 6: 0.0 0.0 4000.0 0.9, 7: 0.0 0.0 500.0 0.9, 8: 0.0 0.0 12_000.0 0.9
 ];
 const FILTER: &[Param] = &[
     choice("type", "Keep", (0.0, 1.0, 0.0), &[(0.0, "Lows"), (1.0, "Highs")]),
@@ -136,5 +152,33 @@ impl Effect {
     }
     pub fn get(&self, p: &Param) -> f32 {
         self.values.get(p.name).copied().unwrap_or(p.default).clamp(p.min, p.max)
+    }
+}
+
+/// Rewrites the EQs of a project from format 1, which had three bands with a narrower range each.
+/// They sound the same afterwards, automation included.
+pub(crate) fn widen_eqs(p: &mut Project) {
+    let old = [
+        ("low", "gain1", knob("", "", (-18.0, 18.0, 0.0), "")), ("low_freq", "freq1", log("", "", (40.0, 400.0, 100.0), "")),
+        ("mid", "gain2", knob("", "", (-18.0, 18.0, 0.0), "")), ("mid_freq", "freq2", log("", "", (200.0, 8000.0, 800.0), "")),
+        ("high", "gain3", knob("", "", (-18.0, 18.0, 0.0), "")), ("high_freq", "freq3", log("", "", (2000.0, 16_000.0, 7000.0), "")),
+    ];
+    for e in p.mixer.effects.iter_mut().chain(p.mixer.tracks.iter_mut().flat_map(|t| &mut t.effects)).filter(|e| e.kind == EffectKind::Eq) {
+        let before = std::mem::replace(&mut e.values, Effect::new(e.id, EffectKind::Eq).values);
+        for (from, to, range) in &old {
+            e.values.insert(to.to_string(), before.get(*from).copied().unwrap_or(range.default).clamp(range.min, range.max));
+        }
+    }
+    for c in &mut p.song.clips {
+        let Content::Automation(a) = &mut c.content else { continue };
+        let Target::Effect { kind: EffectKind::Eq, name, .. } = &mut a.target else { continue };
+        let Some((_, to, range)) = old.iter().find(|o| o.0 == name) else { continue };
+        *name = to.to_string();
+        // Both ranges are even in the same way, so lines between the points stay where they were.
+        for point in &mut a.points {
+            let x = point.value;
+            let value = if range.log { range.min * (range.max / range.min).powf(x) } else { range.min + x * (range.max - range.min) };
+            point.value = a.target.to_position(value);
+        }
     }
 }

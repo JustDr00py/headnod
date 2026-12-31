@@ -539,6 +539,30 @@ fn effects() -> Vec<EffectInfo> {
     EffectKind::ALL.map(|kind| EffectInfo { kind, label: kind.label(), params: kind.params() }).into()
 }
 
+#[derive(Serialize)]
+struct Curve {
+    total: Vec<f32>,
+    bands: Vec<Option<Vec<f32>>>,
+}
+
+/// The curve of an EQ with these settings, in dB at the same places as `spectrum`.
+#[tauri::command]
+fn eq_curve(s: Shared, values: HashMap<String, f32>) -> Curve {
+    let mut p = [0.0; model::MAX_PARAMS];
+    for (p, param) in p.iter_mut().zip(EffectKind::Eq.params()) {
+        *p = values.get(param.name).copied().unwrap_or(param.default).clamp(param.min, param.max);
+    }
+    let rate = lock(&s).output.as_ref().map_or(48_000, |(_, o)| o.rate);
+    let (total, bands) = dsp::eq::response(&p, rate as f32, &engine::points());
+    Curve { total, bands }
+}
+
+/// Levels before and after an EQ and on another track. Without an effect, it stops listening in.
+#[tauri::command]
+fn spectrum(s: Shared, effect: Option<Id>, band: Option<usize>, other: Option<Id>) -> Reply<Option<engine::Spectra>> {
+    lock(&s).spectra(effect.map(|effect| engine::Watch { effect, band, other }))
+}
+
 /// Asks where to save, then renders. Returns nothing if the user cancels.
 #[tauri::command]
 async fn export(app: AppHandle, s: Shared<'_>, stems: bool) -> Reply<Option<export::Report>> {
@@ -802,7 +826,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             view, edit, end_gesture, undo, redo, select_pattern, play, stop, set_song, edit_pattern, seek, record, inputs, outputs, set_sound, set_input, set_hear, set_side, record_audio, set_loop, set_metronome, set_tidy, focus_channel,
             release_keys, key, transport, preview_channel, browse, library, install_pack, cancel_pack, remove_pack,
-            pick_sample_folder, preview_file, add_file, replace_sound, instrument_info, add_layer, add_audio, waveform, effects, export, new_project, open_project, save_project, versions, save_version, restore_version,
+            pick_sample_folder, preview_file, add_file, replace_sound, instrument_info, add_layer, add_audio, waveform, effects, eq_curve, spectrum, export, new_project, open_project, save_project, versions, save_version, restore_version,
             unsaved, recover, forget_unsaved, bench_done
         ])
         .run(tauri::generate_context!());

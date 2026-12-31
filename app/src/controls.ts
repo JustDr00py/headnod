@@ -36,6 +36,7 @@ export function paramText(p: Param, v: number): string {
     case 's': return seconds(v)
     case 'Hz': return hertz(v)
     case 'ratio': return `${v.toFixed(1)}:1`
+    case 'Q': return `Q ${v.toFixed(2)}`
     case 'bits': return `${v.toFixed(1)} bits`
     default: return `${v.toFixed(1)} ${p.unit}`
   }
@@ -90,5 +91,5 @@ export const allTargets = (p: Project): Target[] => [
   ...feeds(p).map(([t, to]): Target => ({ type: 'trackSend', track: t.id, to: to.id })),
   ...p.channels.filter((c) => c.synth).flatMap((c) => SETTINGS.flatMap((g) => g.items.map((i): Target => ({ type: 'synth', channel: c.id, setting: i.key })))),
   ...chains(p).flatMap((c) => c.effects.flatMap((e) => (useStore.getState().effects.find((s) => s.kind === e.kind)?.params ?? [])
-    .filter((x) => !x.options.length).map((x): Target => ({ type: 'effect', effect: e.id, kind: e.kind, name: x.name })))),
+    .filter((x) => !x.options.length && (e.kind !== 'eq' || e.values[`on${x.name.slice(-1)}`])).map((x): Target => ({ type: 'effect', effect: e.id, kind: e.kind, name: x.name })))),
 ]

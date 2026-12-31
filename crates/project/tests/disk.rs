@@ -295,3 +295,38 @@ fn built_in_sounds_are_clean() {
     let kick = bank.get(&p.channels[0].sample.as_ref().unwrap().hash).unwrap();
     assert_eq!(*kick, read_audio(Path::new("library:/built-in/Kick")).unwrap());
 }
+
+#[test]
+fn old_eqs_sound_the_same() {
+    // As format 1 stored it: three bands, each with its own range.
+    let mut p = Project::default();
+    p.apply(&Command::AddEffect { track: None, kind: model::EffectKind::Eq }).unwrap();
+    let effect = p.mixer.effects[0].id;
+    let target = |name: &str| model::Target::Effect { effect, kind: model::EffectKind::Eq, name: name.into() };
+    for name in ["gain2", "freq1"] {
+        p.apply(&Command::AddAutomation { target: target(name), lane: None, start: 0, length: 3840 }).unwrap();
+    }
+    let mut json = serde_json::to_value(&p).unwrap();
+    json["format_version"] = 1.into();
+    json["mixer"]["effects"][0]["values"] = serde_json::json!({ "low": 6.0, "low_freq": 200.0, "mid": -3.0, "mid_freq": 1500.0, "high": 0.0 });
+    for (i, name) in ["mid", "low_freq"].into_iter().enumerate() {
+        let a = &mut json["song"]["clips"][i]["automation"];
+        a["target"]["name"] = name.into();
+        a["points"][0]["value"] = 0.0.into();
+        a["points"][1]["value"] = 1.0.into();
+    }
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("project.json"), json.to_string()).unwrap();
+    let (new, _) = load(dir.path(), &mut Bank::default()).unwrap();
+    let v = &new.mixer.effects[0].values;
+    let get = |n: &str| v[n];
+    assert_eq!([get("gain1"), get("freq1"), get("gain2"), get("freq2"), get("gain3"), get("freq3")], [6.0, 200.0, -3.0, 1500.0, 0.0, 7000.0]);
+    assert_eq!((v.len(), new.format_version), (48, 2));
+    for (clip, name, ends) in [(0, "gain2", [-18.0, 18.0]), (1, "freq1", [40.0, 400.0])] {
+        let model::Content::Automation(a) = &new.song.clips[clip].content else { panic!() };
+        assert_eq!(a.target, target(name));
+        for (point, wanted) in a.points.iter().zip(ends) {
+            assert!((a.target.from_position(point.value) - wanted).abs() < 0.001 * wanted.abs(), "{name} is {}", a.target.from_position(point.value));
+        }
+    }
+}

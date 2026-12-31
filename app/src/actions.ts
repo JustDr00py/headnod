@@ -60,6 +60,7 @@ export function allActions(view: View, shell: Shell): Action[] {
   const chain = (track: number | null, name: string, list: Effect[]) => {
     add('Mixer', `Show ${name} effects`, () => setRack(track ?? 'master'))
     for (const e of list) {
+      if (e.kind === 'eq') add('Mixer', `Open ${name} EQ`, () => useStore.setState({ eq: e.id }))
       const label = effects.find((s) => s.kind === e.kind)?.label ?? e.kind
       add('Mixer', `${e.on ? 'Bypass' : 'Turn on'} ${name} ${label}`, () => edit({ type: 'setEffectOn', effect: e.id, on: !e.on }))
       add('Mixer', `Remove ${name} ${label}`, () => edit({ type: 'removeEffect', effect: e.id }))

@@ -15,6 +15,7 @@ import { PRESETS } from './presets'
 import { Roll } from './Roll'
 import { recordPressed } from './RecordBar'
 import { Recover, Versions } from './Safety'
+import { EqPanel } from './EqPanel'
 import { Library } from './Library'
 import { SoundSettings } from './SoundSettings'
 import { Sequencer } from './Sequencer'
@@ -113,7 +114,7 @@ function Transport({ view }: { view: View }) {
 }
 
 export function App() {
-  const { view, error, typing, panels, automate, info, effects, library } = useStore()
+  const { view, error, typing, panels, automate, info, effects, library, eq } = useStore()
   const [notes, setNotes] = useState(false)
   const [dialog, setDialog] = useState<'recover' | 'versions' | 'sound' | null>(null)
   const [unsaved, setUnsaved] = useState<Unsaved[]>([])
@@ -253,6 +254,7 @@ export function App() {
           {focused?.sample && !focused.synth && !focused.timeline && <LayerPanel channel={focused} />}
           <p className="hint">Click or drag to paint steps · right-drag or Shift-drag up and down to set how hard a step hits</p>
         </>}
+        {eq !== null && <EqPanel key={eq} project={project} id={eq} />}
       </main>
       {panels.mixer && <Mixer project={project} />}
       {automate && <div className="shade" onPointerDown={() => useStore.setState({ automate: null })} onContextMenu={(e) => e.preventDefault()}>

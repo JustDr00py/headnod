@@ -1,4 +1,4 @@
-# Project format, version 1
+# Project format, version 2
 
 A project is a folder:
 
@@ -38,6 +38,10 @@ delay skips that much of the sample's start. Audio clips ignore all of this.
 Each mixer track, and `mixer` itself for the whole mix, has `effects` that run in order before its volume. An
 effect has a `kind`, whether it is `on`, and `values` by name; the names, ranges and defaults are in
 `crates/model/src/effect.rs`. A compressor's `key` is the track it follows instead of its own.
+
+An EQ has eight bands, whose settings end in the band's number: `on`, `type`, `freq`, `gain`, `q` and `slope`.
+In version 1 it had three, named `low`, `mid` and `high`, with a `_freq` each. They become bands 1 to 3 when
+opened, together with their automation, and sound the same.
 
 A track marked `shared` has no sound of its own. Other tracks feed it through their `sends`: the shared track's
 id, and how much goes there from 0 to 1, taken after the feeding track's volume and pan. Shared tracks cannot

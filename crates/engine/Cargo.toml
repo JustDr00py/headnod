@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 model.workspace = true
 dsp.workspace = true
+serde.workspace = true
 cpal = { version = "0.18", features = ["pulseaudio"] }
 rtrb = "0.4"
 thiserror.workspace = true

@@ -605,6 +605,13 @@ impl Session {
         }
     }
 
+    /// What goes through an EQ, or `None` to stop looking.
+    pub fn spectra(&mut self, watch: Option<engine::Watch>) -> Result<Option<engine::Spectra>, String> {
+        let Ok(c) = self.audio() else { return Ok(None) };
+        c.watch(watch).map_err(|e| e.to_string())?;
+        Ok(watch.map(|_| c.spectra()))
+    }
+
     pub fn hear_instrument(&mut self, path: &Path) -> Result<(), String> {
         let i = self.instrument(path).ok_or("That instrument is not loaded.")?;
         let key = i.usual_key();

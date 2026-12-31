@@ -78,6 +78,7 @@ export type Command =
   | { type: 'addEffect'; track: number | null; kind: string }
   | { type: 'removeEffect'; effect: number }
   | { type: 'setEffect'; effect: number; name: string; value: number }
+  | { type: 'setEffectValues'; effect: number; values: Record<string, number> }
   | { type: 'setEffectOn'; effect: number; on: boolean }
   | { type: 'setEffectKey'; effect: number; track: number | null }
   | { type: 'moveEffect'; effect: number; later: boolean }
@@ -116,8 +117,8 @@ export function togglePanel(name: keyof Panels) {
   useStore.setState({ panels })
 }
 
-export const useStore = create<{ /** Whether the Sound Library is open. */ library: boolean; /** A place that the sound browser should go to. */ goTo: string | null; view: View | null; error: string | null; typing: boolean; effects: EffectSpec[]; info: string | null; panels: Panels; /** Whose effects are showing. */ rack: number | 'master' | null; automate: { target: Target; x: number; y: number } | null }>(() => ({
-  library: false, goTo: null, view: null, error: null, typing: false, effects: [], info: null, rack: null, automate: null, panels: { browser: (globalThis.innerWidth ?? 0) >= 1200, mixer: true, synth: true, layers: false, ...saved() },
+export const useStore = create<{ /** The EQ whose graph is open. */ eq: number | null; /** Whether the Sound Library is open. */ library: boolean; /** A place that the sound browser should go to. */ goTo: string | null; view: View | null; error: string | null; typing: boolean; effects: EffectSpec[]; info: string | null; panels: Panels; /** Whose effects are showing. */ rack: number | 'master' | null; automate: { target: Target; x: number; y: number } | null }>(() => ({
+  eq: null, library: false, goTo: null, view: null, error: null, typing: false, effects: [], info: null, rack: null, automate: null, panels: { browser: (globalThis.innerWidth ?? 0) >= 1200, mixer: true, synth: true, layers: false, ...saved() },
 }))
 
 /** Shows a place in the sound browser, opening it if it is hidden. */

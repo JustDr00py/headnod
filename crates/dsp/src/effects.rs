@@ -1,5 +1,6 @@
 //! Track effects. None of them adds latency, so tracks always stay in time with each other.
 use crate::Frame;
+use crate::eq::Eq;
 use model::EffectKind;
 use std::f32::consts::{LN_2, PI, TAU};
 
@@ -18,13 +19,15 @@ pub struct Context<'a> {
     pub step: f32,
     /// The signal a compressor follows instead of its own.
     pub key: Option<&'a [Frame]>,
+    /// The band of an EQ to hear on its own.
+    pub listen: Option<usize>,
 }
 
 /// The running state of one effect.
 pub struct EffectUnit(State);
 
 enum State {
-    Eq([[Memory; 2]; 3]),
+    Eq(Box<Eq>),
     Filter([[f32; 2]; 2]),
     Compressor { reduction: f32 },
     Drive { last: [f32; 2], tone: Frame },
@@ -33,8 +36,6 @@ enum State {
     Reverb(Box<Reverb>),
     Limiter { gain: f32 },
 }
-
-type Memory = [f64; 2];
 
 struct Reverb {
     at: usize,
@@ -72,34 +73,6 @@ fn blend(dry: f32, wet: f32, mix: f32) -> f32 {
     dry * (2.0 - 2.0 * mix).min(1.0) + wet * (2.0 * mix).min(1.0)
 }
 
-#[derive(Clone, Copy)]
-enum Band {
-    LowShelf,
-    Peak,
-    HighShelf,
-}
-
-/// Biquad coefficients from Robert Bristow-Johnson's audio EQ cookbook.
-fn band(kind: Band, hz: f32, db: f32, rate: f32) -> [f64; 5] {
-    let a = 10f64.powf(db as f64 / 40.0);
-    let w = std::f64::consts::TAU * (hz.min(rate * 0.45) / rate) as f64;
-    let (cos, alpha) = (w.cos(), w.sin() / (2.0 * if matches!(kind, Band::Peak) { 0.9 } else { std::f64::consts::FRAC_1_SQRT_2 }));
-    let r = 2.0 * a.sqrt() * alpha;
-    let (b, a) = match kind {
-        Band::Peak => ([1.0 + alpha * a, -2.0 * cos, 1.0 - alpha * a], [1.0 + alpha / a, -2.0 * cos, 1.0 - alpha / a]),
-        Band::LowShelf | Band::HighShelf => {
-            // A high shelf is a low shelf with the frequency axis mirrored.
-            let s = if matches!(kind, Band::LowShelf) { 1.0 } else { -1.0 };
-            let (p, m) = (a + 1.0, a - 1.0);
-            (
-                [a * (p - s * m * cos + r), s * 2.0 * a * (m - s * p * cos), a * (p - s * m * cos - r)],
-                [p + s * m * cos + r, -s * 2.0 * (m + s * p * cos), p + s * m * cos - r],
-            )
-        }
-    };
-    [b[0] / a[0], b[1] / a[0], b[2] / a[0], a[1] / a[0], a[2] / a[0]]
-}
-
 /// The integral of tanh, used to saturate without aliasing.
 fn log_cosh(x: f32) -> f32 {
     x.abs() + (-2.0 * x.abs()).exp().ln_1p() - LN_2
@@ -130,22 +103,7 @@ impl EffectUnit {
     pub fn process(&mut self, buffer: &mut [Frame], p: &[f32; model::MAX_PARAMS], c: &Context) {
         let rate = c.rate;
         match &mut self.0 {
-            State::Eq(memory) => {
-                let bands = [(Band::LowShelf, p[1], p[0]), (Band::Peak, p[3], p[2]), (Band::HighShelf, p[5], p[4])];
-                for ((kind, hz, db), memory) in bands.into_iter().zip(memory) {
-                    let [b0, b1, b2, a1, a2] = band(kind, hz, db, rate);
-                    for frame in buffer.iter_mut() {
-                        for (x, z) in frame.iter_mut().zip(memory.iter_mut()) {
-                            let i = *x as f64;
-                            let y = b0 * i + z[0];
-                            // The small offset keeps silence from decaying into very slow tiny numbers.
-                            z[0] = b1 * i - a1 * y + z[1] + 1e-20;
-                            z[1] = b2 * i - a2 * y;
-                            *x = y as f32;
-                        }
-                    }
-                }
-            }
+            State::Eq(eq) => eq.process(buffer, p, rate, c.listen),
             State::Filter(memory) => {
                 let g = (PI * p[1].min(rate * 0.45) / rate).tan();
                 let k = 1.9 - 1.8 * p[2];

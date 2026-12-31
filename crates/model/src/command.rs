@@ -3,6 +3,7 @@ use crate::project::*;
 use crate::song::{Audio, Automation, Clip, Content, Part, Point, Takes, Target};
 use crate::synth::Synth;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use thiserror::Error;
 
 /// Every edit to a project. Serializable, so the same type serves the UI and the autosave journal.
@@ -50,6 +51,8 @@ pub enum Command {
     AddEffect { track: Option<Id>, kind: EffectKind },
     RemoveEffect { effect: Id },
     SetEffect { effect: Id, name: String, value: f32 },
+    /// Several settings of one effect at once.
+    SetEffectValues { effect: Id, values: BTreeMap<String, f32> },
     SetEffectOn { effect: Id, on: bool },
     /// Makes a compressor follow another track, or itself if `track` is `None`.
     SetEffectKey { effect: Id, track: Option<Id> },
@@ -352,6 +355,11 @@ impl Project {
                 let e = self.effect_mut(*effect)?;
                 let p = e.kind.param(name).ok_or(EditError::Range("effect setting"))?;
                 e.values.insert(name.clone(), check(*value, p.min, p.max, p.label)?);
+            }
+            SetEffectValues { effect, values } => {
+                for (name, value) in values {
+                    self.apply(&SetEffect { effect: *effect, name: name.clone(), value: *value })?;
+                }
             }
             SetEffectOn { effect, on } => self.effect_mut(*effect)?.on = *on,
             SetEffectKey { effect, track } => {

@@ -303,3 +303,32 @@ dialog.library { width: min(760px, 94vw); height: 80vh; }
 .library li progress { width: 110px; accent-color: var(--mint); }
 .library footer { align-items: center; justify-content: space-between; }
 .library li i { font-style: normal; white-space: nowrap; }
+
+/* Visual EQ */
+main { position: relative; }
+.eq { position: absolute; z-index: 5; inset: auto 0 0 0; height: min(440px, 100%); display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; background: var(--panel); border-top: 1px solid var(--line); box-shadow: 0 -12px 40px #0008; }
+.eq header, .eq footer { flex: none; display: flex; align-items: center; gap: 10px; }
+.eq header strong { flex: 1; }
+.eq label { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--soft); }
+.eq .graph { flex: 1; min-height: 120px; position: relative; background: var(--base); border-radius: 8px; overflow: hidden; touch-action: none; }
+.eq .graph canvas, .eq .graph svg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.curve path { fill: none; stroke: var(--cream); stroke-width: 2; vector-effect: non-scaling-stroke; }
+.curve .area { stroke: none; opacity: .16; }
+.eq .handle { position: absolute; width: 24px; height: 24px; margin: -12px; padding: 0; display: grid; place-items: center; border-radius: 50%; background: var(--band); color: var(--base); font-size: 12px; font-weight: 700; cursor: grab; touch-action: none; }
+.eq .handle[aria-pressed=true] { box-shadow: 0 0 0 3px var(--base), 0 0 0 5px var(--band); }
+.eq .graph .scale { position: absolute; font-size: 10px; color: var(--soft); pointer-events: none; }
+.eq .graph .hint { position: absolute; left: 0; right: 0; bottom: 20px; text-align: center; pointer-events: none; }
+/* Its height must not change, or bands would move while they are being picked up. */
+.eq footer { height: 66px; gap: 8px; }
+.eq footer > * { flex: none; }
+.eq footer .automatable { width: 58px; }
+.eq footer .hint { flex: 0 1 auto; min-width: 0; }
+.eq footer .bands { display: flex; gap: 3px; }
+.eq footer .bands button { width: 24px; height: 26px; padding: 0; color: var(--soft); background: var(--well); }
+.eq footer .bands button.used { color: var(--base); background: var(--band); }
+.eq footer .bands button[aria-pressed=true] { outline: 2px solid var(--cream); }
+.eq .listen.on { background: var(--coral); color: var(--base); }
+.eqButton { display: block; width: 190px; height: 58px; margin-top: 5px; padding: 0; position: relative; background: var(--base); overflow: hidden; }
+.eqButton svg { width: 100%; height: 100%; }
+.eqButton span { position: absolute; right: 6px; bottom: 3px; font-size: 11px; color: var(--soft); }
+.unit.off .eqButton { opacity: .45; }

@@ -1,7 +1,8 @@
 use crate::renderer::Source;
+use crate::spectrum::Tap;
 use dsp::instrument::Instrument;
 use dsp::{Context, EffectUnit, Frame, Sample, Sounds, pan_gains};
-use model::{Automation, Content, Effect, EffectKind, Id, MAX_LAYERS, MAX_PARAMS, PPQ, Project, ROOT_PITCH, STEP, Synth, SynthSetting, Target};
+use model::{Automation, Content, EQ_BAND, Effect, EffectKind, Id, MAX_LAYERS, MAX_PARAMS, PPQ, Project, ROOT_PITCH, STEP, Synth, SynthSetting, Target};
 use std::sync::Arc;
 
 /// Most frames mixed in one pass; larger device buffers are split.
@@ -77,7 +78,7 @@ struct PlanEffect {
 }
 
 impl PlanEffect {
-    fn process(&mut self, buffer: &mut [Frame], keys: &[(usize, Vec<Frame>)], rate: f32, step: f32) {
+    fn process(&mut self, buffer: &mut [Frame], keys: &[(usize, Vec<Frame>)], rate: f32, step: f32, listen: Option<usize>) {
         let goal = if self.on { 1.0 } else { 0.0 };
         if self.level == 0.0 && goal == 0.0 {
             return;
@@ -85,13 +86,15 @@ impl PlanEffect {
         let key = self.key.map(|i| &keys[i].1[..buffer.len()]);
         for (i, chunk) in buffer.chunks_mut(EFFECT_BLOCK).enumerate() {
             let glide = 1.0 - (-(chunk.len() as f32) / (0.01 * rate)).exp();
-            for (now, target) in self.now.iter_mut().zip(self.target) {
-                *now += (target - *now) * glide;
+            for (i, (now, target)) in self.now.iter_mut().zip(self.target).enumerate() {
+                // An EQ fades between its types by itself.
+                let jumps = self.kind == EffectKind::Eq && matches!(i % EQ_BAND, 0 | 1 | 5);
+                *now += (target - *now) * if jumps { 1.0 } else { glide };
             }
             let mut dry = [[0.0; 2]; EFFECT_BLOCK];
             dry[..chunk.len()].copy_from_slice(chunk);
             let key = key.map(|k| &k[i * EFFECT_BLOCK..i * EFFECT_BLOCK + chunk.len()]);
-            self.unit.process(chunk, &self.now, &Context { rate, step, key });
+            self.unit.process(chunk, &self.now, &Context { rate, step, key, listen });
             if self.level == goal && goal == 1.0 {
                 continue;
             }
@@ -402,8 +405,8 @@ impl Plan {
 
     /// Runs a track's effects, then adds it to master and to the shared tracks it feeds. Returns its
     /// highest level. Shared tracks must come after all others.
-    pub(crate) fn mix_track(&mut self, bus: usize, frames: usize, rate: f64) -> f32 {
-        self.run_effects(bus, frames, rate);
+    pub(crate) fn mix_track(&mut self, bus: usize, frames: usize, rate: f64, tap: &mut Tap) -> f32 {
+        self.run_effects(bus, frames, rate, tap);
         // Taking a list out leaves an empty one behind, which allocates nothing.
         let mut buffer = std::mem::take(&mut self.buses[bus].buffer);
         let sends = std::mem::take(&mut self.buses[bus].sends);
@@ -430,11 +433,18 @@ impl Plan {
         peak
     }
 
-    pub(crate) fn run_effects(&mut self, bus: usize, frames: usize, rate: f64) {
+    pub(crate) fn run_effects(&mut self, bus: usize, frames: usize, rate: f64, tap: &mut Tap) {
         let step = (STEP as f64 / self.speed) as f32;
         let Bus { effects, buffer, .. } = &mut self.buses[bus];
         for e in effects {
-            e.process(&mut buffer[..frames], &self.keys, rate as f32, step);
+            let watched = tap.watch.filter(|w| w.effect == e.id);
+            if watched.is_some() {
+                tap.keep(0, &buffer[..frames]);
+            }
+            e.process(&mut buffer[..frames], &self.keys, rate as f32, step, watched.and_then(|w| w.band));
+            if watched.is_some() {
+                tap.keep(1, &buffer[..frames]);
+            }
         }
     }
 
