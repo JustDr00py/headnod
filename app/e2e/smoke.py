@@ -48,8 +48,12 @@ def start(*args):
 def crash():
     """Kills the app this test started, giving it no chance to tidy up."""
     global session
-    for pid in subprocess.run(["pgrep", "-P", str(driver.pid)], capture_output=True, text=True).stdout.split():
-        if os.path.basename(os.readlink(f"/proc/{pid}/exe")) == "headnod":
+    # A packaged copy may be started by other programs.
+    below = [str(driver.pid)]
+    for pid in below:
+        below += subprocess.run(["pgrep", "-P", pid], capture_output=True, text=True).stdout.split()
+    for pid in below:
+        if Path(f"/proc/{pid}/comm").read_text().strip() == "headnod":
             os.kill(int(pid), signal.SIGKILL)
             break
     else:

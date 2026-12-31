@@ -13,7 +13,8 @@ A crash loses at most the last moments of a recording in progress.
 Hearing yourself while recording, plain or through any mixer track.
 A choice of sound output and buffer size.
 An AppImage, which runs on most Linux systems without installing anything.
-**Next:** a Flatpak.
+A Flatpak, with sound, recording and MIDI keyboards working inside its sandbox.
+**Next:** re-recording part of a take.
 
 ## Build and run
 
@@ -28,6 +29,13 @@ Install [Tauri's Linux prerequisites](https://v2.tauri.app/start/prerequisites/)
 
 It builds inside Ubuntu 22.04, so the result also runs on older systems. To test it, set `HEADNOD_BIN` for
 `smoke.py` to its path, and use the `WebKitWebDriver` from Ubuntu's `webkit2gtk-driver`, because the versions have to match.
+
+    packaging/build-flatpak.sh       # needs the tools listed in it; writes dist/Headnod.flatpak
+    flatpak install --user dist/Headnod.flatpak
+
+To test it, point `HEADNOD_BIN` to a script that runs
+`flatpak run --die-with-parent --share=network --filesystem=/tmp io.github.justdr00py.Headnod "$@"`.
+Before it can go on Flathub, the repository has to be public and the `.metainfo.xml` file needs screenshots.
 
 ## Checks
 

@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.justdr00py.Headnod</id>
+  <name>Headnod</name>
+  <summary>Make beats and songs</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <developer id="io.github.justdr00py"><name>JustDr00py</name></developer>
+  <description>
+    <p>Headnod is a studio for making beats, with a boom bap kit ready to play.</p>
+    <ul>
+      <li>Program drums in steps, and write melodies in a piano roll with a built-in synth</li>
+      <li>Arrange patterns, audio and automation into a song</li>
+      <li>Record a voice or instrument in time with the beat, and choose the best parts of each take</li>
+      <li>Mix with eight effects, and shared reverb and delay</li>
+      <li>Export the song, or each track, as WAV files</li>
+    </ul>
+    <p>Unsaved work survives a crash, and every save keeps a version you can go back to.</p>
+  </description>
+  <launchable type="desktop-id">io.github.justdr00py.Headnod.desktop</launchable>
+  <url type="homepage">https://github.com/JustDr00py/headnod</url>
+  <url type="bugtracker">https://github.com/JustDr00py/headnod/issues</url>
+  <content_rating type="oars-1.1" />
+  <releases><release version="0.1.0" date="2026-12-30" /></releases>
+</component>

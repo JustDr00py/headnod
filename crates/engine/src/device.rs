@@ -46,13 +46,18 @@ fn find(host: &cpal::Host, name: &str) -> Option<cpal::Device> {
     host.output_devices().ok()?.find(|d| d.id().is_ok_and(|i| i.id() == name))
 }
 
+/// PipeWire's ALSA layer, if it works. It can be set up without PipeWire running.
+fn pipewire(host: &cpal::Host) -> Option<cpal::Device> {
+    find(host, "pipewire").filter(|d| d.default_output_config().is_ok())
+}
+
 /// Everything that sound can be sent to.
 ///
 /// With PipeWire, sound goes through its ALSA layer, which has the least delay and reports dropouts.
 /// That layer cannot list the outputs, but the PulseAudio one can.
 pub fn outputs() -> Vec<OutputInfo> {
     let alsa = host();
-    let pipewire = find(&alsa, "pipewire").is_some();
+    let pipewire = pipewire(&alsa).is_some();
     let info = |d: cpal::Device| {
         let id = d.id().ok()?;
         let id = if pipewire { format!("{PIPEWIRE}{}", id.id()) } else { id.to_string() };
@@ -70,9 +75,10 @@ pub fn open(id: Option<&str>, buffer: u32, volume: f32) -> Result<(Controller, O
     let device = match (id, node) {
         // Otherwise the sound would go to the default output instead.
         (Some(id), Some(_)) if !outputs().iter().any(|o| o.id == id) => None,
-        (_, Some(_)) => find(&host, "pipewire"),
+        (_, Some(_)) => pipewire(&host),
         (Some(id), None) => host.device_by_id(&id.parse()?),
-        (None, None) => host.default_output_device(),
+        // In a Flatpak, ALSA's own default is PulseAudio, which has more delay.
+        (None, None) => pipewire(&host).or_else(|| host.default_output_device()),
     };
     let device = device.ok_or("that output is not connected")?;
     let _route = node.map(route::to).transpose()?;
@@ -201,6 +207,13 @@ mod priority {
     }
 
     pub fn raise(thread: u64) -> Result<(), dbus::Error> {
+        // A sandbox numbers threads differently, so there the desktop has to pass the request on.
+        if std::path::Path::new("/.flatpak-info").exists() {
+            let bus = dbus::blocking::Connection::new_session()?;
+            let portal = bus.with_proxy("org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop", Duration::from_secs(2));
+            let process = std::process::id() as u64;
+            return portal.method_call("org.freedesktop.portal.Realtime", "MakeThreadHighPriorityWithPID", (process, thread, NICE));
+        }
         let bus = dbus::blocking::Connection::new_system()?;
         let name = "org.freedesktop.RealtimeKit1";
         let kit = bus.with_proxy(name, "/org/freedesktop/RealtimeKit1", Duration::from_secs(2));

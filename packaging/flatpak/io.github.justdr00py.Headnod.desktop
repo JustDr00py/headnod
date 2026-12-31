@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Headnod
+GenericName=Beat maker
+Comment=Make beats and songs
+Exec=headnod
+Icon=io.github.justdr00py.Headnod
+Terminal=false
+Categories=AudioVideo;Audio;Music;Sequencer;
+Keywords=beat;drums;DAW;sampler;synth;mixer;recording;
+StartupWMClass=headnod
