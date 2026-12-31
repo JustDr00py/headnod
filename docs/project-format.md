@@ -20,6 +20,9 @@ load.
 - `audio`: the `channel` whose sample it plays, the sample's length in `seconds`, and the `offset` in seconds
   where it starts. `fit` is the number of ticks the whole sample is sped up or slowed down to last, repeating to
   fill the clip; without it the sample plays once at recorded speed. Such channels have `timeline` set.
+  A loop recording has `takes`: `count` takes of `seconds` each, one after another in the sample, and `parts`,
+  each using one `take` (counted from 0) `from` a time in seconds until the next part. `offset` is then a time
+  within a take.
 - `automation`: a `target` control and `points`. A point has a `tick` from the start of the clip and a `value`
   from 0 to 1 across the control's range, by ratio for times and frequencies. Values move in straight lines
   between points, and the control keeps the last one after the clip.

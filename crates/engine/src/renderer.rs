@@ -24,6 +24,7 @@ enum Message {
     Seek(f64),
     Record { tick: f64, beats: u32 },
     Metronome(bool),
+    Loop(Option<(f64, f64)>),
     Preview(Source, u8),
     NoteOn { channel: Id, pitch: u8, velocity: f32 },
     NoteOff { channel: Id, pitch: u8 },
@@ -101,6 +102,10 @@ impl Controller {
         self.status.take.store(0, Relaxed);
         self.send(Message::Record { tick, beats })
     }
+    /// Repeats a stretch of ticks once playback reaches it.
+    pub fn set_loop(&mut self, ticks: Option<(f64, f64)>) -> Result<(), Stalled> {
+        self.send(Message::Loop(ticks.filter(|(from, to)| from < to)))
+    }
     /// Clicks on every beat while playing.
     pub fn metronome(&mut self, on: bool) -> Result<(), Stalled> {
         self.send(Message::Metronome(on))
@@ -175,6 +180,9 @@ pub struct Renderer {
     count_in: usize,
     metronome: bool,
     click: Click,
+    /// The stretch that repeats, and whether playback is in it or on its way there.
+    cycle: Option<(f64, f64)>,
+    looping: bool,
 }
 
 /// The metronome's sound. It is added after the master volume, so it is heard but never exported.
@@ -233,6 +241,8 @@ pub fn new(rate: u32) -> (Controller, Renderer) {
         count_in: 0,
         metronome: false,
         click: Click { due: [None; 4], age: 1.0, pitch: 0.0 },
+        cycle: None,
+        looping: false,
     };
     (Controller { messages, garbage: garbage_rx, status }, renderer)
 }
@@ -255,6 +265,11 @@ impl Renderer {
                 // End a block exactly where the recording starts.
                 n = n.min(self.count_in);
                 self.count(n);
+            }
+            if let (Some((_, end)), Some(plan)) = (self.cycle.filter(|_| self.looping && self.playing), &self.plan) {
+                // End a block exactly where the loop goes back.
+                let left = ((end - self.position) * self.rate / plan.speed - 1e-4).ceil();
+                n = n.min((left as usize).max(1));
             }
             self.block(&mut out[at..at + n]);
             at += n;
@@ -310,9 +325,11 @@ impl Renderer {
     fn click_beats(&mut self, tick: f64, from: usize, n: usize) {
         let beat = self.frames_per_beat();
         let at = tick / PPQ as f64;
-        let mut next = (at - 1e-6).ceil();
+        // A beat belongs to the first frame at or after it, which may be the first one here even if
+        // the beat itself was just before.
+        let mut next = (at - 0.999 / beat).floor() + 1.0;
         loop {
-            let frame = ((next - at) * beat).round().max(0.0) as usize;
+            let frame = ((next - at) * beat - 1e-3).ceil().max(0.0) as usize;
             if frame >= n {
                 return;
             }
@@ -333,7 +350,7 @@ impl Renderer {
                         let _ = self.garbage.push(old);
                     }
                 }
-                if self.playing && self.position >= plan.length && !self.endless {
+                if self.playing && self.position >= plan.length && !self.endless && !self.looping {
                     self.position %= plan.length;
                     self.played = self.position;
                 }
@@ -343,12 +360,16 @@ impl Renderer {
             Message::Play if self.playing || self.count_in > 0 => {}
             Message::Play => {
                 // The playhead can rest past the end, to record there, but there is nothing to play.
-                if self.plan.as_ref().is_some_and(|p| self.position >= p.length) {
+                if self.plan.as_ref().is_some_and(|p| self.position >= p.length && !self.looping) {
                     self.jump(0.0);
                 }
                 self.start_playing();
             }
             Message::Metronome(on) => self.metronome = on,
+            Message::Loop(cycle) => {
+                self.cycle = cycle;
+                self.looping = cycle.is_some_and(|c| self.position < c.1);
+            }
             Message::Record { tick, beats } => {
                 self.jump(tick);
                 self.playing = false;
@@ -362,12 +383,13 @@ impl Renderer {
             Message::Stop => {
                 self.endless = false;
                 self.count_in = 0;
-                self.jump(0.0);
+                self.jump(self.cycle.map_or(0.0, |c| c.0));
                 self.playing = false;
                 self.release_all();
             }
             Message::Seek(tick) => {
-                self.jump(self.plan.as_ref().map_or(0.0, |p| if self.playing { tick % p.length } else { tick }));
+                let inside = self.cycle.is_some_and(|c| (c.0..c.1).contains(&tick));
+                self.jump(self.plan.as_ref().map_or(0.0, |p| if self.playing && !inside { tick % p.length } else { tick }));
                 self.release_all();
             }
             Message::NoteOn { channel, pitch, velocity } => {
@@ -405,6 +427,7 @@ impl Renderer {
         }
         self.entered = tick;
         self.position = tick;
+        self.looping = self.cycle.is_some_and(|c| tick < c.1);
         self.played = -1.0;
         self.cursor = self.plan.as_ref().map_or(0, |p| p.events.partition_point(|e| e.tick < tick));
     }
@@ -512,11 +535,17 @@ impl Renderer {
         let (length, per_frame) = (plan.length, plan.speed / self.rate);
         // Tolerance keeps rounding from moving a note by a frame.
         let tolerance = per_frame * 1e-4;
-        if self.position + tolerance >= length && !self.endless {
+        let endless = self.endless || self.looping;
+        if let Some((start, end)) = self.cycle.filter(|c| self.looping && self.position + tolerance >= c.1) {
+            let over = (self.position - end).max(0.0);
+            self.jump(start);
+            self.position += over;
+        } else if self.position + tolerance >= length && !endless {
             self.position = (self.position - length).max(0.0);
             self.played = -1.0;
             self.cursor = 0;
             self.entered = -1.0;
+            self.looping = self.cycle.is_some();
         }
         while let Some((id, source, velocity, pitch, length)) = self.plan.as_ref().and_then(|p| {
             let e = p.events.get(self.cursor).filter(|e| e.tick <= self.position + tolerance)?;
@@ -530,7 +559,7 @@ impl Renderer {
             }
         }
         self.played = self.position + tolerance;
-        let next = self.plan.as_ref().and_then(|p| p.events.get(self.cursor)).map_or(if self.endless { f64::INFINITY } else { length }, |e| e.tick);
+        let next = self.plan.as_ref().and_then(|p| p.events.get(self.cursor)).map_or(if endless { f64::INFINITY } else { length }, |e| e.tick);
         let n = (((next - self.position) / per_frame - 1e-4).ceil() as usize).clamp(1, limit);
         self.position += n as f64 * per_frame;
         n
@@ -638,7 +667,7 @@ fn mix_clips(plan: &mut Plan, range: std::ops::Range<usize>, frames: usize, tick
     for c in &mut plan.clips {
         // The first output frame at or after a tick, with the same tolerance that notes have.
         let index = |t: f64| ((t - tick) / per_frame - 1e-4).ceil().clamp(0.0, range.len() as f64) as usize;
-        let (first, last) = (index(c.start), index(c.end));
+        let (first, last) = (index(c.start), index(if c.handover { c.end + FADE_SECONDS as f64 * plan.speed } else { c.end }));
         if first >= last || (c.level == 0.0 && c.target == 0.0) {
             continue;
         }
@@ -660,7 +689,9 @@ fn mix_clips(plan: &mut Plan, range: std::ops::Range<usize>, frames: usize, tick
             if let Some(from) = from {
                 k *= since(from).clamp(0.0, 1.0);
             }
-            if !c.joined[1] {
+            if c.handover {
+                k *= (1.0 - since(c.end)).clamp(0.0, 1.0);
+            } else if !c.joined[1] {
                 k *= (-since(c.end)).clamp(0.0, 1.0);
             }
             if let Edge::Leaving { level } = edge {

@@ -1,6 +1,6 @@
 use crate::effect::{Effect, EffectKind};
 use crate::project::*;
-use crate::song::{Audio, Automation, Clip, Content, Point, Target};
+use crate::song::{Audio, Automation, Clip, Content, Part, Point, Takes, Target};
 use crate::synth::Synth;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -54,6 +54,10 @@ pub enum Command {
     AddClip { lane: usize, pattern: Id, start: u32, length: u32 },
     /// Puts audio on the timeline with its own mixer track, which clips of the same audio share.
     AddAudio { name: String, sample: SampleRef, seconds: f64, fit: Option<u32>, lane: Option<usize>, start: u32, length: u32 },
+    /// Puts a loop recording on the first lane with room, playing one of its takes.
+    AddTakes { name: String, sample: SampleRef, seconds: f64, take_seconds: f64, count: u32, take: u32, start: u32, length: u32 },
+    /// Uses one take of a loop recording between two ticks of the song.
+    UseTake { clip: Id, take: u32, from: u32, to: u32 },
     /// Adds a flat line at the control's current value.
     AddAutomation { target: Target, lane: Option<usize>, start: u32, length: u32 },
     /// Copies a clip to straight after it.
@@ -321,10 +325,19 @@ impl Project {
                 // The channel is made before the clip can be checked, so work on a copy.
                 let mut next = self.clone();
                 let channel = next.timeline_channel(name, sample);
-                let audio = Audio { channel, seconds: *seconds, offset: 0.0, fit: *fit };
+                let audio = Audio { channel, seconds: *seconds, offset: 0.0, fit: *fit, takes: None };
                 next.place(*lane, *start, *length, Content::Audio(audio))?;
                 *self = next;
             }
+            AddTakes { name, sample, seconds, take_seconds, count, take, start, length } => {
+                let mut next = self.clone();
+                let channel = next.timeline_channel(name, sample);
+                let takes = Takes { seconds: *take_seconds, count: *count, parts: vec![Part { from: 0.0, take: *take }] };
+                let audio = Audio { channel, seconds: *seconds, offset: 0.0, fit: None, takes: Some(takes) };
+                next.place(None, *start, *length, Content::Audio(audio))?;
+                *self = next;
+            }
+            UseTake { clip, take, from, to } => self.use_take(*clip, *take, *from, *to)?,
             AddAutomation { target, lane, start, length } => {
                 let value = target.to_position(self.control(target).ok_or(EditError::Range("control"))?);
                 let points = vec![Point { tick: 0, value }, Point { tick: (*length).max(1), value }];

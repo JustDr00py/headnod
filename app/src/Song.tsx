@@ -3,8 +3,9 @@ import type { SoundDrop } from './Browser'
 import { allTargets, targetColor, targetName, targetText } from './controls'
 import { useActions } from './palette'
 import { RecordBar } from './RecordBar'
-import { BAR, clipAt, clipNotes, HEAD, laneHeight, moveClip, partAt, passLength, refit, resizeClip, RULER, speedText, uses, valueAt, withPoint } from './song'
+import { BAR, clipAt, clipNotes, HEAD, laneHeight, loopBetween, moveClip, partAt, passLength, refit, resizeClip, RULER, speedText, takeSpans, uses, valueAt, withPoint } from './song'
 import { call, type Clip, edit, type Point, type Project, STEP, update, useStore } from './store'
+import { Takes } from './Takes'
 import { channelColor, INK, patternColor } from './theme'
 import { onTransport } from './transport'
 import { Icon, Menu } from './ui'
@@ -13,7 +14,7 @@ import { waveOf } from './waves'
 const GRIDS: Record<string, number> = { Bar: BAR, '1/2 bar': BAR / 2, Beat: BAR / 4, Step: STEP }
 type Drag = { kind: 'move' | 'resize' | 'point'; clip: Clip; tick: number; lane: number }
 
-export function Song({ project, pattern, bar, input, taking }: { project: Project; pattern: number; bar: () => number; input: string | null; taking: number | null }) {
+export function Song({ project, pattern, bar, input, taking, cycle }: { project: Project; pattern: number; bar: () => number; input: string | null; taking: number | null; cycle: [number, number] | null }) {
   const { lanes, clips } = project.song
   const { tempo } = project
   const view = useRef<HTMLDivElement>(null)
@@ -36,7 +37,16 @@ export function Song({ project, pattern, bar, input, taking }: { project: Projec
   const shown = draft ? clips.map((c) => (c.id === draft.id ? draft : c)) : clips
   const selected = shown.find((c) => c.id === chosen)
   const end = Math.max(...shown.map((c) => c.start + c.length), 0)
-  const extent = (Math.ceil(end / BAR) + 16) * BAR
+  // A recording may run on well past the end.
+  const extent = taking === null ? (Math.ceil(Math.max(end, cycle?.[1] ?? 0) / BAR) + 16) * BAR : 1000 * BAR
+  /** Where a drag along the ruler began, and the loop it makes. */
+  const ruling = useRef<number | null>(null)
+  const [ruled, setRuled] = useState<[number, number] | null>(null)
+  const loop = ruled ?? cycle
+  /** The loop recording whose takes are listed. It is opened by hand, so selecting clips never moves the timeline. */
+  const [comping, setComping] = useState<number | null>(null)
+  const listed = clips.find((c) => c.id === comping && c.audio?.takes)
+  const pass = useRef(1)
   const shared = selected?.pattern ? uses(clips, selected.pattern) : 0
   const named = (id?: number) => project.patterns.find((p) => p.id === id)
 
@@ -59,6 +69,15 @@ export function Song({ project, pattern, bar, input, taking }: { project: Projec
       g.fillRect(0, RULER + i * LANE, width, LANE - 1)
     })
     g.font = '11px system-ui'
+    if (loop) {
+      const [from, to] = loop
+      g.fillStyle = `${INK.mint}${ruled ? '66' : '44'}`
+      g.fillRect(x(from), 0, (to - from) * zoom, RULER - 3)
+      g.fillStyle = `${INK.mint}0f`
+      g.fillRect(x(from), RULER, (to - from) * zoom, height)
+      g.fillStyle = INK.mint
+      for (const t of loop) g.fillRect(x(t) - 1, 0, 2, RULER - 3)
+    }
     // Label every bar, or every fourth when they are narrow.
     const every = BAR * zoom < 34 ? 4 : 1
     for (let bar = Math.floor(v.scrollLeft / zoom / BAR); x(bar * BAR) < width; bar++) {
@@ -112,6 +131,11 @@ export function Song({ project, pattern, bar, input, taking }: { project: Projec
           const tall = Math.max(0.5, Math.min(1, peak) * (LANE - HEAD - 11) / 2)
           g.fillRect(left + px, middle - tall, 1, tall * 2)
         }
+        const { takes } = c.audio
+        if (takes && takes.count > 1) {
+          for (const s of takeSpans(c, tempo)) if (s.from > 0) again.push(s.from)
+          name += ` · ${takes.count} takes`
+        }
         if (c.audio.fit) for (let t = pass * (1 - c.audio.offset / c.audio.seconds); t < c.length; t += pass) again.push(t)
       }
       if (c.automation) {
@@ -157,6 +181,7 @@ export function Song({ project, pattern, bar, input, taking }: { project: Projec
       g.globalAlpha = 0.25
       g.fillRect(x(taking), 0, Math.max(0, playhead.current - taking) * zoom, height)
       g.globalAlpha = 1
+      if (cycle) g.fillText(`Take ${pass.current}`, x(taking) + 6, RULER + 14)
     }
     g.fillRect(x(playhead.current), 0, 2, height)
   }
@@ -187,11 +212,24 @@ export function Song({ project, pattern, bar, input, taking }: { project: Projec
   recording.current = taking !== null
   useEffect(() => onTransport((t) => {
     if (!t.song || t.position === playhead.current) return
+    if (recording.current && t.position < playhead.current) pass.current++
     playhead.current = t.position
     // Keep a recording in sight, and show a place that was jumped to.
     if (recording.current || (!t.playing && t.position > 0)) follow.current()
     latest.current()
   }), [])
+
+  // Selects a new recording, and lists its takes if it has several.
+  const before = useRef({ taking, last: 0 })
+  useEffect(() => {
+    const newest = clips.reduce<Clip | undefined>((a, c) => (c.audio && c.id > (a?.id ?? before.current.last) ? c : a), undefined)
+    if (before.current.taking !== null && taking === null && newest) {
+      setChosen(newest.id)
+      if ((newest.audio?.takes?.count ?? 1) > 1) setComping(newest.id)
+    }
+    if (before.current.taking === null && taking !== null) pass.current = 1
+    before.current = { taking, last: taking === null ? 0 : Math.max(0, ...clips.map((c) => c.id)) }
+  }, [taking, clips])
 
   const point = (e: { clientX: number; clientY: number }) => {
     const box = canvas.current!.getBoundingClientRect()
@@ -226,7 +264,12 @@ export function Song({ project, pattern, bar, input, taking }: { project: Projec
     view.current!.focus({ preventScroll: true })
     if (drag.current || (e.button !== 0 && e.button !== 2)) return
     const p = point(e)
-    if (p.ruler) return void call('seek', { tick: Math.floor(p.tick / snap) * snap })
+    if (p.ruler) {
+      if (e.button !== 0) return
+      e.currentTarget.setPointerCapture(e.pointerId)
+      ruling.current = p.tick
+      return void call('seek', { tick: Math.floor(p.tick / snap) * snap })
+    }
     const hit = clipAt(shown, p.tick, p.lane)
     const inside = hit?.automation && !p.head
     if (inside && e.button === 2) {
@@ -260,12 +303,17 @@ export function Song({ project, pattern, bar, input, taking }: { project: Projec
     void edit({ type: 'addClip', lane: p.lane, pattern, start, length: source.steps * STEP })
   }
   const move = (e: PointerEvent<HTMLCanvasElement>) => {
-    if (drag.current) return e.buttons === 0 ? up() : track(e)
+    if (drag.current || ruling.current !== null) return e.buttons === 0 ? up() : track(e)
     const p = point(e)
     const hit = p.ruler ? undefined : clipAt(shown, p.tick, p.lane)
     e.currentTarget.style.cursor = hit?.automation && !p.head ? 'crosshair' : hit ? (atEdge(hit, p.tick) ? 'ew-resize' : 'grab') : p.ruler ? 'pointer' : 'copy'
   }
   const track = (e: PointerEvent) => {
+    if (ruling.current !== null) {
+      const { tick } = point(e)
+      if (ruled || Math.abs(tick - ruling.current) * zoom > 5) setRuled(loopBetween(ruling.current, tick, snap))
+      return
+    }
     const d = drag.current
     if (!d) return
     const p = point(e)
@@ -278,7 +326,13 @@ export function Song({ project, pattern, bar, input, taking }: { project: Projec
     live.current = next
     setDraft(next)
   }
+  const setLoop = (range: [number, number] | null) => update('set_loop', { range })
   const up = () => {
+    if (ruling.current !== null) {
+      ruling.current = null
+      if (ruled) void setLoop(ruled).then(() => setRuled(null))
+      return
+    }
     const d = drag.current
     const next = live.current
     drag.current = null
@@ -297,6 +351,11 @@ export function Song({ project, pattern, bar, input, taking }: { project: Projec
     if (at < c.start + STEP || at > c.start + c.length - STEP) useStore.setState({ error: 'To split a clip, click the bar numbers above it to put the playhead inside it, or Ctrl+click where you want the cut.' })
     else void edit({ type: 'splitClip', clip: c.id, at })
   }
+  /** Loops the selected clip, or else four bars from the playhead. */
+  const toggleLoop = () => {
+    if (cycle) return void setLoop(null)
+    void setLoop(selected ? loopBetween(selected.start, selected.start + selected.length, BAR) : [bar(), bar() + 4 * BAR])
+  }
   const onKey = (e: KeyboardEvent) => {
     if (!selected) return
     if (e.key === 'Delete' || e.key === 'Backspace') remove(selected.id)
@@ -306,6 +365,8 @@ export function Song({ project, pattern, bar, input, taking }: { project: Projec
   }
 
   useActions('Clip', [
+    { name: cycle ? 'Turn off loop' : selected ? 'Loop the selected clip' : 'Loop four bars', run: toggleLoop },
+    ...((selected?.audio?.takes?.count ?? 1) > 1 ? [{ name: 'Choose takes', run: () => setComping(selected!.id) }] : []),
     ...(selected ? [
       { name: 'Repeat clip', keys: 'Ctrl D', run: () => repeat(selected) },
       { name: 'Remove clip', keys: 'Delete', run: () => remove(selected.id) },
@@ -325,6 +386,8 @@ export function Song({ project, pattern, bar, input, taking }: { project: Projec
         <Menu label="Add automation" content={allTargets(project).map((target) => ({
           name: targetName(project, target), run: () => edit({ type: 'addAutomation', target, lane: null, start: bar(), length: 4 * BAR }),
         }))}><Icon name="plus" />Automation</Menu>
+        <button className={cycle ? 'loop on' : 'loop'} aria-pressed={!!cycle} disabled={taking !== null} onClick={toggleLoop}
+          title="Repeats part of the song. Drag along the bar numbers to choose which. Recording over a loop keeps every pass as a take.">Loop</button>
         <RecordBar input={input} taking={taking !== null} />
       </div>
       {/* Always present, so selecting a clip cannot shift the timeline during a drag. */}
@@ -332,7 +395,8 @@ export function Song({ project, pattern, bar, input, taking }: { project: Projec
         {!selected && <span className="hint">Select a clip to edit, repeat or remove it.</span>}
         {selected && <>
           {selected.pattern && <button onClick={() => update('edit_pattern', { pattern: selected.pattern })}>Edit notes</button>}
-          {selected.audio && <select aria-label="Fit" title="Speeds the sound up or slows it down to last this long, as a sampler does" value={selected.audio.fit ?? ''}
+          {(selected.audio?.takes?.count ?? 1) > 1 && <button className="on" onClick={() => setComping(comping === selected.id ? null : selected.id)}>{comping === selected.id ? 'Close takes' : 'Choose takes'}</button>}
+          {selected.audio && !selected.audio.takes && <select aria-label="Fit" title="Speeds the sound up or slows it down to last this long, as a sampler does" value={selected.audio.fit ?? ''}
             onChange={(e) => edit({ type: 'setClip', clip: refit(selected, e.target.value ? Number(e.target.value) : null, tempo) })}>
             <option value="">Original speed</option>
             {[...new Set([BAR / 2, BAR, 2 * BAR, 4 * BAR, 8 * BAR, 16 * BAR, ...(selected.audio.fit ? [selected.audio.fit] : [])])].sort((a, b) => a - b)
@@ -365,7 +429,8 @@ export function Song({ project, pattern, bar, input, taking }: { project: Projec
           <div style={{ width: extent * zoom, height: 1 }} />
         </div>
       </div>
-      <p className="hint">Click a lane to place the chosen pattern · drag to move · drag the right edge to loop · right-click to remove · click bar numbers to jump · Ctrl+click audio to split it</p>
+      {listed && <Takes key={listed.id} project={project} clip={listed} onClose={() => setComping(null)} />}
+      <p className="hint">Click a lane to place the chosen pattern · drag to move · drag the right edge to loop · right-click to remove · click bar numbers to jump, or drag along them to loop · Ctrl+click audio to split it</p>
     </section>
   )
 }

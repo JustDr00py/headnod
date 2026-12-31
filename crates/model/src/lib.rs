@@ -12,5 +12,5 @@ pub use effect::{Effect, EffectKind, MAX_PARAMS, Param};
 pub use history::History;
 pub use project::*;
 pub use record::{recorded_length, recorded_start};
-pub use song::{Audio, Automation, BAR, Clip, Content, Lane, MAX_SONG, Point, Song, Target};
+pub use song::{Audio, Automation, BAR, Clip, Content, Lane, MAX_SONG, MAX_TAKES, Part, Piece, Point, Song, Takes, Target};
 pub use synth::{Synth, SynthSetting, Wave};

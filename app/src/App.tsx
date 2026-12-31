@@ -223,7 +223,7 @@ export function App() {
             {[...new Set([8, 16, 32, 64, pattern.steps])].sort((a, b) => a - b).map((n) => <option key={n} value={n}>{n} steps</option>)}
           </select>
         </div>
-        {tab === 'Song' && <Song project={project} pattern={pattern.id} bar={songBar} input={view.input} taking={view.taking} />}
+        {tab === 'Song' && <Song project={project} pattern={pattern.id} bar={songBar} input={view.input} taking={view.taking} cycle={view.cycle} />}
         {tab === 'Notes' && <Roll key={`${focused!.id}:${pattern.id}`} channels={beats} channel={focused!} pattern={pattern} onChannel={openNotes} onClose={() => setNotes(false)} />}
         {tab === 'Beat' && <>
           <Sequencer channels={beats} pattern={pattern} focus={view.focus} onOpenNotes={openNotes} onAddSynth={() => addSynth('Round bass')} />

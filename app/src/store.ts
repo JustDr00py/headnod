@@ -12,7 +12,9 @@ export interface Synth {
 }
 export interface Channel { synth: Synth | null; id: number; name: string; sample: { hash: string; name: string } | null; gain: number; pan: number; muted: boolean; timeline: boolean; track: number | null }
 export interface Pattern { id: number; name: string; steps: number; notes: Record<string, Note[]> }
-export interface Audio { channel: number; seconds: number; offset: number; fit: number | null }
+export interface Audio { channel: number; seconds: number; offset: number; fit: number | null; takes?: TakeList }
+/** Takes of one loop, one after another in the sample. Each part lasts until the next. Times are seconds within a take. */
+export interface TakeList { seconds: number; count: number; parts: { from: number; take: number }[] }
 export interface Point { tick: number; value: number }
 export type Target =
   | { type: 'master' }
@@ -29,7 +31,7 @@ export interface EffectSpec { kind: string; label: string; params: Param[] }
 export interface Track { shared: boolean; sends: Record<string, number>; effects: Effect[]; id: number; name: string; gain: number; pan: number; muted: boolean; solo: boolean }
 export interface Project { name: string; tempo: number; swing: number; channels: Channel[]; patterns: Pattern[]; song: { lanes: { name: string; muted: boolean }[]; clips: Clip[] }; mixer: { effects: Effect[]; master_gain: number; tracks: Track[] } }
 export interface View {
-  project: Project; pattern: number; song: boolean; focus: number | null; recording: boolean; /** Where the audio being recorded starts. */ taking: number | null; /** The open audio input; empty for the default one. */ input: string | null; metronome: boolean; tidy: boolean; keyboards: string[]; canUndo: boolean; canRedo: boolean; dirty: boolean
+  project: Project; pattern: number; song: boolean; focus: number | null; recording: boolean; /** Where the audio being recorded starts. */ taking: number | null; /** The part of the song that repeats, in ticks. */ cycle: [number, number] | null; /** The open audio input; empty for the default one. */ input: string | null; metronome: boolean; tidy: boolean; keyboards: string[]; canUndo: boolean; canRedo: boolean; dirty: boolean
   path: string | null; missing: string[]; audioError: string | null; warning: string | null; unsaved: number; revision: number
 }
 /** Work left by a crash. */
@@ -70,6 +72,7 @@ export type Command =
   | { type: 'repeatClip'; clip: number }
   | { type: 'splitClip'; clip: number; at: number }
   | { type: 'removeClip'; clip: number }
+  | { type: 'useTake'; clip: number; take: number; from: number; to: number }
   | { type: 'makeUnique'; clip: number }
   | { type: 'addLane' }
   | { type: 'setLaneMuted'; lane: number; muted: boolean }

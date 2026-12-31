@@ -133,6 +133,11 @@ fn record_audio(s: Shared, count_in: bool, nudge: f64) -> Reply<View> {
 }
 
 #[tauri::command]
+fn set_loop(s: Shared, range: Option<(u32, u32)>) -> Reply<View> {
+    lock(&s).set_loop(range)
+}
+
+#[tauri::command]
 fn set_metronome(s: Shared, on: bool) -> Reply<View> {
     lock(&s).set_metronome(on)
 }
@@ -266,7 +271,7 @@ async fn waveform(s: Shared<'_>, hash: String) -> Reply<Vec<f32>> {
     // The lock is released before the slow part.
     let sample = lock(&s).sample(&hash);
     let Some(sample) = sample else { return Ok(vec![]) };
-    let part = sample.frames.len().div_ceil(4096).max(1);
+    let part = sample.frames.len().div_ceil(4096).clamp(1, 512);
     Ok(sample.frames.chunks(part).map(|c| c.as_flattened().iter().fold(0.0f32, |m, x| m.max(x.abs()))).collect())
 }
 
@@ -516,7 +521,7 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
-            view, edit, end_gesture, undo, redo, select_pattern, play, stop, set_song, edit_pattern, seek, record, inputs, set_input, set_side, record_audio, set_metronome, set_tidy, focus_channel,
+            view, edit, end_gesture, undo, redo, select_pattern, play, stop, set_song, edit_pattern, seek, record, inputs, set_input, set_side, record_audio, set_loop, set_metronome, set_tidy, focus_channel,
             release_keys, key, transport, preview_channel, browse,
             pick_sample_folder, preview_file, add_file, add_audio, waveform, effects, export, new_project, open_project, save_project, versions, save_version, restore_version,
             unsaved, recover, forget_unsaved, bench_done

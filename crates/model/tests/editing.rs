@@ -136,8 +136,8 @@ fn audio(start: u32, length: u32, fit: Option<u32>) -> Command {
 }
 
 fn sound(c: &Clip) -> Audio {
-    match c.content {
-        Content::Audio(a) => a,
+    match &c.content {
+        Content::Audio(a) => a.clone(),
         _ => panic!("not audio"),
     }
 }
@@ -274,4 +274,91 @@ fn shared_effects_are_fed_by_plain_tracks_only() {
     assert_eq!(serde_json::from_str::<Project>(&text).unwrap(), p);
     p.apply(&Command::RemoveShared { track: room }).unwrap();
     assert!(p.mixer.tracks[0].sends.is_empty() && p.song.clips.is_empty());
+}
+
+/// Three four-second takes of two bars at 120 BPM, the last of them cut short, playing the second.
+fn takes() -> Project {
+    let mut p = Project::default();
+    let sample = SampleRef { hash: "t".into(), name: "Recording 1".into() };
+    p.apply(&Command::AddTakes {
+        name: "Recording 1".into(), sample, seconds: 10.0, take_seconds: 4.0, count: 3, take: 1, start: BAR, length: 2 * BAR,
+    }).unwrap();
+    p
+}
+
+fn parts(p: &Project, clip: usize) -> Vec<(f64, u32)> {
+    sound(&p.song.clips[clip]).takes.unwrap().parts.iter().map(|p| (p.from, p.take)).collect()
+}
+
+#[test]
+fn the_best_parts_of_takes_can_be_put_together() {
+    let mut p = takes();
+    let clip = p.song.clips[0].id;
+    let mut pick = |take, from, to| {
+        p.apply(&Command::UseTake { clip, take, from: BAR + from, to: BAR + to }).unwrap();
+        parts(&p, 0)
+    };
+    assert_eq!(pick(0, BAR / 2, BAR), [(0.0, 1), (1.0, 0), (2.0, 1)]);
+    assert_eq!(pick(2, BAR, 9 * BAR), [(0.0, 1), (1.0, 0), (2.0, 2)]);
+    // Across a join, then up to one: no part is left that plays the same take as the one before it.
+    assert_eq!(pick(2, BAR / 4, BAR), [(0.0, 1), (0.5, 2)]);
+    assert_eq!(pick(0, 0, BAR / 4), [(0.0, 0), (0.5, 2)]);
+    assert_eq!(pick(1, 0, 2 * BAR), [(0.0, 1)]);
+    for (take, from, to) in [(3, 0, BAR), (0, BAR, BAR), (0, 0, BAR / 2)] {
+        let command = Command::UseTake { clip, take, from, to };
+        assert!(p.apply(&command).is_err(), "{command:?}");
+    }
+}
+
+#[test]
+fn a_clip_plays_the_chosen_takes_one_after_another() {
+    let mut p = takes();
+    let clip = p.song.clips[0].id;
+    p.apply(&Command::UseTake { clip, take: 2, from: 2 * BAR, to: 3 * BAR }).unwrap();
+    let pieces = |p: &Project, i: usize| {
+        let c = &p.song.clips[i];
+        sound(c).pieces(c.start, c.length, p.tempo).iter().map(|q| (q.start / BAR as f64, q.end / BAR as f64, q.from)).collect::<Vec<_>>()
+    };
+    assert_eq!(pieces(&p, 0), [(1.0, 2.0, 4.0), (2.0, 3.0, 10.0)]);
+    // Splitting keeps what each half plays, and the halves can then choose takes of their own.
+    p.apply(&Command::SplitClip { clip, at: BAR * 3 / 2 }).unwrap();
+    assert_eq!(pieces(&p, 0), [(1.0, 1.5, 4.0)]);
+    assert_eq!(pieces(&p, 1), [(1.5, 2.0, 5.0), (2.0, 3.0, 10.0)]);
+    p.apply(&Command::UseTake { clip: p.song.clips[1].id, take: 0, from: BAR * 3 / 2, to: 2 * BAR }).unwrap();
+    assert_eq!(pieces(&p, 0), [(1.0, 1.5, 4.0)]);
+    assert_eq!(pieces(&p, 1), [(1.5, 2.0, 1.0), (2.0, 3.0, 10.0)]);
+    // A longer clip is silent after its take instead of running on into the next one.
+    let mut long = p.song.clips[1].clone();
+    long.length = 4 * BAR;
+    p.apply(&Command::SetClip { clip: long }).unwrap();
+    assert!(pieces(&p, 1)[1].1 < 3.001);
+}
+
+#[test]
+fn broken_takes_are_refused_and_good_ones_survive_saving() {
+    let p = takes();
+    let text = serde_json::to_string(&p).unwrap();
+    assert_eq!(serde_json::from_str::<Project>(&text).unwrap(), p);
+    let change = |f: &dyn Fn(&mut Audio)| {
+        let mut clip = p.song.clips[0].clone();
+        if let Content::Audio(a) = &mut clip.content {
+            f(a);
+        }
+        p.clone().apply(&Command::SetClip { clip })
+    };
+    assert!(change(&|_| {}).is_ok());
+    assert!(change(&|a| a.fit = Some(BAR)).is_err());
+    assert!(change(&|a| a.offset = 5.0).is_err());
+    for f in [
+        (|t: &mut Takes| t.seconds = f64::NAN) as fn(&mut Takes),
+        |t| t.count = 4,
+        |t| t.count = 0,
+        |t| t.parts.clear(),
+        |t| t.parts[0].take = 3,
+        |t| t.parts[0].from = 1.0,
+        |t| t.parts.push(Part { from: 0.0, take: 1 }),
+        |t| t.parts.push(Part { from: f64::NAN, take: 1 }),
+    ] {
+        assert!(change(&|a| f(a.takes.as_mut().unwrap())).is_err());
+    }
 }

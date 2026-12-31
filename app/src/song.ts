@@ -33,8 +33,26 @@ export const passLength = (a: Audio, tempo: number) => a.fit ?? (a.seconds * tem
 
 /** Which part of the sample, from 0 to 1, is heard at a tick of the clip. Null once it has ended. */
 export function partAt(a: Audio, tick: number, tempo: number): number | null {
+  if (a.takes) {
+    const time = a.offset + (tick * 60) / (tempo * 960)
+    const take = a.takes.parts.findLast((p) => p.from <= time)?.take ?? 0
+    return time < a.takes.seconds ? Math.min(1, (take * a.takes.seconds + time) / a.seconds) : null
+  }
   const part = a.offset / a.seconds + tick / passLength(a, tempo)
   return a.fit ? part % 1 : part < 1 ? part : null
+}
+
+/** Which take is heard when, in ticks from the start of a clip. */
+export function takeSpans(c: Clip, tempo: number): { take: number; from: number; to: number }[] {
+  const { takes, offset } = c.audio!
+  const tick = (time: number) => Math.max(0, Math.min(c.length, ((time - offset) * tempo * 960) / 60))
+  return takes!.parts.map((p, i) => ({ take: p.take, from: tick(p.from), to: tick(takes!.parts[i + 1]?.from ?? takes!.seconds) })).filter((s) => s.to - s.from > 0.5)
+}
+
+/** The bars, or parts of bars, that a drag along the ruler covers. */
+export const loopBetween = (a: number, b: number, snap: number): [number, number] => {
+  const from = Math.floor(Math.min(a, b) / snap) * snap
+  return [from, Math.max(from + Math.max(snap, 960), Math.ceil(Math.max(a, b) / snap) * snap)]
 }
 
 /** Changes how many ticks the sample lasts. A clip that showed exactly one pass still does. */

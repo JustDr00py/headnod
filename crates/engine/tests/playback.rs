@@ -603,3 +603,99 @@ fn the_playhead_can_rest_past_the_end_but_plays_from_the_start() {
     r.process(&mut out);
     assert!(c.status.position_ticks() < BAR as f64);
 }
+
+#[test]
+fn a_loop_repeats_exactly_at_any_buffer_size() {
+    // Notes on the first and third step of each of eight bars. Only the second and third bar repeat.
+    let mut p = clicks(&[0, 2]);
+    p.apply(&AddClip { lane: 0, pattern: 1, start: 0, length: 8 * BAR }).unwrap();
+    for bpm in [120.0, 137.3] {
+        p.apply(&SetTempo { bpm }).unwrap();
+        let bar = 240.0 / bpm * RATE as f64;
+        for size in [256, 1000] {
+            let (mut c, mut r) = new(RATE);
+            c.set_plan(song(&p, &sample(1))).unwrap();
+            c.set_loop(Some((BAR as f64, 3.0 * BAR as f64))).unwrap();
+            c.play().unwrap();
+            let mut out = vec![[0.0; 2]; (bar * 9.0) as usize];
+            out.chunks_mut(size).for_each(|b| assert_no_alloc(|| r.process(b)));
+            let at = onsets(&out);
+            assert_eq!(at.len(), 18, "{at:?}");
+            for (i, at) in at.iter().enumerate() {
+                let wanted = (i / 2) as f64 * bar + (i % 2) as f64 * bar / 8.0;
+                assert!((*at as f64 - wanted).abs() <= 1.0, "{bpm} BPM, note {i} at {at}, not {wanted}");
+            }
+            // The ninth bar played is the third of the song.
+            assert!((2.9..=3.0).contains(&(c.status.position_ticks() / BAR as f64)), "{}", c.status.position_ticks());
+            c.stop().unwrap();
+            r.process(&mut out[..size]);
+            assert_eq!(c.status.position_ticks(), BAR as f64);
+        }
+    }
+}
+
+#[test]
+fn a_loop_can_lie_past_the_end_and_be_recorded_over() {
+    let (mut c, mut r) = new(RATE);
+    let p = clicks(&[]);
+    c.set_plan(song(&p, &sample(1))).unwrap();
+    c.set_loop(Some((10.0 * BAR as f64, 11.0 * BAR as f64))).unwrap();
+    c.record(10.0 * BAR as f64, 4).unwrap();
+    // A bar of count-in and then two and a half passes.
+    let mut out = vec![[0.0; 2]; 96_000 * 7 / 2];
+    out.chunks_mut(256).for_each(|b| r.process(b));
+    assert_eq!(c.status.position_ticks().round(), 10.5 * BAR as f64);
+    // An edit does not move the playhead out of the loop.
+    c.set_plan(song(&p, &sample(1))).unwrap();
+    r.process(&mut out[..256]);
+    assert!(c.status.position_ticks() > 10.5 * BAR as f64);
+}
+
+#[test]
+fn the_metronome_never_skips_or_doubles_a_beat() {
+    for bpm in [84.0, 97.3, 151.7] {
+        let mut p = clicks(&[]);
+        p.apply(&AddClip { lane: 0, pattern: 1, start: 0, length: 4 * BAR }).unwrap();
+        p.apply(&SetTempo { bpm }).unwrap();
+        let beat = 60.0 / bpm * RATE as f64;
+        let (mut c, mut r) = new(RATE);
+        c.set_plan(song(&p, &sample(1))).unwrap();
+        c.set_loop(Some((0.0, 2.0 * BAR as f64))).unwrap();
+        c.metronome(true).unwrap();
+        c.play().unwrap();
+        let mut out = vec![[0.0; 2]; (beat * 63.5) as usize];
+        out.chunks_mut(256).for_each(|b| r.process(b));
+        let mut starts: Vec<usize> = vec![];
+        for i in (0..out.len()).filter(|&i| out[i][0].abs() > 0.02) {
+            if starts.last().is_none_or(|s| i > s + 5_000) {
+                starts.push(i);
+            }
+        }
+        assert_eq!(starts.len(), 64, "{bpm} BPM");
+        assert!(starts.iter().enumerate().all(|(i, s)| (*s as f64 - i as f64 * beat).abs() < 6.0), "{bpm} BPM");
+    }
+}
+
+#[test]
+fn parts_of_takes_join_without_a_dip_or_a_click() {
+    // Three two-second takes, each at its own level.
+    let levels = [0.2f32, 0.6, 1.0];
+    let s = Arc::new(Sample { rate: RATE, frames: (0..288_000).map(|i| [levels[i / 96_000]; 2]).collect() });
+    let mut p = Project::default();
+    let sample = SampleRef { hash: "x".into(), name: "x".into() };
+    p.apply(&AddTakes { name: "x".into(), sample, seconds: 6.0, take_seconds: 2.0, count: 3, take: 1, start: 0, length: BAR }).unwrap();
+    p.apply(&SetChannelGain { channel: p.channels[0].id, gain: 1.0 }).unwrap();
+    p.apply(&SetMasterGain { gain: 1.0 }).unwrap();
+    let clip = p.song.clips[0].id;
+    p.apply(&UseTake { clip, take: 2, from: BAR / 4, to: BAR / 2 }).unwrap();
+    p.apply(&UseTake { clip, take: 0, from: BAR * 3 / 4, to: BAR }).unwrap();
+    let out = render_offline(song(&p, &s), RATE, 1);
+    for (at, level) in [(12_000, 0.6), (36_000, 1.0), (60_000, 0.6), (84_000, 0.2)] {
+        assert!((out[at][0] - level).abs() < 1e-3, "{at}: {}", out[at][0]);
+    }
+    let jump = out.windows(2).map(|w| (w[1][0] - w[0][0]).abs()).fold(0.0, f32::max);
+    assert!(jump < 0.01, "clicks by {jump}");
+    // While one take gives way to the next, the level stays between the two.
+    assert!(out[23_000..25_000].iter().all(|f| f[0] > 0.599), "dips");
+    assert!(out[47_000..49_000].iter().all(|f| f[0] > 0.599), "dips");
+}

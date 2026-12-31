@@ -96,6 +96,8 @@ pub(crate) struct PlanClip {
     pub looped: bool,
     /// Whether the audio carries straight on from, or into, a neighbouring clip.
     pub joined: [bool; 2],
+    /// Whether the next piece takes over at the end, so this one fades out under it.
+    pub handover: bool,
     /// Glides to `target`, so muting a lane does not click.
     pub level: f32,
     pub target: f32,
@@ -455,21 +457,25 @@ fn plan_effect(project: &Project, e: &Effect, keys: &mut Vec<(usize, Vec<Frame>)
 }
 
 fn audio_clips(project: &Project, channels: &[PlanChannel], lane_on: impl Fn(&model::Clip) -> bool) -> Vec<PlanClip> {
-    let mut clips: Vec<_> = project.song.clips.iter().filter_map(|c| {
-        let Content::Audio(a) = &c.content else { return None };
-        let channel = channels.iter().position(|p| p.id == a.channel)?;
-        let sample = channels[channel].sample.clone().filter(|s| !s.frames.is_empty())?;
+    let mut clips = vec![];
+    for c in &project.song.clips {
+        let Content::Audio(a) = &c.content else { continue };
+        let Some(channel) = channels.iter().position(|p| p.id == a.channel) else { continue };
+        let Some(sample) = channels[channel].sample.clone().filter(|s| !s.frames.is_empty()) else { continue };
         let (rate, frames) = (sample.rate as f64, sample.frames.len() as f64);
         let step = match a.fit {
             Some(ticks) => frames / ticks as f64,
             None => a.rate(project.tempo) * rate,
         };
         let level = if lane_on(c) { 1.0 } else { 0.0 };
-        Some(PlanClip {
-            id: c.id, channel, sample, start: c.start as f64, end: (c.start + c.length) as f64, from: a.offset * rate, step,
-            looped: a.fit.is_some(), joined: [false; 2], level, target: level,
-        })
-    }).collect();
+        let pieces = a.pieces(c.start, c.length, project.tempo);
+        for (i, p) in pieces.iter().enumerate() {
+            clips.push(PlanClip {
+                id: c.id, channel, sample: sample.clone(), start: p.start, end: p.end, from: p.from * rate, step,
+                looped: a.fit.is_some(), joined: [false; 2], handover: i + 1 < pieces.len(), level, target: level,
+            });
+        }
+    }
     clips.sort_by(|a, b| a.start.total_cmp(&b.start));
     for i in 0..clips.len() {
         let c = &clips[i];

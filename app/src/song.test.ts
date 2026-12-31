@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { clipAt, clipNotes, moveClip, partAt, refit, resizeClip, speedText, uses, valueAt, withPoint } from './song'
+import { clipAt, clipNotes, loopBetween, moveClip, partAt, refit, resizeClip, speedText, takeSpans, uses, valueAt, withPoint } from './song'
 
 const clip = { id: 1, lane: 0, pattern: 1, start: 0, length: 9600 }
 const note = (start: number) => ({ start, length: 240, pitch: 60, velocity: 1 })
@@ -40,4 +40,23 @@ test('automation follows its points', () => {
   const points = withPoint(withPoint([{ tick: 100, value: 1 }], { tick: 0, value: 0 }), { tick: 100, value: 0.5 })
   expect(points).toEqual([{ tick: 0, value: 0 }, { tick: 100, value: 0.5 }])
   expect([-5, 50, 100, 900].map((t) => valueAt(points, t))).toEqual([0, 0.25, 0.5, 0.5])
+})
+
+test('a loop recording shows the takes its parts come from', () => {
+  // Three takes of one bar at 120 BPM, the last cut short.
+  const takes = { seconds: 2, count: 3, parts: [{ from: 0, take: 1 }, { from: 1, take: 2 }] }
+  const audio = { channel: 2, seconds: 5, offset: 0, fit: null, takes }
+  expect(partAt(audio, 960, 120)).toBeCloseTo(2.5 / 5)
+  expect(partAt(audio, 1920, 120)).toBeCloseTo(5 / 5)
+  expect(partAt(audio, 3840, 120)).toBeNull()
+  const clip = { id: 1, lane: 0, start: 0, length: 3840, audio }
+  expect(takeSpans(clip, 120)).toEqual([{ take: 1, from: 0, to: 1920 }, { take: 2, from: 1920, to: 3840 }])
+  // The second half of a split clip.
+  expect(takeSpans({ ...clip, length: 960, audio: { ...audio, offset: 1.5 } }, 120)).toEqual([{ take: 2, from: 0, to: 960 }])
+})
+
+test('dragging along the ruler loops whole bars', () => {
+  expect(loopBetween(4000, 9000, 3840)).toEqual([3840, 11520])
+  expect(loopBetween(9000, 4000, 3840)).toEqual([3840, 11520])
+  expect(loopBetween(250, 260, 240)).toEqual([240, 1200])
 })

@@ -1,7 +1,7 @@
 use engine::device::{self, Output};
 use engine::record::Input;
 use engine::{Controller, Plan, Scene};
-use model::{BAR, Command, History, Id, MAX_SONG, Note, PPQ, Project, STEP, recorded_length, recorded_start};
+use model::{BAR, Command, History, Id, MAX_SONG, MAX_TAKES, Note, PPQ, Project, STEP, recorded_length, recorded_start};
 use project::{Bank, Unsaved, Version};
 use serde::Serialize;
 use std::collections::HashMap;
@@ -21,6 +21,15 @@ struct Held {
     position: Option<f64>,
 }
 
+/// Audio being recorded.
+struct Taking {
+    start: u32,
+    /// The user's timing correction in seconds.
+    nudge: f64,
+    /// Length of the loop being recorded over, in ticks and seconds.
+    pass: Option<(u32, f64)>,
+}
+
 pub struct Session {
     pub history: History,
     pub output: Option<(Controller, Output)>,
@@ -36,8 +45,9 @@ pub struct Session {
     recording: bool,
     /// The open audio input and its id, which is empty for the default one.
     pub input: Option<(String, Input)>,
-    /// Where the audio being recorded starts, and the user's timing correction in seconds.
-    taking: Option<(u32, f64)>,
+    taking: Option<Taking>,
+    /// The part of the song that repeats, in ticks.
+    cycle: Option<(u32, u32)>,
     metronome: bool,
     /// Whether recorded notes snap to steps.
     tidy: bool,
@@ -62,6 +72,7 @@ pub struct View {
     focus: Option<Id>,
     recording: bool,
     taking: Option<u32>,
+    cycle: Option<(u32, u32)>,
     input: Option<String>,
     metronome: bool,
     tidy: bool,
@@ -94,6 +105,16 @@ fn guess_fit(seconds: f64, tempo: f64) -> Option<u32> {
     ((1.0..=32.0).contains(&nearest) && (0.88..=1.14).contains(&(bars / nearest))).then_some(nearest as u32 * BAR)
 }
 
+/// The take to play at first, which is the last whole one, and how many there are. A last pass that
+/// was stopped within a beat does not count.
+fn count_takes(seconds: f64, take_seconds: f64, beat: f64) -> (u32, u32) {
+    // Stopping exactly at the end may lose a few milliseconds of the last pass.
+    let whole = ((seconds + 0.02) / take_seconds) as u32;
+    let more = seconds - whole as f64 * take_seconds > beat;
+    let count = (whole + more as u32).clamp(1, MAX_TAKES);
+    (whole.clamp(1, count) - 1, count)
+}
+
 fn file_name(path: &Path) -> String {
     path.file_stem().map_or("Sample".into(), |n| n.to_string_lossy().into_owned())
 }
@@ -107,7 +128,7 @@ impl Session {
         };
         let mut s = Self {
             history: History::default(), output, path: None, audio_error, bank: Bank::default(), pattern: 1,
-            song: false, focus: None, held: HashMap::new(), recording: false, input: None, taking: None, metronome: false,
+            song: false, focus: None, held: HashMap::new(), recording: false, input: None, taking: None, cycle: None, metronome: false,
             tidy: true, keyboards: vec![],
             saved: Project::default(), unsaved: vec![], unprotected: None, not_opened: None, revision: 0,
         };
@@ -143,7 +164,8 @@ impl Session {
             song: self.song,
             focus: self.focus,
             recording: self.recording,
-            taking: self.taking.map(|t| t.0),
+            taking: self.taking.as_ref().map(|t| t.start),
+            cycle: self.cycle,
             input: self.input.as_ref().map(|i| i.0.clone()),
             metronome: self.metronome,
             tidy: self.tidy,
@@ -177,11 +199,16 @@ impl Session {
     }
 
     pub fn edit(&mut self, command: Command, gesture: bool) -> Result<View, String> {
+        if matches!(command, Command::SetTempo { .. }) {
+            self.not_taking()?;
+        }
         self.history.apply(command, gesture).map_err(|e| e.to_string())?;
         self.refresh()
     }
 
     pub fn step_history(&mut self, back: bool) -> Result<View, String> {
+        // It could change the tempo.
+        self.not_taking()?;
         if back { self.history.undo() } else { self.history.redo() };
         self.refresh()
     }
@@ -195,7 +222,29 @@ impl Session {
         self.record(false)?;
         self.song = song;
         self.refresh()?;
-        self.seek(0.0)?;
+        self.send_loop()?;
+        self.seek(self.cycle.filter(|_| song).map_or(0.0, |c| c.0 as f64))?;
+        Ok(self.view())
+    }
+
+    /// Tells the audio engine what to repeat. A pattern repeats as a whole.
+    fn send_loop(&mut self) -> Result<(), String> {
+        let cycle = self.cycle.filter(|_| self.song).map(|(a, b)| (a as f64, b as f64));
+        self.output.as_mut().map_or(Ok(()), |(c, _)| c.set_loop(cycle)).map_err(|e| e.to_string())
+    }
+
+    /// Chooses a part of the song to repeat, and goes to its start unless playing.
+    pub fn set_loop(&mut self, range: Option<(u32, u32)>) -> Result<View, String> {
+        self.not_taking()?;
+        if range.is_some_and(|(a, b)| b > MAX_SONG || b < a.saturating_add(PPQ)) {
+            return Err("A loop has to be at least one beat long.".into());
+        }
+        self.cycle = range;
+        self.send_loop()?;
+        let playing = self.output.as_ref().is_some_and(|(c, _)| c.status.playing());
+        if let (Some((start, _)), true, false) = (range, self.song, playing) {
+            self.seek(start as f64)?;
+        }
         Ok(self.view())
     }
 
@@ -283,7 +332,7 @@ impl Session {
         self.record(false)?;
         self.audio()?.stop().map_err(|e| e.to_string())?;
         match self.taking.take() {
-            Some((start, nudge)) => self.finish_take(start, nudge),
+            Some(taking) => self.finish_take(taking),
             None => Ok(self.view()),
         }
     }
@@ -305,25 +354,28 @@ impl Session {
         Ok(self.view())
     }
 
-    /// Records the open input into the song, from the start of the bar at the playhead.
+    /// Records the open input into the song, from the start of the bar at the playhead. With a loop
+    /// set, it records that over and over, and each pass is a take.
     pub fn record_audio(&mut self, count_in: bool, nudge: f64) -> Result<View, String> {
         self.not_taking()?;
         self.set_song(true)?;
         self.release_keys()?;
         let status = self.audio()?.status.clone();
-        let start = (status.position_ticks() / BAR as f64) as u32 * BAR;
+        let start = self.cycle.map_or((status.position_ticks() / BAR as f64) as u32 * BAR, |c| c.0);
         if start >= MAX_SONG {
             return Err("There is no room for a recording that late in the song.".into());
         }
         let (_, input) = self.input.as_ref().ok_or("Choose an audio input first.")?;
         input.start(status);
         self.audio()?.record(start as f64, if count_in { BAR / PPQ } else { 0 }).map_err(|e| e.to_string())?;
-        self.taking = Some((start, if nudge.is_finite() { nudge.clamp(-0.5, 0.5) } else { 0.0 }));
+        let beat = 60.0 / self.history.project().tempo;
+        let pass = self.cycle.map(|(a, b)| (b - a, (b - a) as f64 / PPQ as f64 * beat));
+        self.taking = Some(Taking { start, nudge: if nudge.is_finite() { nudge.clamp(-0.5, 0.5) } else { 0.0 }, pass });
         Ok(self.view())
     }
 
     /// Puts a finished recording on the first lane with room.
-    fn finish_take(&mut self, start: u32, nudge: f64) -> Result<View, String> {
+    fn finish_take(&mut self, Taking { start, nudge, pass }: Taking) -> Result<View, String> {
         // Back to where it began, ready to be heard.
         self.seek(start as f64)?;
         let rate = self.rate();
@@ -334,9 +386,19 @@ impl Session {
         if sample.frames.iter().flatten().all(|x| x.abs() < 1e-4) {
             return Err("The recording was silent, so it was not added. Check the input, and that it is not muted.".into());
         }
-        let takes = self.history.project().channels.iter().filter_map(|c| c.name.strip_prefix("Take ")?.parse::<u32>().ok());
-        let name = format!("Take {}", takes.max().unwrap_or(0) + 1);
-        self.place_audio(name, sample, false, None, start)?;
+        let takes = self.history.project().channels.iter().filter_map(|c| c.name.strip_prefix("Recording ")?.parse::<u32>().ok());
+        let name = format!("Recording {}", takes.max().unwrap_or(0) + 1);
+        match pass {
+            Some((length, take_seconds)) => {
+                let seconds = sample.frames.len() as f64 / sample.rate as f64;
+                let (take, count) = count_takes(seconds, take_seconds, 60.0 / self.history.project().tempo);
+                let sample = self.bank.add(&name, sample);
+                self.edit(Command::AddTakes { name, sample, seconds, take_seconds, count, take, start, length }, false)?;
+            }
+            None => {
+                self.place_audio(name, sample, false, None, start)?;
+            }
+        }
         if lost {
             return Err("The recording was added, but the computer was too busy and part of the sound may be missing.".into());
         }
@@ -405,6 +467,8 @@ impl Session {
             input.cancel();
         }
         self.song = false;
+        self.cycle = None;
+        self.send_loop()?;
         self.focus = None;
         if let Ok(a) = self.audio() {
             a.stop().map_err(|e| e.to_string())?;
@@ -509,6 +573,15 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn passes_are_counted_as_takes() {
+        assert_eq!(count_takes(8.5, 4.0, 0.6), (1, 2));
+        assert_eq!(count_takes(9.0, 4.0, 0.6), (1, 3));
+        assert_eq!(count_takes(7.99, 4.0, 0.6), (1, 2));
+        assert_eq!(count_takes(2.0, 4.0, 0.6), (0, 1));
+        assert_eq!(count_takes(0.1, 4.0, 0.6), (0, 1));
+    }
 
     #[test]
     fn loops_near_the_tempo_are_fitted_and_other_sounds_are_not() {

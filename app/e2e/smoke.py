@@ -1,6 +1,6 @@
 """Drives the real app through WebKitWebDriver: painting, velocity, undo, playback, patterns, crash recovery.
 
-Usage: python3 -I app/e2e/smoke.py [steps.png] [roll.png] [synth.png] [song.png] [audio.png] [effects.png] [recover.png] [versions.png] [palette.png] [shared.png] [record.png]
+Usage: python3 -I app/e2e/smoke.py [steps.png] [roll.png] [synth.png] [song.png] [audio.png] [effects.png] [recover.png] [versions.png] [palette.png] [shared.png] [record.png] [takes.png]
 (build the app first, and the cli package for its demo project; plays silently)
 """
 import base64, json, math, os, signal, struct, subprocess, shutil, sys, tempfile, time, urllib.request, wave
@@ -451,19 +451,60 @@ try:
     time.sleep(0.8)
     take = next(c for c in song()["song"]["clips"] if c.get("audio"))
     channel = next(c for c in song()["channels"] if c["id"] == take["audio"]["channel"])
-    check("the take is on the song where it was recorded", [channel["name"], take["start"] / 3840, take["audio"]["fit"], 4 < take["audio"]["seconds"] < 6.5], ["Take 1", 12, None, True])
+    check("the take is on the song where it was recorded", [channel["name"], take["start"] / 3840, take["audio"]["fit"], 4 < take["audio"]["seconds"] < 6.5], ["Recording 1", 12, None, True])
     # The metronome was recorded back, so its first click shows how well the take lines up.
     shape = invoke("waveform", {"hash": channel["sample"]["hash"]})
     first = next(i for i, x in enumerate(shape) if x > 0.05) / len(shape) * take["audio"]["seconds"]
     check("it lines up with the beat", first < 0.005, True)
     check("the playhead goes back to its start", invoke("transport")["position"] / 3840, 12)
+    # Loop two empty bars, and let the metronome record itself over several passes.
+    lanes = js("const v=document.querySelector('.timeline'),r=v.getBoundingClientRect();return [r.x,r.y,Number(v.dataset.zoom),Number(v.dataset.lane),v.scrollLeft]")
+    along = lambda bar: go(lanes[0] + bar * 3840 * lanes[2] - lanes[4], lanes[1] + 10)
+    mouse([along(15.3), press_, along(15.8), along(16.6), lift])
+    check("dragging along the bar numbers sets a loop", [invoke("view")["cycle"], invoke("transport")["position"] / 3840], [[15 * 3840, 17 * 3840], 15])
+    js("const c=[...document.querySelectorAll('.tools input[type=checkbox]')][0];if(c.checked)c.click()")
+    invoke("edit", {"command": {"type": "setTempo", "bpm": 240}, "gesture": False})
+    click("Record")
+    # Each pass lasts two seconds. Stop in the third.
+    time.sleep(5)
+    check("the loop repeats while recording", 15 <= invoke("transport")["position"] / 3840 < 17, True)
+    check("the tempo cannot change meanwhile", "Stop recording first" in str(invoke("edit", {"command": {"type": "setTempo", "bpm": 90}, "gesture": False})), True)
+    click("Stop")
+    time.sleep(1)
+    comp = lambda: next(c for c in song()["song"]["clips"] if (c.get("audio") or {}).get("takes"))
+    takes = lambda: [[round(p["from"], 2), p["take"]] for p in comp()["audio"]["takes"]["parts"]]
+    check("each pass is a take, and the last whole one plays", [comp()["start"] / 3840, comp()["length"] / 3840, comp()["audio"]["takes"]["count"], takes()], [15, 2, 3, [[0, 1]]])
+    shape = invoke("waveform", {"hash": next(c for c in song()["channels"] if c["id"] == comp()["audio"]["channel"])["sample"]["hash"]})
+    each = len(shape) / comp()["audio"]["seconds"]
+    late = [next(i for i in range(int(t * 2 * each) + (0 if t == 0 else -20), len(shape)) if shape[i] > 0.05) / each - t * 2 for t in range(3)]
+    check("every take lines up with the beat", all(abs(x) < 0.015 for x in late), True)
+    print("     takes are late by", [round(x * 1000, 1) for x in late], "ms")
+    waves = js("const r=document.querySelector('.takeWaves canvas').getBoundingClientRect();return [r.x,r.y,r.width]")
+    on = lambda part, take: go(waves[0] + part * waves[2], waves[1] + take * 38 + 18)
+    mouse([on(0.26, 0), press_, on(0.4, 0), on(0.49, 0), lift])
+    check("dragging across a take uses that part of it", takes(), [[0, 1], [0.5, 0], [1, 1]])
+    mouse([on(0.8, 2), press_, lift])
+    check("clicking a take swaps one part", takes(), [[0, 1], [0.5, 0], [1, 2]])
+    if len(sys.argv) > 12:
+        Path(sys.argv[12]).write_bytes(base64.b64decode(call("GET", f"/session/{session}/screenshot")))
+    click("Take 1")
+    check("clicking a name uses the whole take", takes(), [[0, 0]])
+    invoke("undo")
+    click("Play")
+    time.sleep(2.6)
+    check("the loop plays on over the result", 15 <= invoke("transport")["position"] / 3840 < 17, True)
+    click("Stop")
+    check("stopping goes back to the start of the loop", invoke("transport")["position"] / 3840, 15)
+    js("document.querySelector('button.loop').click()")
+    time.sleep(0.3)
+    check("the loop can be turned off", invoke("view")["cycle"], None)
     click("Metronome")
     invoke("set_input", {"id": None})
     press_ctrl_s()
     time.sleep(3)
     crash()
     start(beat)
-    check("the recording was saved with the project", [invoke("view")["missing"], len([c for c in song()["song"]["clips"] if c.get("audio")])], [[], 1])
+    check("the recording was saved with the project", [invoke("view")["missing"], len([c for c in song()["song"]["clips"] if c.get("audio")]), takes()], [[], 2, [[0, 1], [0.5, 0], [1, 2]]])
     check("work that was saved is not offered after a crash", dialog(), None)
     check("no error is shown at the end", js("return document.querySelectorAll('.error').length"), 0)
 finally:

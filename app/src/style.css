@@ -239,3 +239,15 @@ select.input { width: 170px; text-overflow: ellipsis; }
 .inputMeter { width: 90px; height: 8px; border-radius: 4px; overflow: hidden; background: var(--panel); }
 .inputMeter div { height: 100%; transform-origin: left; transform: scaleX(0); background: var(--mint); }
 input.shift { width: 58px; padding: 5px 6px; }
+
+/* Takes */
+.takes { flex: none; padding: 7px 10px 9px; background: var(--panel); border-radius: 8px; font-size: 12px; }
+.takes header { display: flex; align-items: center; gap: 12px; margin-bottom: 6px; }
+.takes header .hint { flex: 1; min-width: 0; }
+.takeRows { display: flex; max-height: 166px; overflow-y: auto; }
+.takeNames { flex: none; width: 80px; display: flex; flex-direction: column; gap: 2px; }
+.takeNames button { background: none; color: var(--soft); text-align: left; }
+.takeNames button.used { color: var(--cream); font-weight: 600; }
+.takeWaves { position: relative; flex: 1; min-width: 0; overflow: hidden; }
+.takeWaves canvas { display: block; touch-action: none; cursor: text; }
+.takeLine { position: absolute; top: 0; left: 0; width: 2px; background: var(--coral); opacity: 0; pointer-events: none; }

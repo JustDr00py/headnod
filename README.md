@@ -8,7 +8,8 @@ kit, WAV browser, song arrangement with audio clips and automation, auto-routed 
 song or each track, undo, save and open. Unsaved work survives a crash, and every save keeps a version you can go back to.
 Ctrl+K finds any action by name.
 Audio recording into the song, with a count-in and automatic delay correction.
-**Next:** loop recording and choosing the best parts of several takes.
+Loop recording that keeps every pass as a take, and choosing the best parts of each.
+**Next:** hearing yourself through the app, and keeping an unfinished recording after a crash.
 
 ## Build and run
 

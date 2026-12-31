@@ -9,6 +9,7 @@ pub const BAR: u32 = PPQ * 4;
 pub const MAX_SONG: u32 = BAR * 1000;
 const MAX_LANES: usize = 64;
 const MAX_POINTS: usize = 10_000;
+pub const MAX_TAKES: u32 = 1000;
 /// Loudest value automation can reach, matching the mixer's faders.
 const MAX_GAIN: f32 = 1.5;
 
@@ -45,16 +46,77 @@ pub enum Content {
 }
 
 /// Plays the sample of a timeline channel.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Audio {
     pub channel: Id,
     /// Length of the whole sample at its recorded speed.
     pub seconds: f64,
-    /// Where in the sample the clip starts, in seconds of the sample.
+    /// Where in the sample, or in its takes, the clip starts, in seconds of the sample.
     pub offset: f64,
     /// Ticks the whole sample is sped up or slowed down to last, as a sampler does, so pitch
     /// follows. It then repeats to fill the clip. `None` plays once at recorded speed.
     pub fit: Option<u32>,
+    /// Present if the sample was recorded in a loop. It then cannot be fitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub takes: Option<Takes>,
+}
+
+/// Several takes of the same music, one after another in one sample, and which one is heard when.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Takes {
+    /// How long each take is. The last may have been cut short.
+    pub seconds: f64,
+    pub count: u32,
+    /// Sorted by start; the first starts at 0. Each lasts until the next.
+    pub parts: Vec<Part>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Part {
+    /// Seconds from the start of the take.
+    pub from: f64,
+    pub take: u32,
+}
+
+/// A stretch of a sample at a place in the song, in ticks.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Piece {
+    pub start: f64,
+    pub end: f64,
+    /// Where in the sample it starts, in seconds.
+    pub from: f64,
+}
+
+impl Takes {
+    /// Times closer than this count as the same.
+    const CLOSE: f64 = 1e-3;
+
+    fn valid(&self, audio: &Audio) -> bool {
+        // Comparisons with NaN are false.
+        self.seconds > 0.0
+            && self.seconds.is_finite()
+            && (1..=MAX_TAKES).contains(&self.count)
+            && (self.count - 1) as f64 * self.seconds < audio.seconds
+            && audio.offset <= self.seconds
+            && audio.fit.is_none()
+            && self.parts.first().is_some_and(|p| p.from == 0.0)
+            && self.parts.windows(2).all(|p| p[0].from < p[1].from)
+            && self.parts.iter().all(|p| p.from <= self.seconds && p.take < self.count)
+    }
+
+    /// Uses a take between two times, leaving the rest as it was.
+    fn put(&mut self, take: u32, from: f64, to: f64) {
+        let old = std::mem::take(&mut self.parts);
+        let after = old.iter().rev().find(|p| p.from <= to + Self::CLOSE).map(|p| p.take);
+        let mut parts: Vec<_> = old.iter().copied().filter(|p| p.from < from - Self::CLOSE).collect();
+        parts.push(Part { from: if parts.is_empty() { 0.0 } else { from }, take });
+        if let Some(take) = after.filter(|_| to < self.seconds - Self::CLOSE) {
+            parts.push(Part { from: to, take });
+            parts.extend(old.iter().filter(|p| p.from > to + Self::CLOSE));
+        }
+        parts.dedup_by_key(|p| p.take);
+        self.parts = parts;
+    }
 }
 
 /// Moves a control over time. Between points the value changes in a straight line, and after the
@@ -91,6 +153,21 @@ impl Audio {
             Some(ticks) => self.seconds / ticks as f64,
             None => 60.0 / (tempo * PPQ as f64),
         }
+    }
+
+    /// The stretches of the sample that a clip plays.
+    pub fn pieces(&self, start: u32, length: u32, tempo: f64) -> Vec<Piece> {
+        let (start, end) = (start as f64, (start + length) as f64);
+        let Some(takes) = &self.takes else { return vec![Piece { start, end, from: self.offset }] };
+        let tick = |seconds: f64| start + (seconds - self.offset) / self.rate(tempo);
+        let until = takes.parts.iter().skip(1).map(|p| p.from).chain([takes.seconds]);
+        takes.parts.iter().zip(until).filter_map(|(p, until)| {
+            let from = p.from.max(self.offset);
+            let piece = Piece { start: tick(from), end: tick(until), from: p.take as f64 * takes.seconds + from };
+            // The end of a take that fills its clip must not miss it by a rounding error.
+            let piece = Piece { end: if piece.end > end - 0.5 { end.min(piece.end + 0.5) } else { piece.end }, ..piece };
+            (piece.start < piece.end).then_some(piece)
+        }).collect()
     }
 }
 
@@ -204,6 +281,7 @@ impl Project {
                     && a.seconds.is_finite()
                     && (0.0..=a.seconds).contains(&a.offset)
                     && a.fit.is_none_or(|t| (STEP..=MAX_SONG).contains(&t))
+                    && a.takes.as_ref().is_none_or(|t| t.valid(a))
             }
             Content::Automation(a) => {
                 self.control(&a.target).is_some()
@@ -244,17 +322,34 @@ impl Project {
     /// Splits an audio clip in two at a tick of the song, without changing how it sounds.
     pub(crate) fn split(&mut self, id: Id, at: u32) -> Result<(), EditError> {
         let first = self.song.clips.iter().find(|c| c.id == id).ok_or(EditError::Missing("clip", id))?;
-        let Content::Audio(audio) = first.content else { return Err(EditError::NotAudio) };
+        let Content::Audio(audio) = first.content.clone() else { return Err(EditError::NotAudio) };
         let (lane, start, end) = (first.lane, first.start, first.start + first.length);
         if at < start + STEP || at.saturating_add(STEP) > end {
             return Err(EditError::Range("split"));
         }
         let played = audio.offset + (at - start) as f64 * audio.rate(self.tempo);
-        let offset = if audio.fit.is_some() { played % audio.seconds } else { played.min(audio.seconds) };
+        let offset = if audio.fit.is_some() { played % audio.seconds } else { played.min(audio.takes.as_ref().map_or(audio.seconds, |t| t.seconds)) };
         self.place(Some(lane), at, end - at, Content::Audio(Audio { offset, ..audio }))?;
         if let Some(c) = self.song.clips.iter_mut().find(|c| c.id == id) {
             c.length = at - start;
         }
+        Ok(())
+    }
+
+    /// Uses one take of a loop recording between two ticks of the song.
+    pub(crate) fn use_take(&mut self, id: Id, take: u32, from: u32, to: u32) -> Result<(), EditError> {
+        let tempo = self.tempo;
+        let c = self.song.clips.iter_mut().find(|c| c.id == id).ok_or(EditError::Missing("clip", id))?;
+        let (from, to) = (from.max(c.start), to.min(c.start + c.length));
+        let start = c.start;
+        let Content::Audio(audio) = &mut c.content else { return Err(EditError::NotAudio) };
+        let (offset, rate) = (audio.offset, audio.rate(tempo));
+        let time = |tick: u32| offset + (tick - start) as f64 * rate;
+        let takes = audio.takes.as_mut().ok_or(EditError::Range("take"))?;
+        if take >= takes.count || from >= to || time(from) >= takes.seconds {
+            return Err(EditError::Range("take"));
+        }
+        takes.put(take, time(from), time(to).min(takes.seconds));
         Ok(())
     }
 
