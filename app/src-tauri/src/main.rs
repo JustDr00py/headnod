@@ -3,6 +3,7 @@ mod export;
 mod session;
 
 use engine::midi::{self, MidiNote};
+use engine::record::{self, Input, Side};
 use model::{Command, EffectKind, Id, Param};
 use project::{Recovery, Version};
 use serde::Serialize;
@@ -93,6 +94,49 @@ fn record(s: Shared, on: bool) -> Reply<View> {
     lock(&s).record(on)
 }
 
+#[derive(Serialize)]
+struct InputName {
+    id: String,
+    name: String,
+}
+
+#[tauri::command]
+async fn inputs() -> Vec<InputName> {
+    record::inputs().into_iter().map(|i| InputName { id: i.id, name: i.name }).collect()
+}
+
+/// Opens an audio input, or closes it when `id` is missing. An empty id is the default input.
+#[tauri::command]
+async fn set_input(s: Shared<'_>, id: Option<String>) -> Reply<View> {
+    let rate = lock(&s).rate();
+    // Opened before locking, because the sound system may take a while to answer.
+    let input = match id {
+        Some(id) => {
+            let input = Input::open(Some(id.as_str()).filter(|i| !i.is_empty()), rate).map_err(|e| format!("The input could not be opened: {e}"))?;
+            Some((id, input))
+        }
+        None => None,
+    };
+    lock(&s).set_input(input)
+}
+
+#[tauri::command]
+fn set_side(s: Shared, side: &str) {
+    if let Some((_, input)) = &lock(&s).input {
+        input.set_side(match side { "left" => Side::Left, "right" => Side::Right, _ => Side::Both });
+    }
+}
+
+#[tauri::command]
+fn record_audio(s: Shared, count_in: bool, nudge: f64) -> Reply<View> {
+    lock(&s).record_audio(count_in, nudge)
+}
+
+#[tauri::command]
+fn set_metronome(s: Shared, on: bool) -> Reply<View> {
+    lock(&s).set_metronome(on)
+}
+
 #[tauri::command]
 fn set_tidy(s: Shared, tidy: bool) -> View {
     lock(&s).set_tidy(tidy)
@@ -128,6 +172,7 @@ fn key(app: AppHandle, pitch: u8, down: bool) -> Reply<()> {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct Transport {
     position: f64,
     playing: bool,
@@ -135,6 +180,9 @@ struct Transport {
     peaks: [f32; 2],
     tracks: Vec<f32>,
     dropouts: u32,
+    /// Level of the open audio input.
+    input: Option<[f32; 2]>,
+    input_failed: bool,
 }
 
 #[tauri::command]
@@ -148,6 +196,8 @@ fn transport(s: Shared) -> Option<Transport> {
         peaks: c.status.take_peaks(),
         tracks: c.status.take_track_peaks(s.history.project().mixer.tracks.len()),
         dropouts: o.health.xruns.load(std::sync::atomic::Ordering::Relaxed),
+        input: s.input.as_ref().map(|(_, i)| i.take_peaks()),
+        input_failed: s.input.as_ref().is_some_and(|(_, i)| i.failed()),
     })
 }
 
@@ -466,7 +516,7 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
-            view, edit, end_gesture, undo, redo, select_pattern, play, stop, set_song, edit_pattern, seek, record, set_tidy, focus_channel,
+            view, edit, end_gesture, undo, redo, select_pattern, play, stop, set_song, edit_pattern, seek, record, inputs, set_input, set_side, record_audio, set_metronome, set_tidy, focus_channel,
             release_keys, key, transport, preview_channel, browse,
             pick_sample_folder, preview_file, add_file, add_audio, waveform, effects, export, new_project, open_project, save_project, versions, save_version, restore_version,
             unsaved, recover, forget_unsaved, bench_done

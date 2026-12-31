@@ -232,3 +232,10 @@ dialog.palette { margin-top: 12vh; max-height: 62vh; padding: 10px; gap: 8px; }
 .unit.sends { background: var(--well); box-shadow: inset 2px 0 var(--mint); }
 .unit.sends .knob { width: 62px; }
 .unit.sends .knob span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+
+/* Audio recording */
+.metronome { width: 34px; height: 38px; padding: 0; color: var(--soft); }
+select.input { width: 170px; text-overflow: ellipsis; }
+.inputMeter { width: 90px; height: 8px; border-radius: 4px; overflow: hidden; background: var(--panel); }
+.inputMeter div { height: 100%; transform-origin: left; transform: scaleX(0); background: var(--mint); }
+input.shift { width: 58px; padding: 5px 6px; }

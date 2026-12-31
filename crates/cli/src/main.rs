@@ -8,7 +8,8 @@ use std::time::Duration;
 const USAGE: &str = "usage:
   cli demo <project-folder>             create a demo beat
   cli render <project-folder> <out.wav> render the song, or the first pattern four times
-  cli check-audio [seconds]             silently test playback at a 256-frame buffer";
+  cli check-audio [seconds]             silently test playback at a 256-frame buffer
+  cli check-recording <input> [seconds] measure how well a recording of the output lines up";
 
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -51,6 +52,35 @@ fn main() -> Result<(), Box<dyn Error>> {
                 output.rate, h.callbacks.load(Relaxed), h.largest_buffer.load(Relaxed),
                 h.xruns.load(Relaxed), h.other_errors.load(Relaxed), h.worst_load.load(Relaxed)
             );
+        }
+        ["check-recording", input, ref rest @ ..] => {
+            let seconds: u64 = rest.first().map_or(Ok(4), |s| s.parse())?;
+            for i in engine::record::inputs() {
+                println!("input {}: {}", i.id, i.name);
+            }
+            let id = engine::record::inputs().into_iter().find(|i| i.id.ends_with(input)).ok_or("no such input")?.id;
+            let mut p = model::Project::default();
+            p.apply(&model::Command::SetTempo { bpm: 120.0 })?;
+            let (mut control, output) = device::open(256, 1.0)?;
+            control.set_plan(Plan::compile(&p, Scene::Song, |_| None).ok_or("no plan")?)?;
+            control.metronome(true)?;
+            let input = engine::record::Input::open(Some(&id), output.rate)?;
+            for run in 1..=3 {
+                input.start(control.status.clone());
+                control.record(0.0, 4)?;
+                std::thread::sleep(Duration::from_secs(seconds + 2));
+                let take = input.finish(output.rate, 0.0).ok_or("nothing was recorded")?;
+                control.stop()?;
+                // The clicks should be exactly half a second apart, starting at once.
+                let beat = take.rate as usize / 2;
+                let late: Vec<String> = (0..seconds as usize * 2 - 1).map(|i| {
+                    let from = (i * beat).saturating_sub(beat / 4);
+                    let click = take.frames[from..].iter().take(beat).position(|f| f[0].abs() > 0.02);
+                    click.map_or("none".into(), |c| format!("{:.2}", ((from + c) as f64 - (i * beat) as f64) / take.rate as f64 * 1e3))
+                }).collect();
+                println!("take {run}: {:.2} s, lost sound: {}, clicks late by {} ms", take.frames.len() as f64 / take.rate as f64, input.lost(), late.join(" "));
+                std::thread::sleep(Duration::from_millis(300));
+            }
         }
         _ => return Err(USAGE.into()),
     }

@@ -29,7 +29,7 @@ export interface EffectSpec { kind: string; label: string; params: Param[] }
 export interface Track { shared: boolean; sends: Record<string, number>; effects: Effect[]; id: number; name: string; gain: number; pan: number; muted: boolean; solo: boolean }
 export interface Project { name: string; tempo: number; swing: number; channels: Channel[]; patterns: Pattern[]; song: { lanes: { name: string; muted: boolean }[]; clips: Clip[] }; mixer: { effects: Effect[]; master_gain: number; tracks: Track[] } }
 export interface View {
-  project: Project; pattern: number; song: boolean; focus: number | null; recording: boolean; tidy: boolean; keyboards: string[]; canUndo: boolean; canRedo: boolean; dirty: boolean
+  project: Project; pattern: number; song: boolean; focus: number | null; recording: boolean; /** Where the audio being recorded starts. */ taking: number | null; /** The open audio input; empty for the default one. */ input: string | null; metronome: boolean; tidy: boolean; keyboards: string[]; canUndo: boolean; canRedo: boolean; dirty: boolean
   path: string | null; missing: string[]; audioError: string | null; warning: string | null; unsaved: number; revision: number
 }
 /** Work left by a crash. */

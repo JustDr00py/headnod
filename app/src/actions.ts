@@ -2,6 +2,7 @@ import { allTargets, feeds, targetName } from './controls'
 import { setTyping } from './keys'
 import { type Action, localActions } from './palette'
 import { PRESETS } from './presets'
+import { recordPressed } from './RecordBar'
 import { addShared, call, edit, type Effect, ROOT_PITCH, setRack, type Target, togglePanel, update, useStore, type View } from './store'
 
 /** What only the app shell can do. */
@@ -26,7 +27,8 @@ export function allActions(view: View, shell: Shell): Action[] {
 
   all.push(...localActions())
   add('Transport', shell.playing ? 'Stop' : 'Play', shell.toggle, 'Space')
-  add('Transport', view.recording ? 'Stop recording' : 'Record', () => update('record', { on: !view.recording }))
+  add('Transport', view.recording || view.taking !== null ? 'Stop recording' : view.song ? 'Record audio' : 'Record notes', () => recordPressed(view))
+  add('Transport', `Turn ${view.metronome ? 'off' : 'on'} metronome`, () => update('set_metronome', { on: !view.metronome }))
   if (view.canUndo) add('Edit', 'Undo', () => update('undo'), 'Ctrl Z')
   if (view.canRedo) add('Edit', 'Redo', () => update('redo'), 'Ctrl Shift Z')
   for (const tab of ['Beat', 'Notes', 'Song']) if (tab !== 'Notes' || view.focus !== null) add('View', `Show ${tab}`, () => shell.show(tab))

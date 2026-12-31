@@ -544,3 +544,62 @@ fn sends_can_be_automated_and_never_allocate() {
         assert_no_alloc(|| r.process(&mut out));
     }
 }
+
+#[test]
+fn a_recording_counts_in_then_plays_past_the_end() {
+    // Two bars of song at 120 BPM would loop after 192,000 frames.
+    let mut p = clicks(&[0]);
+    p.apply(&AddClip { lane: 0, pattern: 1, start: 0, length: 2 * BAR }).unwrap();
+    let s = sample(1);
+    for size in [256, 777] {
+        let (mut c, mut r) = new(RATE);
+        c.set_plan(Plan::compile(&p, Scene::Song, |_| Some(s.clone())).unwrap()).unwrap();
+        c.record(BAR as f64, 4).unwrap();
+        let mut out = vec![[0.0; 2]; 96_000 * 4];
+        out.chunks_mut(size).for_each(|b| assert_no_alloc(|| r.process(b)));
+        // The count-in is quieter than the sample, which plays once: at the start of the second bar.
+        assert_eq!(onsets(&out), [96_000], "buffers of {size}");
+        for beat in 0..4 {
+            let at = beat * 24_000;
+            assert!(out[at + 1][0] != 0.0 && (at < 1 || out[at - 1][0].abs() < 1e-4), "beat {beat}");
+        }
+        assert!(out[96_100..].iter().all(|f| f[0].abs() < 1e-3));
+        assert_eq!(c.status.position_ticks().round(), 4.0 * BAR as f64);
+        c.stop().unwrap();
+        r.process(&mut out[..size]);
+        assert_eq!((c.status.playing(), c.status.position_ticks()), (false, 0.0));
+    }
+}
+
+#[test]
+fn the_metronome_clicks_on_each_beat() {
+    let (mut c, mut r) = new(RATE);
+    c.set_plan(plan(&clicks(&[]), &sample(1))).unwrap();
+    c.metronome(true).unwrap();
+    c.play().unwrap();
+    let mut out = vec![[0.0; 2]; 200_000];
+    out.chunks_mut(500).for_each(|b| r.process(b));
+    let starts: Vec<_> = (1..out.len()).filter(|&i| out[i][0].abs() > 0.02 && out[i.saturating_sub(4_000)..i].iter().all(|f| f[0].abs() < 0.02)).collect();
+    let beats: Vec<_> = starts.iter().map(|i| (i + 100) / 24_000 * 24_000).collect();
+    assert_eq!(beats, (0..9).map(|i| i * 24_000).collect::<Vec<_>>());
+    assert!(starts.iter().zip(beats).all(|(a, b)| a - b < 5));
+}
+
+#[test]
+fn the_playhead_can_rest_past_the_end_but_plays_from_the_start() {
+    let (mut c, mut r) = new(RATE);
+    let s = sample(1);
+    c.set_plan(plan(&clicks(&[0]), &s)).unwrap();
+    c.seek(40.0 * BAR as f64).unwrap();
+    let mut out = vec![[0.0; 2]; 500];
+    r.process(&mut out);
+    c.set_plan(plan(&clicks(&[0]), &s)).unwrap();
+    r.process(&mut out);
+    assert_eq!(c.status.position_ticks(), 40.0 * BAR as f64);
+    c.play().unwrap();
+    r.process(&mut out);
+    assert_eq!(onsets(&out), [0]);
+    c.seek(40.0 * BAR as f64).unwrap();
+    r.process(&mut out);
+    assert!(c.status.position_ticks() < BAR as f64);
+}

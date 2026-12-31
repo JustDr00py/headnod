@@ -9,12 +9,13 @@ import { Palette } from './Palette'
 import { type Action, numbered } from './palette'
 import { PRESETS } from './presets'
 import { Roll } from './Roll'
+import { recordPressed } from './RecordBar'
 import { Recover, Versions } from './Safety'
 import { Sequencer } from './Sequencer'
 import { BAR } from './song'
 import { Song } from './Song'
 import { clock } from './steps'
-import { call, edit, type EffectSpec, type Target, togglePanel, type Unsaved, update, useStore } from './store'
+import { call, edit, type EffectSpec, type Target, togglePanel, type Unsaved, type View, update, useStore } from './store'
 import { patternColor } from './theme'
 import { onTransport } from './transport'
 import { Icon, Knob, Menu } from './ui'
@@ -84,7 +85,8 @@ function Tempo({ value }: { value: number }) {
   )
 }
 
-function Transport({ recording }: { recording: boolean }) {
+function Transport({ view }: { view: View }) {
+  const recording = view.recording || view.taking !== null
   const [on, setOn] = useState(false)
   const position = useRef<HTMLSpanElement>(null)
   const dropouts = useRef<HTMLSpanElement>(null)
@@ -97,8 +99,8 @@ function Transport({ recording }: { recording: boolean }) {
   }), [])
   return <>
     <button className={on ? 'play running' : 'play'} onClick={toggle} aria-label={on ? 'Stop' : 'Play'} title={`${on ? 'Stop' : 'Play'} (Space)`}><Icon name={on ? 'stop' : 'play'} /></button>
-    <button className={recording ? 'record on' : 'record'} aria-label="Record" aria-pressed={recording} title="Record what you play into this pattern"
-      onClick={() => update('record', { on: !recording })}><Icon name="record" /></button>
+    <button className={recording ? 'record on' : 'record'} aria-label="Record" aria-pressed={recording} title={view.song ? 'Record audio into the song' : 'Record what you play into this pattern'}
+      onClick={() => recordPressed(view)}><Icon name="record" /></button>
     <div className="readout wide" title="Bar, beat and step"><span ref={position}>1.1.1</span><small>BAR</small></div>
     <span ref={dropouts} className="warn" title="Audio dropouts since the app opened" />
   </>
@@ -188,7 +190,8 @@ export function App() {
           </Menu>
         </div>
         <div className="deck">
-          <Transport recording={view.recording} />
+          <Transport view={view} />
+          <button className={view.metronome ? 'metronome on' : 'metronome'} aria-label="Metronome" aria-pressed={view.metronome} title="Metronome: clicks on every beat, and is never exported" onClick={() => update('set_metronome', { on: !view.metronome })}><Icon name="metronome" /></button>
           <Tempo value={project.tempo} />
           <Knob label="Swing" value={project.swing} min={0} max={1} reset={0} show={(v) => `${Math.round(v * 100)}%`} onChange={(amount) => edit({ type: 'setSwing', amount }, true)} />
         </div>
@@ -220,7 +223,7 @@ export function App() {
             {[...new Set([8, 16, 32, 64, pattern.steps])].sort((a, b) => a - b).map((n) => <option key={n} value={n}>{n} steps</option>)}
           </select>
         </div>
-        {tab === 'Song' && <Song project={project} pattern={pattern.id} bar={songBar} />}
+        {tab === 'Song' && <Song project={project} pattern={pattern.id} bar={songBar} input={view.input} taking={view.taking} />}
         {tab === 'Notes' && <Roll key={`${focused!.id}:${pattern.id}`} channels={beats} channel={focused!} pattern={pattern} onChannel={openNotes} onClose={() => setNotes(false)} />}
         {tab === 'Beat' && <>
           <Sequencer channels={beats} pattern={pattern} focus={view.focus} onOpenNotes={openNotes} onAddSynth={() => addSynth('Round bass')} />

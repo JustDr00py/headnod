@@ -1,4 +1,5 @@
 //! Connects a `Renderer` to the system's audio output.
+use crate::record::now;
 use crate::renderer::{Controller, new};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{BufferSize, ErrorKind, StreamConfig};
@@ -25,9 +26,17 @@ pub struct Output {
     pub health: Arc<Health>,
 }
 
+fn host() -> cpal::Host {
+    #[cfg(target_os = "linux")]
+    if let Ok(h) = cpal::host_from_id(cpal::HostId::Alsa) {
+        return h;
+    }
+    cpal::default_host()
+}
+
 /// Opens the default output in stereo. `volume` scales the final signal; 0 is a silent test.
 pub fn open(buffer: u32, volume: f32) -> Result<(Controller, Output), Box<dyn std::error::Error>> {
-    let device = cpal::default_host().default_output_device().ok_or("no audio output device found")?;
+    let device = host().default_output_device().ok_or("no audio output device found")?;
     let rate = device.default_output_config()?.sample_rate();
     let config = StreamConfig { channels: 2, sample_rate: rate, buffer_size: BufferSize::Fixed(buffer) };
     let (controller, mut renderer) = new(rate);
@@ -35,15 +44,22 @@ pub fn open(buffer: u32, volume: f32) -> Result<(Controller, Output), Box<dyn st
     let (h, errors) = (health.clone(), health.clone());
     let thread = Arc::new(AtomicU64::new(0));
     let announce = thread.clone();
+    let status = controller.status.clone();
+    now();
+    let mut played = 0u64;
     let stream = device.build_output_stream(
         config,
-        move |data: &mut [f32], _: &_| {
+        move |data: &mut [f32], info: &cpal::OutputCallbackInfo| {
             let begin = Instant::now();
+            let time = info.timestamp();
+            let delay = time.playback.saturating_duration_since(time.callback).as_nanos() as i64;
+            status.heard.store(now() + delay - (played as f64 / rate as f64 * 1e9) as i64, Relaxed);
             if announce.load(Relaxed) == 0 {
                 announce.store(priority::current_thread(), Relaxed);
             }
             let (frames, _) = data.as_chunks_mut::<2>();
             renderer.process(frames);
+            played += frames.len() as u64;
             for x in frames.as_flattened_mut() {
                 *x = (*x * volume).clamp(-1.0, 1.0);
             }

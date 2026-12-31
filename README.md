@@ -7,7 +7,8 @@ and sounds. The name will change before release, because another open-source pro
 kit, WAV browser, song arrangement with audio clips and automation, auto-routed mixer with eight effects and shared reverb and delay, WAV export of the
 song or each track, undo, save and open. Unsaved work survives a crash, and every save keeps a version you can go back to.
 Ctrl+K finds any action by name.
-**Next:** audio recording.
+Audio recording into the song, with a count-in and automatic delay correction.
+**Next:** loop recording and choosing the best parts of several takes.
 
 ## Build and run
 
@@ -20,7 +21,7 @@ Install [Tauri's Linux prerequisites](https://v2.tauri.app/start/prerequisites/)
 
     cargo test                       # model, engine, projects
     (cd app && npm test)             # interface logic
-    python3 -I app/e2e/smoke.py      # drives the built app (needs WebKitWebDriver)
+    python3 -I app/e2e/smoke.py      # drives the built app (needs WebKitWebDriver and pactl)
     cargo run --release -p cli -- check-audio   # also builds what smoke.py needs
     target/release/openstudio --bench
 

@@ -1,9 +1,9 @@
 use crate::plan::{BLOCK, Plan, pitch_ratio};
 use dsp::{Frame, Sample, SynthVoice};
-use model::{Id, Synth};
+use model::{BAR, Id, PPQ, Synth};
 use rtrb::{Consumer, Producer, PushError, RingBuffer};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering::Relaxed};
 
 const VOICES: usize = 128;
 /// Mixer tracks past this many play but have no meter.
@@ -22,6 +22,8 @@ enum Message {
     Play,
     Stop,
     Seek(f64),
+    Record { tick: f64, beats: u32 },
+    Metronome(bool),
     Preview(Source, u8),
     NoteOn { channel: Id, pitch: u8, velocity: f32 },
     NoteOff { channel: Id, pitch: u8 },
@@ -35,6 +37,10 @@ pub struct Status {
     peaks: [AtomicU32; 2],
     /// One per mixer track, in order.
     tracks: Vec<AtomicU32>,
+    /// When the first frame of all was heard, in nanoseconds on the recorder's clock.
+    pub(crate) heard: AtomicI64,
+    /// One more than the frame at which the current take began to play, or 0 before that.
+    take: AtomicU64,
 }
 
 impl Status {
@@ -43,6 +49,9 @@ impl Status {
     }
     pub fn playing(&self) -> bool {
         self.playing.load(Relaxed)
+    }
+    pub(crate) fn take_start(&self) -> Option<u64> {
+        self.take.load(Relaxed).checked_sub(1)
     }
     /// Highest output level per side since the last call.
     pub fn take_peaks(&self) -> Frame {
@@ -86,6 +95,15 @@ impl Controller {
     }
     pub fn seek(&mut self, tick: f64) -> Result<(), Stalled> {
         self.send(Message::Seek(if tick.is_finite() { tick.max(0.0) } else { 0.0 }))
+    }
+    /// Plays from `tick` after counting in some beats, and carries on past the end instead of looping.
+    pub fn record(&mut self, tick: f64, beats: u32) -> Result<(), Stalled> {
+        self.status.take.store(0, Relaxed);
+        self.send(Message::Record { tick, beats })
+    }
+    /// Clicks on every beat while playing.
+    pub fn metronome(&mut self, on: bool) -> Result<(), Stalled> {
+        self.send(Message::Metronome(on))
     }
     /// Starts a note on a channel, held until `note_off`.
     pub fn note_on(&mut self, channel: Id, pitch: u8, velocity: f32) -> Result<(), Stalled> {
@@ -149,6 +167,45 @@ pub struct Renderer {
     leaving: Option<(f64, f32)>,
     /// A replaced plan with audio clips still fading out: its position and level.
     retiring: Option<(Box<Plan>, f64, f32)>,
+    /// Frames rendered since the start.
+    rendered: u64,
+    /// Playing on past the end, for a recording.
+    endless: bool,
+    /// Frames left before a recording starts.
+    count_in: usize,
+    metronome: bool,
+    click: Click,
+}
+
+/// The metronome's sound. It is added after the master volume, so it is heard but never exported.
+struct Click {
+    /// Beats in the current block: their frame, and whether they start a bar.
+    due: [Option<(usize, bool)>; 4],
+    age: f32,
+    pitch: f32,
+}
+
+impl Click {
+    fn add(&mut self, frame: usize, bar: bool) {
+        if let Some(slot) = self.due.iter_mut().find(|d| d.is_none()) {
+            *slot = Some((frame, bar));
+        }
+    }
+    fn mix(&mut self, out: &mut [Frame], rate: f32) {
+        let due = std::mem::take(&mut self.due);
+        if self.age > 0.1 && due[0].is_none() {
+            return;
+        }
+        for (i, o) in out.iter_mut().enumerate() {
+            if let Some((_, bar)) = due.iter().flatten().find(|d| d.0 == i) {
+                (self.age, self.pitch) = (0.0, if *bar { 1600.0 } else { 1000.0 });
+            }
+            let x = 0.35 * (std::f32::consts::TAU * self.pitch * self.age).sin() * (-self.age / 0.012).exp();
+            o[0] += x;
+            o[1] += x;
+            self.age += 1.0 / rate;
+        }
+    }
 }
 
 pub fn new(rate: u32) -> (Controller, Renderer) {
@@ -171,6 +228,11 @@ pub fn new(rate: u32) -> (Controller, Renderer) {
         entered: -1.0,
         leaving: None,
         retiring: None,
+        rendered: 0,
+        endless: false,
+        count_in: 0,
+        metronome: false,
+        click: Click { due: [None; 4], age: 1.0, pitch: 0.0 },
     };
     (Controller { messages, garbage: garbage_rx, status }, renderer)
 }
@@ -186,8 +248,23 @@ impl Renderer {
             }
         }
         let automated = self.playing && self.plan.as_ref().is_some_and(|p| p.automated());
-        for chunk in out.chunks_mut(if automated { AUTOMATION_BLOCK } else { BLOCK }) {
-            self.block(chunk);
+        let mut at = 0;
+        while at < out.len() {
+            let mut n = (out.len() - at).min(if automated { AUTOMATION_BLOCK } else { BLOCK });
+            if self.count_in > 0 {
+                // End a block exactly where the recording starts.
+                n = n.min(self.count_in);
+                self.count(n);
+            }
+            self.block(&mut out[at..at + n]);
+            at += n;
+            self.rendered += n as u64;
+            if self.count_in > 0 {
+                self.count_in -= n;
+                if self.count_in == 0 {
+                    self.start_take();
+                }
+            }
         }
         let peak = out.iter().fold([0.0f32; 2], |p, f| [p[0].max(f[0].abs()), p[1].max(f[1].abs())]);
         for (shared, p) in self.status.peaks.iter().zip(peak) {
@@ -195,7 +272,53 @@ impl Renderer {
             shared.fetch_max(p.to_bits(), Relaxed);
         }
         self.status.position.store(self.position.to_bits(), Relaxed);
-        self.status.playing.store(self.playing, Relaxed);
+        self.status.playing.store(self.playing || self.count_in > 0, Relaxed);
+    }
+
+    fn frames_per_beat(&self) -> f64 {
+        self.plan.as_ref().map_or(self.rate, |p| PPQ as f64 / p.speed * self.rate)
+    }
+
+    /// Adds the count-in's clicks for the next `n` frames.
+    fn count(&mut self, n: usize) {
+        let beat = self.frames_per_beat();
+        // Beats are counted back from the end, where the recording starts.
+        let last = ((self.count_in as f64 / beat) + 1e-6).floor() as i64;
+        for left in (1..=last).rev() {
+            let frame = (self.count_in as f64 - left as f64 * beat).round().max(0.0) as usize;
+            if frame >= n {
+                break;
+            }
+            self.click.add(frame, left % (BAR / PPQ) as i64 == 0);
+        }
+    }
+
+    fn start_take(&mut self) {
+        self.start_playing();
+        self.status.take.store(self.rendered + 1, Relaxed);
+    }
+
+    fn start_playing(&mut self) {
+        if let Some(p) = self.plan.as_mut().filter(|p| !self.playing && p.automated()) {
+            p.automate(Some(self.position));
+            p.settle();
+        }
+        self.playing = true;
+    }
+
+    /// Adds clicks for the beats in `n` frames that began at `tick`.
+    fn click_beats(&mut self, tick: f64, from: usize, n: usize) {
+        let beat = self.frames_per_beat();
+        let at = tick / PPQ as f64;
+        let mut next = (at - 1e-6).ceil();
+        loop {
+            let frame = ((next - at) * beat).round().max(0.0) as usize;
+            if frame >= n {
+                return;
+            }
+            self.click.add(from + frame, next as i64 % (BAR / PPQ) as i64 == 0);
+            next += 1.0;
+        }
     }
 
     fn handle(&mut self, m: Message) {
@@ -210,27 +333,41 @@ impl Renderer {
                         let _ = self.garbage.push(old);
                     }
                 }
-                if self.position >= plan.length {
+                if self.playing && self.position >= plan.length && !self.endless {
                     self.position %= plan.length;
                     self.played = self.position;
                 }
                 self.cursor = plan.events.partition_point(|e| e.tick <= self.played);
                 self.plan = Some(plan);
             }
+            Message::Play if self.playing || self.count_in > 0 => {}
             Message::Play => {
-                if let Some(p) = self.plan.as_mut().filter(|p| !self.playing && p.automated()) {
-                    p.automate(Some(self.position));
-                    p.settle();
+                // The playhead can rest past the end, to record there, but there is nothing to play.
+                if self.plan.as_ref().is_some_and(|p| self.position >= p.length) {
+                    self.jump(0.0);
                 }
-                self.playing = true;
+                self.start_playing();
+            }
+            Message::Metronome(on) => self.metronome = on,
+            Message::Record { tick, beats } => {
+                self.jump(tick);
+                self.playing = false;
+                self.release_all();
+                self.endless = true;
+                self.count_in = (beats as f64 * self.frames_per_beat()).round() as usize;
+                if self.count_in == 0 {
+                    self.start_take();
+                }
             }
             Message::Stop => {
+                self.endless = false;
+                self.count_in = 0;
                 self.jump(0.0);
                 self.playing = false;
                 self.release_all();
             }
             Message::Seek(tick) => {
-                self.jump(self.plan.as_ref().map_or(0.0, |p| tick % p.length));
+                self.jump(self.plan.as_ref().map_or(0.0, |p| if self.playing { tick % p.length } else { tick }));
                 self.release_all();
             }
             Message::NoteOn { channel, pitch, velocity } => {
@@ -329,6 +466,9 @@ impl Renderer {
                 let tick = self.position - n as f64 * plan.speed / self.rate;
                 let edge = Edge::Playing { entered: self.entered };
                 mix_clips(plan, at..at + n, frames, tick, self.rate, edge);
+                if self.metronome {
+                    self.click_beats(tick, at, n);
+                }
             }
             at += n;
         }
@@ -360,6 +500,7 @@ impl Renderer {
                 c.gain.now = c.gain.next;
             }
         }
+        self.click.mix(out, self.rate as f32);
     }
 
     /// Plays events due now, then moves the transport to the next event, loop point or `limit`.
@@ -371,7 +512,7 @@ impl Renderer {
         let (length, per_frame) = (plan.length, plan.speed / self.rate);
         // Tolerance keeps rounding from moving a note by a frame.
         let tolerance = per_frame * 1e-4;
-        if self.position + tolerance >= length {
+        if self.position + tolerance >= length && !self.endless {
             self.position = (self.position - length).max(0.0);
             self.played = -1.0;
             self.cursor = 0;
@@ -389,7 +530,7 @@ impl Renderer {
             }
         }
         self.played = self.position + tolerance;
-        let next = self.plan.as_ref().and_then(|p| p.events.get(self.cursor)).map_or(length, |e| e.tick);
+        let next = self.plan.as_ref().and_then(|p| p.events.get(self.cursor)).map_or(if self.endless { f64::INFINITY } else { length }, |e| e.tick);
         let n = (((next - self.position) / per_frame - 1e-4).ceil() as usize).clamp(1, limit);
         self.position += n as f64 * per_frame;
         n

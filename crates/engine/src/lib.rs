@@ -2,6 +2,7 @@
 pub mod device;
 pub mod midi;
 mod plan;
+pub mod record;
 mod renderer;
 
 pub use plan::{Plan, Scene};

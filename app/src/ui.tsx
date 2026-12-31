@@ -11,6 +11,7 @@ const ICONS = {
   mixer: <path d="M3.2 2h1.4v5H6v2H4.6v5H3.2V9H2V7h1.2zm4 0h1.4v2H10v2H8.6v8H7.2V6H6V4h1.2zm4 0h1.4v7H14v2h-1.4v3h-1.4v-3H10V9h1.2z" />,
   keys: <path d="M2 3h12v10H2zm1.4 1.4v7.2h2.2V9H5V4.4zm3.6 0V9h-.6v2.6h3.2V9H9V4.4zm4 0V9h-.6v2.6h2.2V4.4z" fillRule="evenodd" />,
   more: <path d="M3 6.8h2.4v2.4H3zm3.8 0h2.4v2.4H6.8zm3.8 0H13v2.4h-2.4z" />,
+  metronome: <path d="M6 2h4l2.6 11.5H3.4zm1.1 1.4L5.9 8.8h1.6l3-4.6-.6-.8zM5.4 10.900l-.3 1.200h5.800l-.3-1.200z" />,
   search: <path d="M7 2.5a4.5 4.5 0 1 0 2.7 8.1l3 3 1-1-3-3A4.5 4.5 0 0 0 7 2.5zm0 1.5a3 3 0 1 1 0 6 3 3 0 0 1 0-6z" />,
   plus: <path d="M7.2 3h1.6v4.2H13v1.6H8.8V13H7.2V8.8H3V7.2h4.2z" />,
 }

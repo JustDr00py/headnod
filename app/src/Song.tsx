@@ -2,6 +2,7 @@ import { type KeyboardEvent, type PointerEvent, useEffect, useLayoutEffect, useR
 import type { SoundDrop } from './Browser'
 import { allTargets, targetColor, targetName, targetText } from './controls'
 import { useActions } from './palette'
+import { RecordBar } from './RecordBar'
 import { BAR, clipAt, clipNotes, HEAD, laneHeight, moveClip, partAt, passLength, refit, resizeClip, RULER, speedText, uses, valueAt, withPoint } from './song'
 import { call, type Clip, edit, type Point, type Project, STEP, update, useStore } from './store'
 import { channelColor, INK, patternColor } from './theme'
@@ -12,7 +13,7 @@ import { waveOf } from './waves'
 const GRIDS: Record<string, number> = { Bar: BAR, '1/2 bar': BAR / 2, Beat: BAR / 4, Step: STEP }
 type Drag = { kind: 'move' | 'resize' | 'point'; clip: Clip; tick: number; lane: number }
 
-export function Song({ project, pattern, bar }: { project: Project; pattern: number; bar: () => number }) {
+export function Song({ project, pattern, bar, input, taking }: { project: Project; pattern: number; bar: () => number; input: string | null; taking: number | null }) {
   const { lanes, clips } = project.song
   const { tempo } = project
   const view = useRef<HTMLDivElement>(null)
@@ -152,6 +153,11 @@ export function Song({ project, pattern, bar }: { project: Project; pattern: num
       }
     }
     g.fillStyle = INK.coral
+    if (taking !== null) {
+      g.globalAlpha = 0.25
+      g.fillRect(x(taking), 0, Math.max(0, playhead.current - taking) * zoom, height)
+      g.globalAlpha = 1
+    }
     g.fillRect(x(playhead.current), 0, 2, height)
   }
   const latest = useRef(draw)
@@ -171,9 +177,19 @@ export function Song({ project, pattern, bar }: { project: Project; pattern: num
     canvas.current!.height = height * devicePixelRatio
   }, [width, height])
   useLayoutEffect(() => draw())
+  const follow = useRef(() => {})
+  follow.current = () => {
+    const v = view.current!
+    const x = playhead.current * zoom - v.scrollLeft
+    if (x < 0 || x > v.clientWidth - 40) v.scrollLeft = Math.max(0, playhead.current * zoom - v.clientWidth / 8)
+  }
+  const recording = useRef(false)
+  recording.current = taking !== null
   useEffect(() => onTransport((t) => {
     if (!t.song || t.position === playhead.current) return
     playhead.current = t.position
+    // Keep a recording in sight, and show a place that was jumped to.
+    if (recording.current || (!t.playing && t.position > 0)) follow.current()
     latest.current()
   }), [])
 
@@ -309,6 +325,7 @@ export function Song({ project, pattern, bar }: { project: Project; pattern: num
         <Menu label="Add automation" content={allTargets(project).map((target) => ({
           name: targetName(project, target), run: () => edit({ type: 'addAutomation', target, lane: null, start: bar(), length: 4 * BAR }),
         }))}><Icon name="plus" />Automation</Menu>
+        <RecordBar input={input} taking={taking !== null} />
       </div>
       {/* Always present, so selecting a clip cannot shift the timeline during a drag. */}
       <div className="clipTools">

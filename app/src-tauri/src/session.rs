@@ -1,4 +1,5 @@
 use engine::device::{self, Output};
+use engine::record::Input;
 use engine::{Controller, Plan, Scene};
 use model::{BAR, Command, History, Id, MAX_SONG, Note, PPQ, Project, STEP, recorded_length, recorded_start};
 use project::{Bank, Unsaved, Version};
@@ -33,6 +34,11 @@ pub struct Session {
     focus: Option<Id>,
     held: HashMap<u8, Held>,
     recording: bool,
+    /// The open audio input and its id, which is empty for the default one.
+    pub input: Option<(String, Input)>,
+    /// Where the audio being recorded starts, and the user's timing correction in seconds.
+    taking: Option<(u32, f64)>,
+    metronome: bool,
     /// Whether recorded notes snap to steps.
     tidy: bool,
     pub keyboards: Vec<String>,
@@ -55,6 +61,9 @@ pub struct View {
     song: bool,
     focus: Option<Id>,
     recording: bool,
+    taking: Option<u32>,
+    input: Option<String>,
+    metronome: bool,
     tidy: bool,
     keyboards: Vec<String>,
     can_undo: bool,
@@ -98,7 +107,8 @@ impl Session {
         };
         let mut s = Self {
             history: History::default(), output, path: None, audio_error, bank: Bank::default(), pattern: 1,
-            song: false, focus: None, held: HashMap::new(), recording: false, tidy: true, keyboards: vec![],
+            song: false, focus: None, held: HashMap::new(), recording: false, input: None, taking: None, metronome: false,
+            tidy: true, keyboards: vec![],
             saved: Project::default(), unsaved: vec![], unprotected: None, not_opened: None, revision: 0,
         };
         s.reset(demo)?;
@@ -109,8 +119,18 @@ impl Session {
         self.output.as_mut().map(|(c, _)| c).ok_or_else(|| "No audio device is available.".into())
     }
 
+    /// Whether closing now would lose something.
     pub fn dirty(&self) -> bool {
+        self.taking.is_some() || self.changed()
+    }
+
+    fn changed(&self) -> bool {
         *self.history.project() != self.saved
+    }
+
+    /// Refuses things that would spoil a recording.
+    fn not_taking(&self) -> Result<(), String> {
+        if self.taking.is_some() { Err("Stop recording first.".into()) } else { Ok(()) }
     }
 
     pub fn view(&mut self) -> View {
@@ -123,11 +143,14 @@ impl Session {
             song: self.song,
             focus: self.focus,
             recording: self.recording,
+            taking: self.taking.map(|t| t.0),
+            input: self.input.as_ref().map(|i| i.0.clone()),
+            metronome: self.metronome,
             tidy: self.tidy,
             keyboards: self.keyboards.clone(),
             can_undo: self.history.can_undo(),
             can_redo: self.history.can_redo(),
-            dirty: self.dirty(),
+            dirty: self.changed(),
             path: self.path.clone(),
             missing,
             audio_error: self.audio_error.clone(),
@@ -168,6 +191,7 @@ impl Session {
         if self.song == song {
             return Ok(self.view());
         }
+        self.not_taking()?;
         self.record(false)?;
         self.song = song;
         self.refresh()?;
@@ -176,6 +200,7 @@ impl Session {
     }
 
     pub fn seek(&mut self, tick: f64) -> Result<(), String> {
+        self.not_taking()?;
         self.output.as_mut().map_or(Ok(()), |(c, _)| c.seek(tick)).map_err(|e| e.to_string())
     }
 
@@ -240,6 +265,7 @@ impl Session {
         self.release_keys()?;
         self.history.end_gesture();
         if on {
+            self.not_taking()?;
             // Notes are recorded into a pattern, so that is what has to play.
             self.set_song(false)?;
             self.audio()?.play().map_err(|e| e.to_string())?;
@@ -256,6 +282,64 @@ impl Session {
     pub fn stop(&mut self) -> Result<View, String> {
         self.record(false)?;
         self.audio()?.stop().map_err(|e| e.to_string())?;
+        match self.taking.take() {
+            Some((start, nudge)) => self.finish_take(start, nudge),
+            None => Ok(self.view()),
+        }
+    }
+
+    /// The rate that recordings should have, to match playback.
+    pub fn rate(&self) -> u32 {
+        self.output.as_ref().map_or(48_000, |(_, o)| o.rate)
+    }
+
+    pub fn set_input(&mut self, input: Option<(String, Input)>) -> Result<View, String> {
+        self.not_taking()?;
+        self.input = input;
+        Ok(self.view())
+    }
+
+    pub fn set_metronome(&mut self, on: bool) -> Result<View, String> {
+        self.audio()?.metronome(on).map_err(|e| e.to_string())?;
+        self.metronome = on;
+        Ok(self.view())
+    }
+
+    /// Records the open input into the song, from the start of the bar at the playhead.
+    pub fn record_audio(&mut self, count_in: bool, nudge: f64) -> Result<View, String> {
+        self.not_taking()?;
+        self.set_song(true)?;
+        self.release_keys()?;
+        let status = self.audio()?.status.clone();
+        let start = (status.position_ticks() / BAR as f64) as u32 * BAR;
+        if start >= MAX_SONG {
+            return Err("There is no room for a recording that late in the song.".into());
+        }
+        let (_, input) = self.input.as_ref().ok_or("Choose an audio input first.")?;
+        input.start(status);
+        self.audio()?.record(start as f64, if count_in { BAR / PPQ } else { 0 }).map_err(|e| e.to_string())?;
+        self.taking = Some((start, if nudge.is_finite() { nudge.clamp(-0.5, 0.5) } else { 0.0 }));
+        Ok(self.view())
+    }
+
+    /// Puts a finished recording on the first lane with room.
+    fn finish_take(&mut self, start: u32, nudge: f64) -> Result<View, String> {
+        // Back to where it began, ready to be heard.
+        self.seek(start as f64)?;
+        let rate = self.rate();
+        let Some((_, input)) = &self.input else { return Ok(self.view()) };
+        let lost = input.lost();
+        // Stopped during the count-in, or at once.
+        let Some(sample) = input.finish(rate, nudge).filter(|s| s.frames.len() as u32 > s.rate / 20) else { return Ok(self.view()) };
+        if sample.frames.iter().flatten().all(|x| x.abs() < 1e-4) {
+            return Err("The recording was silent, so it was not added. Check the input, and that it is not muted.".into());
+        }
+        let takes = self.history.project().channels.iter().filter_map(|c| c.name.strip_prefix("Take ")?.parse::<u32>().ok());
+        let name = format!("Take {}", takes.max().unwrap_or(0) + 1);
+        self.place_audio(name, sample, false, None, start)?;
+        if lost {
+            return Err("The recording was added, but the computer was too busy and part of the sound may be missing.".into());
+        }
         Ok(self.view())
     }
 
@@ -284,12 +368,16 @@ impl Session {
 
     /// Puts a file on the timeline, fitted to the tempo if it is close to a whole number of bars.
     pub fn add_audio(&mut self, path: &Path, sample: dsp::Sample, lane: Option<usize>, start: u32) -> Result<View, String> {
-        let seconds = sample.frames.len() as f64 / sample.rate.max(1) as f64;
-        if seconds == 0.0 {
+        if sample.frames.is_empty() {
             return Err("That file has no sound in it.".into());
         }
-        let (name, tempo) = (file_name(path), self.history.project().tempo);
-        let fit = guess_fit(seconds, tempo);
+        self.place_audio(file_name(path), sample, true, lane, start)
+    }
+
+    fn place_audio(&mut self, name: String, sample: dsp::Sample, may_fit: bool, lane: Option<usize>, start: u32) -> Result<View, String> {
+        let seconds = sample.frames.len() as f64 / sample.rate.max(1) as f64;
+        let tempo = self.history.project().tempo;
+        let fit = guess_fit(seconds, tempo).filter(|_| may_fit);
         let steps = (seconds * tempo / 60.0 * PPQ as f64 / STEP as f64).ceil().max(1.0) as u32;
         let length = fit.unwrap_or(steps.saturating_mul(STEP)).min(MAX_SONG.saturating_sub(start));
         let sample = self.bank.add(&name, sample);
@@ -311,6 +399,11 @@ impl Session {
     fn replace(&mut self, project: Project, path: Option<PathBuf>) -> Result<View, String> {
         self.held.clear();
         self.recording = false;
+        if self.taking.take().is_some()
+            && let Some((_, input)) = &self.input
+        {
+            input.cancel();
+        }
         self.song = false;
         self.focus = None;
         if let Ok(a) = self.audio() {
@@ -371,6 +464,7 @@ impl Session {
 
     /// Goes back to a version, as an edit that can be undone.
     pub fn restore_version(&mut self, id: &str) -> Result<View, String> {
+        self.not_taking()?;
         let path = self.path.clone().ok_or("Save the project first.")?;
         let project = project::load_version(&path, id, &mut self.bank).map_err(|e| e.to_string())?;
         self.record(false)?;
@@ -408,7 +502,7 @@ impl Session {
 
     /// Copies what is needed to store unsaved changes, if there are any.
     pub fn unsaved_changes(&self) -> Option<(Project, Option<PathBuf>, Bank)> {
-        self.dirty().then(|| (self.history.project().clone(), self.path.clone(), self.bank.clone()))
+        self.changed().then(|| (self.history.project().clone(), self.path.clone(), self.bank.clone()))
     }
 }
 

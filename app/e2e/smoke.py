@@ -1,6 +1,6 @@
 """Drives the real app through WebKitWebDriver: painting, velocity, undo, playback, patterns, crash recovery.
 
-Usage: python3 -I app/e2e/smoke.py [steps.png] [roll.png] [synth.png] [song.png] [audio.png] [effects.png] [recover.png] [versions.png] [palette.png] [shared.png]
+Usage: python3 -I app/e2e/smoke.py [steps.png] [roll.png] [synth.png] [song.png] [audio.png] [effects.png] [recover.png] [versions.png] [palette.png] [shared.png] [record.png]
 (build the app first, and the cli package for its demo project; plays silently)
 """
 import base64, json, math, os, signal, struct, subprocess, shutil, sys, tempfile, time, urllib.request, wave
@@ -9,7 +9,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 PORT = 4455
 data = tempfile.mkdtemp(prefix="smoke-data-")
-driver = subprocess.Popen(["WebKitWebDriver", f"--port={PORT}"], env={**os.environ, "OPENSTUDIO_DATA": data, "TAURI_AUTOMATION": "true", "TAURI_WEBVIEW_AUTOMATION": "true"})
+# All sound goes to a temporary virtual device, which the recording test also listens to. Neither the
+# speakers nor the microphone are used.
+sink = f"smoke{os.getpid()}"
+module = subprocess.run(["pactl", "load-module", "module-null-sink", f"sink_name={sink}"], capture_output=True, text=True, check=True).stdout.strip()
+driver = subprocess.Popen(["WebKitWebDriver", f"--port={PORT}"], env={**os.environ, "OPENSTUDIO_DATA": data, "PIPEWIRE_NODE": sink, "TAURI_AUTOMATION": "true", "TAURI_WEBVIEW_AUTOMATION": "true"})
 session = None
 folder = None
 
@@ -276,7 +280,7 @@ try:
     check("the fader is marked as automated", js("return !!document.querySelector('.master .automatable.on')"), True)
     click("Play")
     time.sleep(1)
-    check("audio plays", any(x > 0 for x in invoke("transport")["tracks"]), True)
+    check("audio plays", any(x > 0 for _ in range(20) for x in invoke("transport")["tracks"]), True)
     if len(sys.argv) > 5:
         Path(sys.argv[5]).write_bytes(base64.b64decode(call("GET", f"/session/{session}/screenshot")))
     click("Stop")
@@ -418,10 +422,48 @@ try:
         Path(sys.argv[9]).write_bytes(base64.b64decode(call("GET", f"/session/{session}/screenshot")))
     press("\ue00c")
     check("Escape closes the palette", dialog(), None)
+
+    invoke("edit", {"command": {"type": "setMasterGain", "gain": 0}, "gesture": False})
+    find("show song")
+    click("Record")
+    check("recording audio needs an input first", ["choose an input" in js("return document.querySelector('.info')?.textContent ?? ''"), invoke("view")["taking"]], [True, None])
+    js("[...document.querySelectorAll('.info button')].forEach(b=>b.click())")
+    js("const s=document.querySelector('[aria-label=\"Audio input\"]');s.value=[...s.options].find(o=>o.value.includes(arguments[0])).value;s.dispatchEvent(new Event('change',{bubbles:true}))", sink)
+    time.sleep(1)
+    js("const s=document.querySelector('[aria-label=\"Input side\"]');s.value='left';s.dispatchEvent(new Event('change',{bubbles:true}))")
+    find("show beat")
+    find("show song")
+    check("the input and its side are kept when looking elsewhere", [invoke("view")["input"] is not None, js("return document.querySelector('[aria-label=\"Input side\"]').value")], [True, "left"])
+    click("Metronome")
+    find("bar 13")
+    time.sleep(0.3)
+    click("Record")
+    time.sleep(1)
+    check("it counts in from the playhead's bar", [invoke("view")["taking"] / 3840, invoke("transport")["position"] / 3840, invoke("transport")["playing"]], [12, 12, True])
+    # One bar of count-in at 84 BPM lasts 2.9 seconds; then record for about two bars.
+    time.sleep(7)
+    check("the song keeps going past its end", invoke("transport")["position"] / 3840 > 13, True)
+    check("the timeline shows the recording", js("const v=document.querySelector('.timeline'),x=arguments[0]*Number(v.dataset.zoom)-v.scrollLeft;return x>0&&x<v.clientWidth", invoke("transport")["position"]), True)
+    check("the project cannot change place meanwhile", "Stop recording first" in str(invoke("seek", {"tick": 0})), True)
+    if len(sys.argv) > 11:
+        Path(sys.argv[11]).write_bytes(base64.b64decode(call("GET", f"/session/{session}/screenshot")))
+    click("Stop")
+    time.sleep(0.8)
+    take = next(c for c in song()["song"]["clips"] if c.get("audio"))
+    channel = next(c for c in song()["channels"] if c["id"] == take["audio"]["channel"])
+    check("the take is on the song where it was recorded", [channel["name"], take["start"] / 3840, take["audio"]["fit"], 4 < take["audio"]["seconds"] < 6.5], ["Take 1", 12, None, True])
+    # The metronome was recorded back, so its first click shows how well the take lines up.
+    shape = invoke("waveform", {"hash": channel["sample"]["hash"]})
+    first = next(i for i, x in enumerate(shape) if x > 0.05) / len(shape) * take["audio"]["seconds"]
+    check("it lines up with the beat", first < 0.005, True)
+    check("the playhead goes back to its start", invoke("transport")["position"] / 3840, 12)
+    click("Metronome")
+    invoke("set_input", {"id": None})
     press_ctrl_s()
     time.sleep(3)
     crash()
     start(beat)
+    check("the recording was saved with the project", [invoke("view")["missing"], len([c for c in song()["song"]["clips"] if c.get("audio")])], [[], 1])
     check("work that was saved is not offered after a crash", dialog(), None)
     check("no error is shown at the end", js("return document.querySelectorAll('.error').length"), 0)
 finally:
@@ -431,6 +473,7 @@ finally:
         except Exception as e:
             print("could not close the session:", e)
     driver.terminate()
+    subprocess.run(["pactl", "unload-module", module])
     if folder:
         shutil.rmtree(folder)
     shutil.rmtree(data, ignore_errors=True)

@@ -1,0 +1,92 @@
+import { useEffect, useRef, useState } from 'react'
+import { call, update, useStore, type View } from './store'
+import { onTransport } from './transport'
+
+interface InputInfo { id: string; name: string }
+interface Settings { countIn: boolean; nudge: number; side: string }
+
+function settings(): Settings {
+  const usual = { countIn: true, nudge: 0, side: 'both' }
+  try {
+    return { ...usual, ...JSON.parse(localStorage.getItem('recording') ?? '{}') }
+  } catch {
+    return usual
+  }
+}
+
+/** The Record button: notes go into the pattern, and audio goes into the song. */
+export function recordPressed(view: View) {
+  if (view.taking !== null) return void update('stop')
+  if (!view.song) return void update('record', { on: !view.recording })
+  if (view.input === null) {
+    useStore.setState({ info: 'To record audio, choose an input above the song. To record notes, go to Beat or Notes.' })
+    document.querySelector<HTMLElement>('[aria-label="Audio input"]')?.focus()
+    return
+  }
+  const { countIn, nudge } = settings()
+  void update('record_audio', { countIn, nudge: nudge / 1000 })
+}
+
+/** Chooses what to record, and shows how loud it is. */
+export function RecordBar({ input, taking }: { input: string | null; taking: boolean }) {
+  const [inputs, setInputs] = useState<InputInfo[]>([])
+  const [saved, setSaved] = useState(settings)
+  const bar = useRef<HTMLDivElement>(null)
+  const list = async () => setInputs((await call<InputInfo[]>('inputs')) ?? [])
+  useEffect(() => void list(), [])
+  useEffect(() => {
+    if (input === null) return
+    let level = 0
+    let gone = false
+    return onTransport((t) => {
+      level = Math.max(...(t.input ?? [0]), level * 0.9)
+      // From -60 dB to 0 dB.
+      const lit = Math.min(1, Math.max(0, 1 + (20 * Math.log10(level + 1e-6)) / 60))
+      if (bar.current) {
+        bar.current.style.transform = `scaleX(${lit})`
+        bar.current.style.background = level >= 0.99 ? 'var(--coral)' : level > 0.7 ? '#f2b872' : 'var(--mint)'
+      }
+      if (t.inputFailed && !gone) {
+        gone = true
+        void (async () => {
+          await update('stop')
+          await update('set_input', { id: null })
+          useStore.setState({ error: 'The audio input stopped working. Check that it is still plugged in, then choose it again.' })
+        })()
+      }
+    })
+  }, [input])
+  const change = (next: Partial<Settings>) => {
+    const all = { ...saved, ...next }
+    localStorage.setItem('recording', JSON.stringify(all))
+    setSaved(all)
+  }
+  const choose = async (id: string) => {
+    await update('set_input', { id: id === 'off' ? null : id })
+    void call('set_side', { side: saved.side })
+  }
+  const own = (i: InputInfo) => i.id.endsWith('.monitor')
+  return <>
+    <label title="The app only listens while an input is chosen. Use headphones, so the microphone does not pick up the beat.">Record from
+      <select className="input" aria-label="Audio input" disabled={taking} value={input ?? 'off'} onPointerDown={list} onChange={(e) => choose(e.target.value)}>
+        <option value="off">Nothing</option>
+        <option value="">Default input</option>
+        {inputs.filter((i) => !own(i)).map((i) => <option key={i.id} value={i.id}>{i.name}</option>)}
+        <optgroup label="Sound playing on this computer">
+          {inputs.filter(own).map((i) => <option key={i.id} value={i.id}>{i.name.replace('Monitor of ', '')}</option>)}
+        </optgroup>
+      </select>
+    </label>
+    {input !== null && <>
+      <div className="inputMeter" title="Input level. Aim for the loudest parts to stay out of the red."><div ref={bar} /></div>
+      <select aria-label="Input side" title="For one microphone on a two-input interface, pick the side it is plugged into" disabled={taking} value={saved.side}
+        onChange={(e) => { change({ side: e.target.value }); void call('set_side', { side: e.target.value }) }}>
+        <option value="both">Stereo</option><option value="left">Left / input 1</option><option value="right">Right / input 2</option>
+      </select>
+      <label title="Click for one bar before recording starts"><input type="checkbox" checked={saved.countIn} onChange={(e) => change({ countIn: e.target.checked })} />Count in</label>
+      <label title="Moves new takes later, or earlier if negative. Delay is corrected automatically, so this is rarely needed.">Shift
+        <input className="shift" type="number" aria-label="Shift takes" min={-500} max={500} value={saved.nudge} onChange={(e) => change({ nudge: Math.max(-500, Math.min(500, Number(e.target.value) || 0)) })} />ms
+      </label>
+    </>}
+  </>
+}
