@@ -30,7 +30,7 @@ export function setTyping(typing: boolean) {
 /** Plays notes from the computer keyboard while that mode is on. Returns a function that stops it. */
 export function computerKeys(): () => void {
   const down = (e: KeyboardEvent) => {
-    const field = e.target instanceof HTMLSelectElement || (e.target instanceof HTMLInputElement && e.target.type === 'number')
+    const field = e.target instanceof HTMLSelectElement || (e.target instanceof HTMLInputElement && ['number', 'text', 'search'].includes(e.target.type))
     if (!useStore.getState().typing || field || document.querySelector('dialog[open]') || e.ctrlKey || e.altKey || e.metaKey) return
     const shift = { BracketLeft: -1, BracketRight: 1 }[e.code]
     const pitch = pitchOf(e.code, octave)

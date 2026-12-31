@@ -99,7 +99,7 @@ export type Command =
   | { type: 'setStep'; pattern: number; channel: number; step: number; velocity: number | null }
   | { type: 'setNotes'; pattern: number; channel: number; notes: Note[] }
 
-export interface Panels { browser: boolean; mixer: boolean; synth: boolean; layers: boolean }
+export interface Panels { browser: boolean; mixer: boolean; synth: boolean; layers: boolean; guide: boolean }
 
 /** The panel layout from last time. */
 function saved(): Partial<Panels> {
@@ -110,15 +110,25 @@ function saved(): Partial<Panels> {
   }
 }
 
+/** Whether the guide took the place of the sound browser, which then comes back. */
+let swapped = false
+
 export function togglePanel(name: keyof Panels) {
   const panels = { ...useStore.getState().panels }
   panels[name] = !panels[name]
+  // Narrow windows have room for one of them beside the editors.
+  if (innerWidth <= 1050 && name === 'guide') {
+    if (panels.guide) [swapped, panels.browser] = [panels.browser, false]
+    else if (swapped) panels.browser = true
+  }
+  if (innerWidth <= 1050 && name === 'browser' && panels.browser) panels.guide = false
+  if (!panels.guide) swapped = false
   localStorage.setItem('panels', JSON.stringify(panels))
   useStore.setState({ panels })
 }
 
 export const useStore = create<{ /** The EQ whose graph is open. */ eq: number | null; /** Whether the Sound Library is open. */ library: boolean; /** A place that the sound browser should go to. */ goTo: string | null; view: View | null; error: string | null; typing: boolean; effects: EffectSpec[]; info: string | null; panels: Panels; /** Whose effects are showing. */ rack: number | 'master' | null; automate: { target: Target; x: number; y: number } | null }>(() => ({
-  eq: null, library: false, goTo: null, view: null, error: null, typing: false, effects: [], info: null, rack: null, automate: null, panels: { browser: (globalThis.innerWidth ?? 0) >= 1200, mixer: true, synth: true, layers: false, ...saved() },
+  eq: null, library: false, goTo: null, view: null, error: null, typing: false, effects: [], info: null, rack: null, automate: null, panels: { browser: (globalThis.innerWidth ?? 0) >= 1200, mixer: true, synth: true, layers: false, guide: false, ...saved() },
 }))
 
 /** Shows a place in the sound browser, opening it if it is hidden. */

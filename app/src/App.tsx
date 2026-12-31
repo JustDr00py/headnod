@@ -5,6 +5,8 @@ import { allActions } from './actions'
 import { Browser } from './Browser'
 import { sameTarget, targetName } from './controls'
 import { dragLeave, dragOver, dropSounds } from './drop'
+import { Guide } from './Guide'
+import type { Place } from './guide'
 import { InstrumentPanel } from './InstrumentPanel'
 import { LayerPanel } from './LayerPanel'
 import { computerKeys, setTyping } from './keys'
@@ -58,6 +60,11 @@ function shortcut(e: KeyboardEvent) {
   if (e.ctrlKey && e.key.toLowerCase() === 'k') {
     e.preventDefault()
     dispatchEvent(new Event('palette'))
+    return
+  }
+  if (e.key === 'F1') {
+    e.preventDefault()
+    if (!e.repeat) togglePanel('guide')
     return
   }
   const typing = e.target instanceof HTMLInputElement && e.target.type !== 'range'
@@ -189,6 +196,12 @@ export function App() {
     if (!isAutomated(target)) await edit({ type: 'addAutomation', target, lane: null, start: songBar(), length: 4 * BAR })
     await show('Song')
   }
+  const visit = (place: Place) => {
+    if (place === 'library') useStore.setState({ library: true })
+    else if (place === 'sound' || place === 'versions') setDialog(place)
+    else if (place === 'mixer' || place === 'browser') { if (!panels[place]) togglePanel(place) }
+    else void show(place)
+  }
   const menu = [
     { name: 'New project', keys: 'Ctrl N', run: () => create(false) },
     { name: 'Open…', keys: 'Ctrl O', run: () => update('open_project') },
@@ -200,12 +213,13 @@ export function App() {
     { name: 'Export each track as WAV…', run: () => exportAudio(true) },
     { name: 'Sound Library…', run: () => useStore.setState({ library: true }) },
     { name: 'Sound settings…', run: () => setDialog('sound') },
+    { name: 'Guide', keys: 'F1', run: () => { if (!panels.guide) togglePanel('guide') } },
     { name: 'Open the demo', run: () => create(true) },
   ]
   openPalette.current = () => setPalette(allActions(view, { menu, playing, toggle, show, openNotes, addSynth, showAutomation }))
 
   return (
-    <div className={`app${panels.browser ? ' withBrowser' : ''}`}>
+    <div className={`app${panels.browser ? ' withBrowser' : ''}${panels.guide ? ' withGuide' : ''}`}>
       <header className="bar">
         <div className="side">
           <Menu label="Project menu" className="project" content={menu}>
@@ -257,6 +271,7 @@ export function App() {
         </>}
         {eq !== null && <EqPanel key={eq} project={project} id={eq} />}
       </main>
+      {panels.guide && <Guide visit={visit} />}
       {panels.mixer && <Mixer project={project} />}
       {automate && <div className="shade" onPointerDown={() => useStore.setState({ automate: null })} onContextMenu={(e) => e.preventDefault()}>
         <div className="popup" role="menu" style={{ left: Math.min(automate.x, innerWidth - 260), top: Math.min(automate.y, innerHeight - 60) }} onPointerDown={(e) => e.stopPropagation()}>
@@ -276,6 +291,7 @@ export function App() {
         <button className={typing ? 'on' : ''} aria-pressed={typing} aria-label="Play with keyboard" onClick={() => setTyping(!typing)}
           title="Z to M and Q to U play notes, with black keys on the row above. Press [ or ] to change octave."><Icon name="keys" />Keyboard{typing && focused ? `: ${focused.name}` : ''}</button>
         <label title="Move recorded notes onto the nearest step"><input type="checkbox" checked={view.tidy} onChange={(e) => update('set_tidy', { tidy: e.target.checked })} />Tidy timing</label>
+        <button className={panels.guide ? 'help on' : 'help'} aria-pressed={panels.guide} title="How to use Headnod (F1)" onClick={() => togglePanel('guide')}>Guide</button>
         <span className="midi">{view.keyboards.length ? `MIDI: ${view.keyboards.join(', ')}` : 'No MIDI keyboard'}</span>
       </footer>
     </div>

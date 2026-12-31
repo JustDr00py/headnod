@@ -20,7 +20,8 @@ SFZ instruments and SoundFonts (SF2 and SF3), and FLAC, OGG, MP3 and AIFF files 
 Layers: up to six sounds on one row, each with its own level, tuning and start time.
 An AppImage, which runs on most Linux systems without installing anything.
 A Flatpak, with sound, recording and MIDI keyboards working inside its sandbox.
-**Next:** a user guide.
+A guide inside the app, beside the editors, that can be searched. Press F1.
+**Next:** CLAP plugins.
 
 ## Build and run
 

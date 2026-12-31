@@ -8,8 +8,11 @@ id=io.github.justdr00py.Headnod
 work=${PACKAGING_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/headnod-packaging}/flatpak
 mkdir -p "$work" dist
 
-cp packaging/flatpak/$id.json "$work/"
 git ls-files -co --exclude-standard -z | tar -c --null -T - -f "$work/source.tar"
+# Without its checksum, the builder does not notice that the archive changed and packs an old build.
+sum=$(sha256sum "$work/source.tar" | cut -d' ' -f1)
+sed "s/\"path\": \"source.tar\"/&, \"sha256\": \"$sum\"/" packaging/flatpak/$id.json > "$work/$id.json"
+grep -q "$sum" "$work/$id.json"
 python3 packaging/flatpak/sources.py . "$work/sources.json"
 
 (cd "$work" && flatpak run --user org.flatpak.Builder --force-clean --disable-rofiles-fuse --repo=repo build $id.json)
