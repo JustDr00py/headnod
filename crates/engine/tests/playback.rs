@@ -27,7 +27,7 @@ fn sample(frames: usize) -> Arc<Sample> {
 }
 
 fn plan(p: &Project, s: &Arc<Sample>) -> Plan {
-    Plan::compile(p, Scene::Pattern(1), |_| Some(s.clone())).unwrap()
+    Plan::compile(p, Scene::Pattern(1), |_: &str| Some(s.clone())).unwrap()
 }
 
 fn onsets(out: &[Frame]) -> Vec<usize> {
@@ -210,7 +210,7 @@ fn songs_play_clips_in_place_repeat_them_and_skip_muted_lanes() {
     p.apply(&AddClip { lane: 1, pattern: 1, start: BAR / 4, length: BAR }).unwrap();
     p.apply(&SetLaneMuted { lane: 1, muted: true }).unwrap();
     let s = sample(1);
-    let song = Plan::compile(&p, Scene::Song, |_| Some(s.clone())).unwrap();
+    let song = Plan::compile(&p, Scene::Song, |_: &str| Some(s.clone())).unwrap();
     let out = render_offline(song, RATE, 1);
     assert_eq!(onsets(&out), [48_000, 96_000, 144_000]);
     assert!(out.len() >= 192_000, "the song lasts two whole bars");
@@ -241,7 +241,7 @@ fn audio(start: u32, length: u32, seconds: f64, fit: Option<u32>) -> Project {
 }
 
 fn song(p: &Project, s: &Arc<Sample>) -> Plan {
-    Plan::compile(p, Scene::Song, |_| Some(s.clone())).unwrap()
+    Plan::compile(p, Scene::Song, |_: &str| Some(s.clone())).unwrap()
 }
 
 /// Rises from 0 to 1, so the level tells which part of the sample is playing.
@@ -525,7 +525,7 @@ fn sends_can_be_automated_and_never_allocate() {
     let (mut p, first, echo) = shared_echo();
     p.apply(&SetSend { track: first, to: echo, amount: 0.0 }).unwrap();
     p.apply(&AddClip { lane: 0, pattern: 1, start: 0, length: BAR }).unwrap();
-    let song = |p: &Project| Plan::compile(p, Scene::Song, |_| Some(sample(1))).unwrap();
+    let song = |p: &Project| Plan::compile(p, Scene::Song, |_: &str| Some(sample(1))).unwrap();
     let loudest = |p: &Project| render_offline(song(p), RATE, 1)[100..40_000].iter().fold(0.0f32, |m, f| m.max(f[0].abs()));
     assert!(loudest(&p) < 1e-6);
     p.apply(&AddAutomation { target: Target::TrackSend { track: first, to: echo }, lane: None, start: 0, length: BAR }).unwrap();
@@ -553,7 +553,7 @@ fn a_recording_counts_in_then_plays_past_the_end() {
     let s = sample(1);
     for size in [256, 777] {
         let (mut c, mut r) = new(RATE);
-        c.set_plan(Plan::compile(&p, Scene::Song, |_| Some(s.clone())).unwrap()).unwrap();
+        c.set_plan(Plan::compile(&p, Scene::Song, |_: &str| Some(s.clone())).unwrap()).unwrap();
         c.record(BAR as f64, 4).unwrap();
         let mut out = vec![[0.0; 2]; 96_000 * 4];
         out.chunks_mut(size).for_each(|b| assert_no_alloc(|| r.process(b)));
@@ -744,7 +744,7 @@ fn layers_play_together_with_their_own_settings() {
     set(&mut p, 2, Shape { gain: 0.25, tune: 12.0, delay: 0.02, ..shape });
     set(&mut p, 3, Shape { muted: true, ..shape });
     let ramp = Arc::new(Sample { rate: RATE, frames: (0..200).map(|i| [i as f32 / 200.0; 2]).collect() });
-    let compile = |p: &Project| Plan::compile(p, Scene::Pattern(1), |h| Some(if h == "x" { sample(1) } else { ramp.clone() })).unwrap();
+    let compile = |p: &Project| Plan::compile(p, Scene::Pattern(1), |h: &str| Some(if h == "x" { sample(1) } else { ramp.clone() })).unwrap();
     let out = render_offline(compile(&p), RATE, 1);
     let near = |i: usize, want: f32| assert!((out[i][0] - want).abs() < 1e-4, "frame {i}: {} instead of {want}", out[i][0]);
     for start in [0, 24000] {
@@ -775,8 +775,127 @@ fn layers_play_together_with_their_own_settings() {
     let (mut c, mut r) = new(RATE);
     c.set_plan(compile(&p)).unwrap();
     c.play().unwrap();
-    c.preview_layers(engine::layers(&p.channels[0], |_| Some(ramp.clone())), 60).unwrap();
+    c.preview_layers(engine::layers(&p.channels[0], &|_: &str| Some(ramp.clone())), 60).unwrap();
     let mut out = vec![[0.0; 2]; RATE as usize];
     assert_no_alloc(|| out.chunks_mut(256).for_each(|b| r.process(b)));
     assert!(out[100][0] > 1.4);
+}
+
+mod instruments {
+    use super::*;
+    use dsp::Sounds;
+    use dsp::instrument::{Envelope, Instrument, Looping, Region};
+
+    fn region(level: f32, frames: usize) -> Region {
+        Region {
+            sample: Arc::new(Sample { rate: RATE, frames: vec![[level; 2]; frames] }),
+            keys: (60, 60), velocities: (0, 127), random: (0.0, 2.0), round: (1, 0), gain: 1.0, pan: 0.0, width: 1.0, by_velocity: 0.0,
+            curve: None, fade_in: (0, 0), fade_out: (127, 127), center: 60.0, by_key: 100.0, tune: 0.0, delay: 0.0, from: 0, to: frames,
+            looping: Looping::Never, repeat: (0, frames), one_shot: false, envelope: Envelope { sustain: 1.0, release: 0.01, ..Default::default() },
+            envelope_by_velocity: Envelope::default(), filter: None, group: 0, ended_by: 0, cut: true,
+        }
+    }
+
+    struct Only(Arc<Instrument>);
+    impl Sounds for Only {
+        fn sample(&self, _: &str) -> Option<Arc<Sample>> {
+            None
+        }
+        fn instrument(&self, _: &str) -> Option<Arc<Instrument>> {
+            Some(self.0.clone())
+        }
+    }
+
+    /// Notes are start step, length in steps, pitch and velocity.
+    fn project(notes: &[(u32, u32, u8, f32)]) -> Project {
+        let mut p = Project::default();
+        p.apply(&AddInstrument { instrument: model::Instrument { path: "x".into(), name: "x".into(), key: 60 } }).unwrap();
+        let channel = p.channels[0].id;
+        p.apply(&SetChannelGain { channel, gain: 1.0 }).unwrap();
+        p.apply(&SetMasterGain { gain: 1.0 }).unwrap();
+        let notes = notes.iter().map(|n| Note { start: n.0 * STEP, length: n.1 * STEP, pitch: n.2, velocity: n.3 }).collect();
+        p.apply(&SetNotes { pattern: 1, channel, notes }).unwrap();
+        p
+    }
+
+    fn render(p: &Project, regions: Vec<Region>) -> Vec<Frame> {
+        let i = Only(Arc::new(Instrument::new(regions, Default::default(), vec![])));
+        render_offline(Plan::compile(p, Scene::Pattern(1), i).unwrap(), RATE, 1)
+    }
+
+    #[test]
+    fn velocity_and_turns_choose_the_recording() {
+        let notes = project(&[(0, 1, 60, 0.3), (2, 1, 60, 1.0), (4, 1, 60, 1.0), (6, 1, 61, 1.0)]);
+        let regions = vec![
+            Region { velocities: (0, 80), ..region(0.1, 1000) },
+            Region { velocities: (81, 127), round: (2, 0), ..region(0.2, 1000) },
+            Region { velocities: (81, 127), round: (2, 1), ..region(0.4, 1000) },
+        ];
+        let out = render(&notes, regions);
+        let at = |step: usize| (out[step * 6000 + 500][0] * 100.0).round() / 100.0;
+        // The second loud note is the third on its key, so its turn is the first again.
+        assert_eq!([at(0), at(2), at(4), at(6)], [0.1, 0.4, 0.2, 0.0]);
+    }
+
+    #[test]
+    fn notes_last_as_long_as_they_should() {
+        let looped = Region { looping: Looping::Always, repeat: (0, 100), ..region(0.5, 100) };
+        let out = render(&project(&[(0, 2, 60, 1.0)]), vec![looped]);
+        assert!((out[11_900][0] - 0.5).abs() < 1e-3, "a loop lasts while the note does");
+        assert!(out[12_000 + 600][0].abs() < 1e-2, "then it fades");
+        let shot = Region { one_shot: true, ..region(0.5, 20_000) };
+        let out = render(&project(&[(0, 1, 60, 1.0)]), vec![shot]);
+        assert!((out[19_990][0] - 0.5).abs() < 1e-3, "one-shots ignore the note's end");
+        assert_eq!(out[20_001][0], 0.0);
+    }
+
+    #[test]
+    fn a_closed_hat_stops_an_open_one() {
+        let open = Region { keys: (46, 46), one_shot: true, ended_by: 1, ..region(0.5, 40_000) };
+        let closed = Region { keys: (42, 42), one_shot: true, group: 1, ..region(0.1, 100) };
+        let notes = project(&[(0, 1, 46, 1.0), (2, 1, 42, 1.0)]);
+        let out = render(&notes, vec![open.clone(), closed.clone()]);
+        assert!(out[11_990][0] > 0.49 && out[12_400][0] == 0.0);
+        let out = render(&notes, vec![Region { ended_by: 0, ..open }, closed]);
+        assert!(out[12_400][0] > 0.49);
+    }
+
+    #[test]
+    fn filters_and_pitch_follow_the_file() {
+        // Alternating samples are the highest pitch there is, which a low-pass removes.
+        let mut fast = region(1.0, 4000);
+        fast.sample = Arc::new(Sample { rate: RATE, frames: (0..4000).map(|i| [if i % 2 == 0 { 1.0 } else { -1.0 }; 2]).collect() });
+        let filter = |kind| Some(dsp::instrument::Filter { kind, cutoff: 1000.0, resonance: 0.0, by_velocity: 0.0, by_key: 0.0 });
+        use dsp::instrument::FilterKind::*;
+        let loudest = |out: &[Frame]| out[1000..3000].iter().fold(0.0f32, |m, x| m.max(x[0].abs()));
+        let note = project(&[(0, 1, 60, 1.0)]);
+        for (kind, quiet) in [(Low1, true), (Low2, true), (Band2, true), (High1, false), (High2, false)] {
+            let level = loudest(&render(&note, vec![Region { filter: filter(kind), ..fast.clone() }]));
+            assert_eq!(level < 0.1, quiet, "{kind:?} {level}");
+            assert!(level < 1.1);
+        }
+        // An octave up lasts half as long.
+        let high = Region { keys: (72, 72), one_shot: true, ..region(0.5, 4000) };
+        let out = render(&project(&[(0, 1, 72, 1.0)]), vec![high]);
+        assert!(out[1990][0] > 0.4 && out[2005][0] == 0.0);
+    }
+
+    #[test]
+    fn playing_never_allocates_and_repeats_exactly() {
+        let notes: Vec<_> = (0..16).map(|i| (i, 1, 60, 0.9)).collect();
+        let p = project(&notes);
+        let regions: Vec<_> = (0..4).map(|i| Region { random: (i as f32 / 4.0, (i + 1) as f32 / 4.0), one_shot: true, ..region(0.1 * (i + 1) as f32, 30_000) }).collect();
+        let first = render(&p, regions.clone());
+        assert_eq!(first, render(&p, regions.clone()));
+        let heard: std::collections::BTreeSet<_> = (0..16).map(|i| ((first[i * 6000 + 5][0] - if i == 0 { 0.0 } else { first[i * 6000 - 5][0] }) * 100.0).round() as i32).collect();
+        assert!(heard.len() > 1, "the choice varies");
+        let i = Arc::new(Instrument::new(regions, Default::default(), vec![]));
+        let (mut c, mut r) = new(RATE);
+        c.set_plan(Plan::compile(&p, Scene::Pattern(1), Only(i.clone())).unwrap()).unwrap();
+        c.play().unwrap();
+        c.preview_instrument(i, 60).unwrap();
+        let mut out = vec![[0.0; 2]; RATE as usize * 2];
+        assert_no_alloc(|| out.chunks_mut(256).for_each(|b| r.process(b)));
+        assert!(out.iter().all(|f| f[0].is_finite()));
+    }
 }

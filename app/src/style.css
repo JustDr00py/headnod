@@ -282,3 +282,8 @@ dialog p.problem { color: var(--coral); }
 .layer .sound { flex: 0 1 150px; }
 .layer canvas { flex: 1; min-width: 60px; width: 0; height: 40px; border-radius: 4px; background: #12181c; }
 .layer.muted canvas { opacity: .35; }
+
+/* Instruments */
+.instrument { flex: none; display: flex; align-items: center; gap: 12px; padding: 6px 10px; background: var(--panel); border-radius: 8px; font-size: 12px; }
+.instrument .hint { flex: 1; min-width: 0; }
+.browser li small { margin-left: 6px; color: var(--soft); font-size: 10px; }

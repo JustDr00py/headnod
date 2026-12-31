@@ -1,5 +1,6 @@
 use crate::monitor::Monitor;
 use crate::plan::{BLOCK, LayerSound, Layers, Plan, pitch_ratio};
+use dsp::instrument::{Instrument, InstrumentVoice};
 use dsp::{Frame, Sample, SynthVoice, pan_gains};
 use model::{BAR, CHANNEL_GAIN, Id, PPQ, Synth};
 use rtrb::{Consumer, Producer, PushError, RingBuffer};
@@ -148,6 +149,9 @@ impl Controller {
         layers[0] = Some(LayerSound { sample, gain: 1.0, ratio: 1.0, delay: 0.0 });
         self.preview_layers(layers, pitch)
     }
+    pub fn preview_instrument(&mut self, instrument: Arc<Instrument>, pitch: u8) -> Result<(), Stalled> {
+        self.send(Message::Preview(Source::Instrument(instrument, 0), pitch))
+    }
     /// Plays a channel's layers together, as a note would. The same rule as for `preview` applies.
     pub fn preview_layers(&mut self, layers: Layers, pitch: u8) -> Result<(), Stalled> {
         self.send(Message::Preview(Source::Samples(layers), pitch))
@@ -162,12 +166,15 @@ impl Controller {
 pub(crate) enum Source {
     Samples(Layers),
     Synth(Synth),
+    /// With the number of earlier notes on the same key.
+    Instrument(Arc<Instrument>, u32),
 }
 
 enum Sound {
     /// Silent while `position` is negative. `cut` means its start was skipped.
     Sample { sample: Arc<Sample>, position: f64, step: f64, cut: bool },
     Synth { voice: SynthVoice, settings: Synth },
+    Instrument(InstrumentVoice),
 }
 
 struct Voice {
@@ -198,6 +205,8 @@ pub struct Renderer {
     played: f64,
     cursor: usize,
     started: u64,
+    /// Chooses between an instrument's sounds. It always begins the same, so exports repeat exactly.
+    random: u32,
     /// Where playback last jumped to; audio clips fade in from there.
     entered: f64,
     /// Position and level of audio clips fading out where playback was before a jump.
@@ -271,6 +280,7 @@ pub fn new(rate: u32) -> (Controller, Renderer) {
         played: -1.0,
         cursor: 0,
         started: 0,
+        random: 0x9E37_79B9,
         entered: -1.0,
         leaving: None,
         retiring: None,
@@ -442,7 +452,7 @@ impl Renderer {
                 self.release_all();
             }
             Message::NoteOn { channel, pitch, velocity } => {
-                let source = self.plan.as_ref().and_then(|p| p.channels.iter().find(|c| c.id == channel)?.source());
+                let source = self.plan.as_mut().and_then(|p| p.channels.iter_mut().find(|c| c.id == channel)?.source(pitch));
                 if let Some(source) = source {
                     self.release_finished(channel, pitch);
                     self.start(source, Some(channel), pitch, velocity, f64::INFINITY);
@@ -485,6 +495,13 @@ impl Renderer {
     /// and synth notes, which have a release of their own. A repeated pitch always restarts.
     fn release_finished(&mut self, channel: Id, pitch: u8) {
         for v in self.voices.iter_mut().flatten().filter(|v| v.channel == Some(channel)) {
+            // An instrument's notes fade by their own release time, and its one-shots ring on.
+            if let Sound::Instrument(voice) = &mut v.sound {
+                if v.pitch == pitch {
+                    voice.release();
+                }
+                continue;
+            }
             // Two frames of slack, because note times are rounded to whole frames.
             let ended = matches!(v.sound, Sound::Sample { .. }) && v.elapsed + 2.0 >= v.hold;
             v.releasing |= ended || v.pitch == pitch;
@@ -500,6 +517,26 @@ impl Renderer {
             Source::Synth(settings) => {
                 let voice = SynthVoice::new(pitch, self.rate as f32, self.started as u32 + 1);
                 self.start_voice(Sound::Synth { voice, settings }, channel, pitch, velocity, hold);
+            }
+            Source::Instrument(instrument, round) => {
+                self.random ^= self.random << 13;
+                self.random ^= self.random >> 17;
+                self.random ^= self.random << 5;
+                let random = (self.random >> 8) as f32 / (1 << 24) as f32;
+                let before = self.started;
+                instrument.each_region(pitch, velocity, round, random, |region| {
+                    let voice = InstrumentVoice::new(instrument.clone(), region, pitch, velocity, self.rate as f32);
+                    let group = voice.region().group;
+                    // A closed hi-hat stops an open one. Sounds of the same note leave each other alone.
+                    for v in self.voices.iter_mut().flatten().filter(|v| group != 0 && v.channel == channel && v.age <= before) {
+                        if let Sound::Instrument(old) = &mut v.sound
+                            && old.region().ended_by == group
+                        {
+                            if old.region().cut { v.releasing = true } else { old.end() }
+                        }
+                    }
+                    self.start_voice(Sound::Instrument(voice), channel, pitch, 1.0, hold);
+                });
             }
             Source::Samples(layers) => {
                 for LayerSound { sample, gain, ratio, delay } in layers.into_iter().flatten() {
@@ -621,10 +658,10 @@ impl Renderer {
             self.entered = -1.0;
             self.looping = self.cycle.is_some();
         }
-        while let Some((id, source, velocity, pitch, length)) = self.plan.as_ref().and_then(|p| {
+        while let Some((id, source, velocity, pitch, length)) = self.plan.as_mut().and_then(|p| {
             let e = p.events.get(self.cursor).filter(|e| e.tick <= self.position + tolerance)?;
-            let c = &p.channels[e.channel];
-            Some((c.id, c.source(), e.velocity, e.pitch, e.length))
+            let c = &mut p.channels[e.channel];
+            Some((c.id, c.source(e.pitch), e.velocity, e.pitch, e.length))
         }) {
             self.cursor += 1;
             if let Some(source) = source {
@@ -692,6 +729,7 @@ impl Renderer {
                     continue;
                 }
             };
+            let mut released = false;
             for (i, o) in buffer[from..to].iter_mut().enumerate() {
                 let x = match &mut v.sound {
                     Sound::Sample { sample, position, step, cut } => {
@@ -710,6 +748,13 @@ impl Renderer {
                         }
                         [voice.next(settings); 2]
                     }
+                    Sound::Instrument(voice) => {
+                        if v.elapsed >= v.hold && !released {
+                            voice.release();
+                            released = true;
+                        }
+                        voice.sound()
+                    }
                 };
                 v.elapsed += 1.0;
                 let g = gain.map_or([1.0; 2], |g| g.at((from + i) as f32 / frames as f32));
@@ -723,6 +768,7 @@ impl Renderer {
             let ended = match &v.sound {
                 Sound::Sample { sample, position, .. } => *position >= sample.frames.len() as f64,
                 Sound::Synth { voice, .. } => voice.finished(),
+                Sound::Instrument(voice) => voice.finished(),
             };
             if v.level == 0.0 || ended {
                 *slot = None;

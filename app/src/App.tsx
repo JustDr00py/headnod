@@ -5,6 +5,7 @@ import { allActions } from './actions'
 import { Browser } from './Browser'
 import { sameTarget, targetName } from './controls'
 import { dragLeave, dragOver, dropSounds } from './drop'
+import { InstrumentPanel } from './InstrumentPanel'
 import { LayerPanel } from './LayerPanel'
 import { computerKeys, setTyping } from './keys'
 import { Mixer } from './Mixer'
@@ -141,10 +142,10 @@ export function App() {
       if (p.type === 'leave' || document.querySelector('dialog[open]')) return dragLeave()
       const { x, y } = p.position
       if (p.type !== 'drop') return void dragOver(x, y)
-      const sounds = p.paths.filter((f) => /\.wav$/i.test(f))
+      const sounds = p.paths.filter((f) => /\.(wav|flac|ogg|mp3|aiff?|aifc|sfz)$/i.test(f))
       if (!sounds.length) {
         dragLeave()
-        useStore.setState({ error: 'Only WAV files can be added for now.' })
+        useStore.setState({ error: 'Only sound files (WAV, FLAC, OGG, MP3, AIFF) and SFZ instruments can be added.' })
       } else if (!dropSounds(sounds, x, y)) useStore.setState({ info: 'Drop sounds on the beat, or on a lane in the song.' })
     })
     return () => {
@@ -219,7 +220,7 @@ export function App() {
         </div>
       </header>
       {notice && <div className="error" role="alert">{notice}{error && <button onClick={() => useStore.setState({ error: null })}>Dismiss</button>}</div>}
-      {!notice && info && <div className="error info" role="status"><span>{info}</span>{!info.startsWith('Exporting') && <button onClick={() => useStore.setState({ info: null })}>Dismiss</button>}</div>}
+      {!notice && info && <div className="error info" role="status"><span>{info}</span>{!info.startsWith('Exporting') && !info.startsWith('Loading') && <button onClick={() => useStore.setState({ info: null })}>Dismiss</button>}</div>}
       {panels.browser && <Browser song={view.song} addToSong={addToSong} focused={tab === 'Beat' && focused && !focused.timeline ? focused : undefined} />}
       <main>
         <div className="heading">
@@ -244,6 +245,7 @@ export function App() {
         {tab === 'Notes' && <Roll key={`${focused!.id}:${pattern.id}`} channels={beats} channel={focused!} pattern={pattern} onChannel={openNotes} onClose={() => setNotes(false)} />}
         {tab === 'Beat' && <>
           <Sequencer channels={beats} pattern={pattern} focus={view.focus} onOpenNotes={openNotes} onAddSynth={() => addSynth('Round bass')} />
+          {focused?.instrument && <InstrumentPanel channel={focused.id} instrument={focused.instrument} />}
           {focused?.sample && !focused.synth && !focused.timeline && <LayerPanel channel={focused} />}
           <p className="hint">Click or drag to paint steps · right-drag or Shift-drag up and down to set how hard a step hits</p>
         </>}

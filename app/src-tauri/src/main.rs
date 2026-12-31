@@ -283,7 +283,7 @@ async fn browse(path: PathBuf) -> Reply<Listing> {
         }
         if entry.path().is_dir() {
             folders.push(name);
-        } else if Path::new(&name).extension().is_some_and(|e| e.eq_ignore_ascii_case("wav")) {
+        } else if Path::new(&name).extension().is_some_and(|e| e.eq_ignore_ascii_case("sfz") || project::FORMATS.iter().any(|f| e.eq_ignore_ascii_case(f))) {
             files.push(name);
         }
     }
@@ -300,34 +300,79 @@ async fn pick_sample_folder(app: AppHandle) -> Reply<Option<Listing>> {
     }
 }
 
+fn is_instrument(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e.eq_ignore_ascii_case("sfz"))
+}
+
+/// Loads an instrument if the file is one. The lock is not held during the slow part.
+fn load_instrument(s: &Shared, path: &Path) -> Reply<bool> {
+    if !is_instrument(path) {
+        return Ok(false);
+    }
+    if lock(s).instrument(path).is_none() {
+        let instrument = project::read_instrument(path).map_err(text)?;
+        lock(s).keep_instrument(path, instrument);
+    }
+    Ok(true)
+}
+
+#[derive(Serialize)]
+struct InstrumentInfo {
+    /// Keys that make a sound, with names if the file gives them.
+    keys: Vec<(u8, Option<String>)>,
+    /// What will not be heard.
+    skipped: Vec<String>,
+}
+
+#[tauri::command]
+fn instrument_info(s: Shared, path: PathBuf) -> Option<InstrumentInfo> {
+    let i = lock(&s).instrument(&path)?;
+    Some(InstrumentInfo { keys: i.keys().map(|k| (k, i.labels.get(&k).cloned())).collect(), skipped: i.skipped.clone() })
+}
+
 #[tauri::command]
 async fn preview_file(s: Shared<'_>, path: PathBuf) -> Reply<()> {
+    if load_instrument(&s, &path)? {
+        return lock(&s).hear_instrument(&path);
+    }
     // Decode before locking, so a long file cannot stall the interface.
-    let sample = project::read_wav(&path).map_err(text)?;
+    let sample = project::read_audio(&path).map_err(text)?;
     lock(&s).preview(&path, sample)
 }
 
 #[tauri::command]
 async fn add_file(s: Shared<'_>, path: PathBuf) -> Reply<View> {
-    let sample = project::read_wav(&path).map_err(text)?;
+    if load_instrument(&s, &path)? {
+        return lock(&s).use_instrument(&path, None);
+    }
+    let sample = project::read_audio(&path).map_err(text)?;
     lock(&s).add_sample(&path, sample)
 }
 
 #[tauri::command]
 async fn replace_sound(s: Shared<'_>, channel: Id, path: PathBuf) -> Reply<View> {
-    let sample = project::read_wav(&path).map_err(text)?;
+    if load_instrument(&s, &path)? {
+        return lock(&s).use_instrument(&path, Some(channel));
+    }
+    let sample = project::read_audio(&path).map_err(text)?;
     lock(&s).replace_sound(channel, &path, sample)
 }
 
 #[tauri::command]
 async fn add_layer(s: Shared<'_>, channel: Id, path: PathBuf) -> Reply<View> {
-    let sample = project::read_wav(&path).map_err(text)?;
+    if is_instrument(&path) {
+        return Err("Instruments cannot be layered. Drop it on the left half of a row, or below the rows.".into());
+    }
+    let sample = project::read_audio(&path).map_err(text)?;
     lock(&s).add_layer(channel, &path, sample)
 }
 
 #[tauri::command]
 async fn add_audio(s: Shared<'_>, path: PathBuf, lane: Option<usize>, start: u32) -> Reply<View> {
-    let sample = project::read_wav(&path).map_err(text)?;
+    if is_instrument(&path) {
+        return Err("Instruments play notes, so add them in Beat instead.".into());
+    }
+    let sample = project::read_audio(&path).map_err(text)?;
     lock(&s).add_audio(&path, sample, lane, start)
 }
 
@@ -619,7 +664,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             view, edit, end_gesture, undo, redo, select_pattern, play, stop, set_song, edit_pattern, seek, record, inputs, outputs, set_sound, set_input, set_hear, set_side, record_audio, set_loop, set_metronome, set_tidy, focus_channel,
             release_keys, key, transport, preview_channel, browse,
-            pick_sample_folder, preview_file, add_file, replace_sound, add_layer, add_audio, waveform, effects, export, new_project, open_project, save_project, versions, save_version, restore_version,
+            pick_sample_folder, preview_file, add_file, replace_sound, instrument_info, add_layer, add_audio, waveform, effects, export, new_project, open_project, save_project, versions, save_version, restore_version,
             unsaved, recover, forget_unsaved, bench_done
         ])
         .run(tauri::generate_context!());

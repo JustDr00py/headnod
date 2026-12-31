@@ -179,3 +179,88 @@ fn a_finished_recording_is_not_offered_again() {
     let (_run, found) = Recovery::start(root.path()).unwrap();
     assert_eq!((found.len(), found[0].recording.is_none()), (1, true));
 }
+
+fn wav(path: &Path, frames: &[f32]) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    project::write_wav(path, &dsp::Sample { rate: 48_000, frames: frames.iter().map(|x| [*x; 2]).collect() }).unwrap();
+}
+
+#[test]
+fn sfz_files_are_understood() {
+    let dir = tempfile::tempdir().unwrap();
+    let at = |name: &str| dir.path().join(name);
+    wav(&at("Samples/Close Mic/c4 soft.wav"), &[0.5; 100]);
+    wav(&at("Samples/loud.wav"), &[1.0; 100]);
+    std::fs::write(at("part.sfzh"), "<region> sample=LOUD.wav key=$LOW lovel=100 // the same folder\n").unwrap();
+    // Backslashes, other capitals, spaces, comments, defines, inheritance and note names.
+    let text = r#"<control> default_path=samples\ set_cc20=127 label_key36=Kick note_offset=0
+#define $LOW 36
+#define $LOWER 24 #define $V 99
+/* a comment
+   <region> sample=nothing.wav */
+<global> ampeg_release=0.5 volume=-6 tune=-10
+<group> lokey=c4 hikey=c5 pitch_keycenter=c4 pan=-100
+<region> sample=Close Mic\c4 soft.wav hivel=$V volume=0 loop_mode=loop_continuous loop_start=10 loop_end=19
+<region> sample=loud.wav key=c#5 amplitude_oncc20=50 seq_length=2 seq_position=2 cutoff=500 lfo1_freq=3
+<region> sample=loud.wav key=1 amplitude_oncc21=50
+<region> sample=loud.wav key=2 locc21=64
+<region> sample=loud.wav key=3 trigger=release
+<region> sample=gone.wav key=4
+<group> key=$LOWER off_by=3 group=2 loop_mode=one_shot
+<region> sample=loud.wav end=49 offset=10 transpose=1
+#include "part.sfzh"
+"#;
+    std::fs::write(at("Test.sfz"), text).unwrap();
+    let i = project::read_instrument(&at("Test.sfz")).unwrap();
+    let r = i.regions();
+    assert_eq!(r.iter().map(|r| r.keys).collect::<Vec<_>>(), [(60, 72), (73, 73), (24, 24), (36, 36)]);
+    let near = |a: f32, b: f32| assert!((a - b).abs() < 1e-3, "{a} instead of {b}");
+    assert_eq!((r[0].center, r[0].velocities, r[0].pan, r[0].tune, r[0].repeat), (60.0, (0, 99), -1.0, -10.0, (10, 20)));
+    near(r[0].gain, 1.0);
+    near(r[0].envelope.release, 0.5);
+    near(r[1].gain, 0.5 * 10f32.powf(-6.0 / 20.0));
+    assert_eq!((r[1].center, r[1].round, r[1].filter.unwrap().cutoff), (60.0, (2, 1), 500.0));
+    assert_eq!((r[2].from, r[2].to, r[2].one_shot, r[2].tune, r[2].center), (10, 50, true, 90.0, 24.0));
+    assert_eq!((r[2].group, r[2].ended_by, r[2].cut), (2, 3, true));
+    assert_eq!((r[3].velocities, r[3].one_shot), ((100, 127), true));
+    assert_eq!(i.labels[&36], "Kick");
+    assert_eq!(i.skipped, ["recordings that are missing or damaged", "sounds of keys being let go", "vibrato and tremolo"]);
+
+    // Broken files say why, and never run on.
+    for (text, why) in [
+        ("#include \"Loop.sfz\"", "include each other"),
+        ("#include \"none.sfz\"", "missing"),
+        ("hello <", "nothing"),
+        ("<region> sample=gone.wav", "missing"),
+    ] {
+        std::fs::write(at("Loop.sfz"), text).unwrap();
+        let e = project::read_instrument(&at("Loop.sfz")).unwrap_err().to_string();
+        assert!(e.contains(why), "{e}");
+    }
+}
+
+#[test]
+fn a_project_finds_its_instrument_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let sfz = dir.path().join("Kit.sfz");
+    wav(&dir.path().join("hit.wav"), &[1.0; 10]);
+    std::fs::write(&sfz, "<region> sample=hit.wav key=36").unwrap();
+    let mut p = Project::default();
+    let instrument = model::Instrument { path: sfz.to_string_lossy().into(), name: "Kit".into(), key: 36 };
+    p.apply(&model::Command::AddInstrument { instrument }).unwrap();
+    let place = dir.path().join("Beat");
+    save(&place, &p, &Bank::default()).unwrap();
+    let mut bank = Bank::default();
+    assert_eq!(load(&place, &mut bank).unwrap(), (p.clone(), vec![]));
+    assert!(bank.instrument(&sfz.to_string_lossy()).is_some());
+    std::fs::remove_file(&sfz).unwrap();
+    assert_eq!(load(&place, &mut Bank::default()).unwrap(), (p, vec!["Kit".to_string()]));
+}
+
+#[test]
+fn flac_files_are_read() {
+    let s = read_audio(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/tone.flac")).unwrap();
+    assert_eq!((s.rate, s.frames.len()), (44_100, 2205));
+    // A 441 Hz sine at half volume, so its first peak is 25 frames in.
+    assert!((s.frames[25][0] - 0.5).abs() < 0.01 && (s.frames[75][1] + 0.5).abs() < 0.01);
+}

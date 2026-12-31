@@ -1,3 +1,4 @@
+use dsp::instrument::Instrument;
 use engine::device::{self, Output};
 use engine::record::{Input, Side, skip_frames};
 use engine::{Controller, Plan, Scene};
@@ -219,7 +220,8 @@ impl Session {
     pub fn view(&mut self) -> View {
         self.revision += 1;
         let refs = self.history.project().channels.iter().flat_map(|c| c.samples()).map(|(r, _)| r);
-        let missing = refs.filter(|r| self.bank.get(&r.hash).is_none()).map(|r| r.name.clone()).collect();
+        let lost = self.history.project().channels.iter().filter_map(|c| c.instrument.as_ref()).filter(|i| self.bank.instrument(&i.path).is_none());
+        let missing = refs.filter(|r| self.bank.get(&r.hash).is_none()).map(|r| r.name.clone()).chain(lost.map(|i| i.name.clone())).collect();
         View {
             project: self.history.project().clone(),
             pattern: self.pattern,
@@ -258,7 +260,7 @@ impl Session {
         // The engine does the same when a track is gone.
         self.hear = self.hear.map(|t| if p.track(t).is_some_and(|t| !t.shared) { t } else { 0 });
         let scene = if self.song { Scene::Song } else { Scene::Pattern(self.pattern) };
-        if let (Some(plan), Some((c, _))) = (Plan::compile(p, scene, |h| self.bank.get(h)), &mut self.output) {
+        if let (Some(plan), Some((c, _))) = (Plan::compile(p, scene, &self.bank), &mut self.output) {
             c.set_plan(plan).map_err(|e| e.to_string())?;
         }
         Ok(self.view())
@@ -534,6 +536,10 @@ impl Session {
     /// Plays a channel, or just one of its layers, even if that is muted.
     pub fn preview_channel(&mut self, channel: Id, pitch: u8, layer: Option<usize>) -> Result<(), String> {
         let mut channel = self.history.project().channel(channel).cloned().ok_or("That sound is gone.")?;
+        if let Some(i) = &channel.instrument {
+            let i = self.bank.instrument(&i.path).ok_or("This instrument's files are missing.")?;
+            return self.audio()?.preview_instrument(i, pitch).map_err(|e| e.to_string());
+        }
         if let Some(s) = channel.synth {
             return self.audio()?.preview_synth(s, pitch).map_err(|e| e.to_string());
         }
@@ -546,7 +552,7 @@ impl Session {
         if channel.samples().all(|(r, _)| self.bank.get(&r.hash).is_none()) {
             return Err("This channel has no sound loaded.".into());
         }
-        let layers = engine::layers(&channel, |h| self.bank.get(h));
+        let layers = engine::layers(&channel, &&self.bank);
         self.audio()?.preview_layers(layers, pitch).map_err(|e| e.to_string())
     }
 
@@ -560,6 +566,31 @@ impl Session {
         let name = file_name(path);
         let sample = Some(self.bank.add(&name, sample));
         self.edit(Command::AddChannel { name, sample }, false)
+    }
+
+    pub fn instrument(&self, path: &Path) -> Option<Arc<Instrument>> {
+        self.bank.instrument(&path.to_string_lossy())
+    }
+
+    pub fn keep_instrument(&mut self, path: &Path, instrument: Instrument) {
+        self.bank.add_instrument(&path.to_string_lossy(), instrument);
+    }
+
+    /// Plays an instrument that is already loaded, on `channel` or a new one.
+    pub fn use_instrument(&mut self, path: &Path, channel: Option<Id>) -> Result<View, String> {
+        self.release_keys()?;
+        let key = self.instrument(path).ok_or("That instrument is not loaded.")?.usual_key();
+        let instrument = model::Instrument { path: path.to_string_lossy().into_owned(), name: file_name(path), key };
+        self.edit(match channel {
+            Some(channel) => Command::SetInstrument { channel, instrument },
+            None => Command::AddInstrument { instrument },
+        }, false)
+    }
+
+    pub fn hear_instrument(&mut self, path: &Path) -> Result<(), String> {
+        let i = self.instrument(path).ok_or("That instrument is not loaded.")?;
+        let key = i.usual_key();
+        self.audio()?.preview_instrument(i, key).map_err(|e| e.to_string())
     }
 
     /// Changes what a channel plays to a file.
@@ -598,9 +629,7 @@ impl Session {
     /// Copies what an export needs.
     pub fn export(&self) -> crate::export::Job {
         let project = self.history.project().clone();
-        let hashes = project.channels.iter().flat_map(|c| c.samples()).map(|(s, _)| s.hash.clone());
-        let samples = hashes.filter_map(|h| Some((h.clone(), self.bank.get(&h)?))).collect();
-        crate::export::Job { project, samples, pattern: self.pattern }
+        crate::export::Job { project, bank: self.bank.clone(), pattern: self.pattern }
     }
 
     pub fn sample(&self, hash: &str) -> Option<Arc<dsp::Sample>> {

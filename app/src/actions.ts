@@ -3,7 +3,7 @@ import { setTyping } from './keys'
 import { type Action, localActions } from './palette'
 import { PRESETS } from './presets'
 import { recordPressed } from './RecordBar'
-import { addShared, call, edit, type Effect, ROOT_PITCH, setRack, type Target, togglePanel, update, useStore, type View } from './store'
+import { addShared, call, edit, type Effect, setRack, stepPitch, type Target, togglePanel, update, useStore, type View } from './store'
 
 /** What only the app shell can do. */
 export interface Shell {
@@ -53,7 +53,7 @@ export function allActions(view: View, shell: Shell): Action[] {
   for (const c of beats) {
     add('Sound', `Edit ${c.name} notes`, () => shell.openNotes(c.id))
     add('Sound', `${c.muted ? 'Unmute' : 'Mute'} ${c.name} in the beat`, () => edit({ type: 'setChannelMuted', channel: c.id, muted: !c.muted }))
-    add('Sound', `Hear ${c.name}`, () => call('preview_channel', { channel: c.id, pitch: ROOT_PITCH }))
+    add('Sound', `Hear ${c.name}`, () => call('preview_channel', { channel: c.id, pitch: stepPitch(c) }))
     add('Sound', `Remove ${c.name}`, () => edit({ type: 'removeChannel', channel: c.id }))
   }
 

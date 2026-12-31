@@ -43,6 +43,9 @@ pub struct Channel {
     /// Plays instead of the sample when present.
     #[serde(default)]
     pub synth: Option<Synth>,
+    /// Plays instead of the sample and synth when present.
+    #[serde(default)]
+    pub instrument: Option<Instrument>,
     pub gain: f32,
     pub pan: f32,
     pub muted: bool,
@@ -51,6 +54,15 @@ pub struct Channel {
     pub timeline: bool,
     /// Mixer track this channel plays through. `None` goes straight to master.
     pub track: Option<Id>,
+}
+
+/// A sampled instrument. It can be far bigger than a project, so it stays where it is on disk.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Instrument {
+    pub path: String,
+    pub name: String,
+    /// The key that steps play.
+    pub key: u8,
 }
 
 /// Most samples one channel plays at once, including its own.
@@ -89,6 +101,11 @@ impl Shape {
 }
 
 impl Channel {
+    /// The pitch that a step plays.
+    pub fn step_pitch(&self) -> u8 {
+        self.instrument.as_ref().map_or(ROOT_PITCH, |i| i.key)
+    }
+
     /// Every sample it plays, its own first.
     pub fn samples(&self) -> impl Iterator<Item = (&SampleRef, &Shape)> {
         self.sample.iter().map(|s| (s, &self.shape)).chain(self.layers.iter().map(|l| (&l.sample, &l.shape)))

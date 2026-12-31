@@ -24,6 +24,9 @@ pub enum Command {
     SetChannelSample { channel: Id, sample: Option<SampleRef> },
     /// Changes what a channel plays, and its name to match. Its notes, level and effects stay.
     ReplaceSound { channel: Id, name: String, sample: SampleRef },
+    AddInstrument { instrument: Instrument },
+    /// Changes what a channel plays to an instrument, or which key its steps play.
+    SetInstrument { channel: Id, instrument: Instrument },
     /// Stacks another sample on a channel.
     AddLayer { channel: Id, sample: SampleRef },
     /// Layer 0 is the channel's own sample.
@@ -147,9 +150,29 @@ impl Project {
         let (id, track) = (self.new_id(), self.new_id());
         self.mixer.tracks.push(Track { id: track, name: name.into(), gain: 1.0, pan: 0.0, muted: false, solo: false, ..Track::default() });
         self.channels.push(Channel {
-            id, name: name.into(), sample, shape: Shape::default(), layers: vec![], synth, gain: CHANNEL_GAIN, pan: 0.0, muted: false, timeline: false, track: Some(track),
+            id, name: name.into(), sample, shape: Shape::default(), layers: vec![], synth, instrument: None, gain: CHANNEL_GAIN, pan: 0.0, muted: false, timeline: false, track: Some(track),
         });
         id
+    }
+
+    /// Follows a sound's new name, unless the user named the track or other sounds use it.
+    fn rename_track(&mut self, track: Option<Id>, old: &str, name: &str) {
+        if self.channels.iter().filter(|c| c.track == track).count() == 1
+            && let Some(t) = self.mixer.tracks.iter_mut().find(|t| Some(t.id) == track && t.name == old)
+        {
+            t.name = name.into();
+        }
+    }
+
+    /// Keeps steps sounding when the key they play changes. Other notes stay where they are.
+    fn move_steps(&mut self, channel: Id, from: u8, to: u8) {
+        if from == to {
+            return;
+        }
+        for notes in self.patterns.iter_mut().filter_map(|p| p.notes.get_mut(&channel)) {
+            notes.iter_mut().filter(|n| n.pitch == from).for_each(|n| n.pitch = to);
+            notes.sort_by_key(|n| (n.start, n.pitch));
+        }
     }
 
     /// Also removes its mixer track if nothing else uses it.
@@ -201,15 +224,35 @@ impl Project {
                     return Err(EditError::Range("sound"));
                 }
                 (c.sample, c.synth, c.shape, c.layers) = (Some(sample.clone()), None, Shape::default(), vec![]);
+                let was = c.step_pitch();
+                c.instrument = None;
                 let old = std::mem::replace(&mut c.name, name.clone());
                 let track = c.track;
-                // A mixer track is renamed too, unless the user named it or other sounds use it.
-                if self.channels.iter().filter(|c| c.track == track).count() == 1
-                    && let Some(t) = self.mixer.tracks.iter_mut().find(|t| Some(t.id) == track && t.name == old)
-                {
-                    t.name = name.clone();
-                }
+                self.rename_track(track, &old, name);
+                self.move_steps(*channel, was, ROOT_PITCH);
                 // A synth's settings may have been automated.
+                self.prune();
+            }
+            AddInstrument { instrument } => {
+                check(instrument.key as f32, 0.0, 127.0, "key")?;
+                let id = self.add_channel(&instrument.name, None, None);
+                self.channel_mut(id)?.instrument = Some(instrument.clone());
+            }
+            SetInstrument { channel, instrument } => {
+                check(instrument.key as f32, 0.0, 127.0, "key")?;
+                let c = self.channel_mut(*channel)?;
+                if c.timeline {
+                    return Err(EditError::Range("sound"));
+                }
+                let was = c.step_pitch();
+                let same = c.instrument.as_ref().is_some_and(|i| i.path == instrument.path);
+                (c.sample, c.synth, c.shape, c.layers) = (None, None, Shape::default(), vec![]);
+                c.instrument = Some(instrument.clone());
+                if !same {
+                    let (old, track) = (std::mem::replace(&mut c.name, instrument.name.clone()), c.track);
+                    self.rename_track(track, &old, &instrument.name);
+                }
+                self.move_steps(*channel, was, instrument.key);
                 self.prune();
             }
             AddLayer { channel, sample } => {
@@ -353,7 +396,7 @@ impl Project {
                 self.pattern_mut(*pattern)?.steps = *steps;
             }
             SetStep { pattern, channel, step, velocity } => {
-                self.channel_mut(*channel)?;
+                let pitch = self.channel_mut(*channel)?.step_pitch();
                 if let Some(v) = velocity {
                     check(*v, 0.0, 1.0, "velocity")?;
                 }
@@ -371,7 +414,7 @@ impl Project {
                             found = true;
                         }
                         if !found {
-                            notes.push(Note { start: from, length: STEP, pitch: ROOT_PITCH, velocity: *v });
+                            notes.push(Note { start: from, length: STEP, pitch, velocity: *v });
                             notes.sort_by_key(|n| (n.start, n.pitch));
                         }
                     }

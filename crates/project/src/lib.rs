@@ -1,11 +1,16 @@
 //! Projects on disk: a folder holding `project.json` and `samples/<sha256>.wav`.
+mod audio;
 mod demo;
 mod safety;
+mod sfz;
 
+pub use audio::{FORMATS, read_audio};
+pub use sfz::read_instrument;
 pub use demo::{demo, starter};
 pub use safety::{Recording, Recovery, Unsaved, Version, add_version, load_version, versions};
 
-use dsp::Sample;
+use dsp::instrument::Instrument;
+use dsp::{Sample, Sounds};
 use model::{FORMAT_VERSION, Project, SampleRef};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -23,6 +28,10 @@ pub enum Error {
     Json(#[from] serde_json::Error),
     #[error("could not read audio: {0}")]
     Audio(#[from] hound::Error),
+    #[error("could not read the sound: {0}")]
+    Decode(String),
+    #[error("could not load the instrument: {0}")]
+    Instrument(String),
     #[error("this project was made by a newer version (format {0})")]
     TooNew(u32),
     #[error("project.json contains an invalid sample reference")]
@@ -32,13 +41,29 @@ pub enum Error {
 /// Decoded audio by content hash. Nothing is removed while the app runs, so the audio thread
 /// never holds the last reference to a sample.
 #[derive(Default, Clone)]
-pub struct Bank(HashMap<String, Arc<Sample>>);
+pub struct Bank(HashMap<String, Arc<Sample>>, HashMap<String, Arc<Instrument>>);
+
+impl Sounds for &Bank {
+    fn sample(&self, hash: &str) -> Option<Arc<Sample>> {
+        self.get(hash)
+    }
+    fn instrument(&self, path: &str) -> Option<Arc<Instrument>> {
+        self.1.get(path).cloned()
+    }
+}
 
 impl Bank {
     pub fn add(&mut self, name: &str, sample: Sample) -> SampleRef {
         let hash = hash(&sample);
         self.0.entry(hash.clone()).or_insert_with(|| Arc::new(sample));
         SampleRef { hash, name: name.into() }
+    }
+    /// Keeps the one it has, because the audio thread may be playing it.
+    pub fn add_instrument(&mut self, path: &str, instrument: Instrument) {
+        self.1.entry(path.into()).or_insert_with(|| Arc::new(instrument));
+    }
+    pub fn instrument(&self, path: &str) -> Option<Arc<Instrument>> {
+        self.1.get(path).cloned()
     }
     pub fn get(&self, hash: &str) -> Option<Arc<Sample>> {
         self.0.get(hash).cloned()
@@ -142,6 +167,14 @@ fn read_samples(dir: &Path, project: &Project, bank: &mut Bank) -> Result<Vec<St
             match read_wav(&dir.join("samples").join(format!("{}.wav", r.hash))) {
                 Ok(s) => drop(bank.0.insert(r.hash.clone(), Arc::new(s))),
                 Err(_) => missing.push(r.name.clone()),
+            }
+        }
+    }
+    for i in project.channels.iter().filter_map(|c| c.instrument.as_ref()) {
+        if bank.instrument(&i.path).is_none() {
+            match read_instrument(Path::new(&i.path)) {
+                Ok(loaded) => bank.add_instrument(&i.path, loaded),
+                Err(_) => missing.push(i.name.clone()),
             }
         }
     }

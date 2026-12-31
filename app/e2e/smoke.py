@@ -1,6 +1,6 @@
 """Drives the real app through WebKitWebDriver: painting, velocity, undo, playback, patterns, crash recovery.
 
-Usage: python3 -I app/e2e/smoke.py [steps.png] [roll.png] [synth.png] [song.png] [audio.png] [effects.png] [recover.png] [versions.png] [palette.png] [shared.png] [record.png] [takes.png] [hear.png] [sound.png] [drop.png] [layer.png] [layers.png]
+Usage: python3 -I app/e2e/smoke.py [steps.png] [roll.png] [synth.png] [song.png] [audio.png] [effects.png] [recover.png] [versions.png] [palette.png] [shared.png] [record.png] [takes.png] [hear.png] [sound.png] [drop.png] [layer.png] [layers.png] [instrument.png]
 (build the app first, and the cli package for its demo project; plays silently)
 """
 import base64, json, math, os, signal, struct, subprocess, shutil, sys, tempfile, time, urllib.request, wave
@@ -660,7 +660,7 @@ try:
     invoke("undo")
     file_event("drop", paths=[f"{folder}/notes.txt"], position={"x": x, "y": y})
     time.sleep(0.3)
-    check("other files are refused with a reason", ["Only WAV" in js("return document.querySelector('.error')?.textContent ?? ''"), song() == whole], [True, True])
+    check("other files are refused with a reason", ["Only sound files" in js("return document.querySelector('.error')?.textContent ?? ''"), song() == whole], [True, True])
     js("document.querySelector('.error button').click()")
     # Layers.
     file = js("const r=document.querySelector('[data-file]').getBoundingClientRect();return [r.x+20,r.y+8]")
@@ -694,6 +694,38 @@ try:
     for _ in range(4):
         invoke("undo")
     check("each step can be undone", song() == whole, True)
+    # Instruments.
+    Path(folder, "zKit.sfz").write_text("<control> label_key36=Boom\n<global> loop_mode=one_shot lfo1_freq=2\n<region> sample=Loop.wav key=36\n<region> sample=Loop.wav key=38 volume=-6\n")
+    invoke("set_song", {"song": False})
+    click("Sounds")
+    click("Sounds")
+    time.sleep(0.5)
+    spot_of = lambda name: js("const r=document.querySelector(`[data-file=\"${arguments[0]}\"]`).getBoundingClientRect();return [r.x+20,r.y+8]", name)
+    file, to = spot_of("zKit.sfz"), at_row(len(was))
+    mouse([go(*file), press_, go(file[0] + 30, file[1] + 30), go(*to), lift])
+    time.sleep(0.5)
+    kit = song()["channels"][-1]
+    check("an instrument can be dropped on the beat", [kit["name"], kit["instrument"]["key"], kit["instrument"]["path"].endswith("zKit.sfz")], ["zKit", 36, True])
+    js("[...document.querySelectorAll('.names .sound')].at(-1).click()")
+    time.sleep(0.4)
+    check("it says what is left out", "Left out: vibrato and tremolo." in js("return document.querySelector('.instrument')?.textContent ?? ''"), True)
+    x, y = at_row(len(was))
+    mouse([go(x, y), press_, lift])
+    steps = lambda: [n["pitch"] for n in song()["patterns"][0]["notes"].get(str(kit["id"]), [])]
+    check("steps play its key", steps(), [36])
+    js("const s=document.querySelector('.instrument select');s.value='38';s.dispatchEvent(new Event('change',{bubbles:true}))")
+    time.sleep(0.4)
+    check("and follow when another is chosen", [steps(), js("return [...document.querySelectorAll('.instrument option')].map((o)=>o.textContent)")], [[38], ["C2 · Boom", "D2"]])
+    if len(sys.argv) > 18:
+        Path(sys.argv[18]).write_bytes(base64.b64decode(call("GET", f"/session/{session}/screenshot")))
+    y = at_row(snare)[1]
+    file_event("drop", paths=[f"{folder}/zKit.sfz"], position={"x": right, "y": y})
+    time.sleep(0.5)
+    check("instruments are not layered", "cannot be layered" in js("return document.querySelector('.error')?.textContent ?? ''"), True)
+    js("document.querySelector('.error button').click()")
+    for _ in range(3):
+        invoke("undo")
+    check("adding one can be undone", song() == whole, True)
     # Sound settings. A second virtual output stands in for a pair of headphones.
     other = f"other{os.getpid()}"
     extra.append(subprocess.run(["pactl", "load-module", "module-null-sink", f"sink_name={other}"], capture_output=True, text=True, check=True).stdout.strip())

@@ -459,3 +459,35 @@ fn sounds_can_be_layered() {
     }
     assert_eq!(serde_json::from_value::<Project>(old).unwrap(), p);
 }
+
+#[test]
+fn steps_follow_the_key_of_an_instrument() {
+    let mut p = Project::default();
+    let pattern = p.patterns[0].id;
+    p.apply(&Command::AddChannel { name: "Kick".into(), sample: Some(SampleRef { hash: "a".into(), name: "a".into() }) }).unwrap();
+    let channel = p.channels[0].id;
+    let step = |p: &mut Project, step| p.apply(&Command::SetStep { pattern, channel, step, velocity: Some(0.5) }).unwrap();
+    let pitches = |p: &Project| p.patterns[0].notes[&channel].iter().map(|n| n.pitch).collect::<Vec<_>>();
+    step(&mut p, 0);
+    let kit = |key| Instrument { path: "/kit.sfz".into(), name: "Kit".into(), key };
+    p.apply(&Command::SetInstrument { channel, instrument: kit(36) }).unwrap();
+    step(&mut p, 1);
+    assert_eq!(pitches(&p), [36, 36], "old steps still make a sound");
+    let c = &p.channels[0];
+    assert_eq!((c.name.as_str(), &c.sample, p.mixer.tracks[0].name.as_str()), ("Kit", &None, "Kit"));
+
+    // Notes on other keys, and a name the user chose, stay.
+    p.apply(&Command::RenameChannel { channel, name: "Mine".into() }).unwrap();
+    let mut notes = p.patterns[0].notes[&channel].clone();
+    notes[1].pitch = 50;
+    p.apply(&Command::SetNotes { pattern, channel, notes }).unwrap();
+    p.apply(&Command::SetInstrument { channel, instrument: kit(38) }).unwrap();
+    assert_eq!((pitches(&p), p.channels[0].name.as_str()), (vec![38, 50], "Mine"));
+    assert!(p.apply(&Command::SetInstrument { channel, instrument: kit(200) }).is_err());
+    assert!(p.apply(&Command::AddLayer { channel, sample: SampleRef { hash: "b".into(), name: "b".into() } }).is_err());
+
+    p.apply(&Command::ReplaceSound { channel, name: "Snare".into(), sample: SampleRef { hash: "b".into(), name: "b".into() } }).unwrap();
+    assert_eq!((pitches(&p), &p.channels[0].instrument), (vec![60, 50], &None));
+    p.apply(&Command::AddInstrument { instrument: kit(36) }).unwrap();
+    assert_eq!(p.channels[1].step_pitch(), 36);
+}

@@ -10,11 +10,13 @@ export interface Synth {
   wave: Wave; detune: number; sub: number; noise: number; cutoff: number; resonance: number
   sweep: number; sweep_decay: number; attack: number; decay: number; sustain: number; release: number
 }
+/** `key` is the one that steps play. */
+export interface Instrument { path: string; name: string; key: number }
 export interface SampleRef { hash: string; name: string }
 /** How one sample of a channel plays. Tuning is in semitones, delay in seconds. */
 export interface Shape { gain: number; tune: number; delay: number; muted: boolean }
 /** `sample` played by `shape`, and `layers` along with it. */
-export interface Channel { synth: Synth | null; id: number; name: string; sample: SampleRef | null; shape: Shape; layers: { sample: SampleRef; shape: Shape }[]; gain: number; pan: number; muted: boolean; timeline: boolean; track: number | null }
+export interface Channel { instrument: Instrument | null; synth: Synth | null; id: number; name: string; sample: SampleRef | null; shape: Shape; layers: { sample: SampleRef; shape: Shape }[]; gain: number; pan: number; muted: boolean; timeline: boolean; track: number | null }
 export interface Pattern { id: number; name: string; steps: number; notes: Record<string, Note[]> }
 export interface Audio { channel: number; seconds: number; offset: number; fit: number | null; takes?: TakeList }
 /** Takes of one loop, one after another in the sample. Each part lasts until the next. Times are seconds within a take. */
@@ -51,6 +53,7 @@ export type Command =
   | { type: 'setMasterGain'; gain: number }
   | { type: 'addSynth'; name: string; synth: Synth }
   | { type: 'setSynth'; channel: number; synth: Synth }
+  | { type: 'setInstrument'; channel: number; instrument: Instrument }
   | { type: 'removeChannel'; channel: number }
   /** Layer 0 is the channel's own sample. */
   | { type: 'setLayer'; channel: number; layer: number; shape: Shape }
@@ -113,6 +116,17 @@ export const useStore = create<{ view: View | null; error: string | null; typing
 export function setRack(rack: number | 'master' | null) {
   if (rack !== null && !useStore.getState().panels.mixer) togglePanel('mixer')
   useStore.setState({ rack })
+}
+
+/** The pitch that a channel's steps play. */
+export const stepPitch = (c: Channel) => c.instrument?.key ?? ROOT_PITCH
+
+/** Hears, adds or replaces a sound from a file, saying so while a big instrument loads. */
+export async function withFile(path: string, run: () => Promise<unknown>) {
+  const loading = `Loading ${path.split('/').pop()}…`
+  if (/\.sfz$/i.test(path)) useStore.setState({ info: loading })
+  await run()
+  if (useStore.getState().info === loading) useStore.setState({ info: null })
 }
 
 /** Calls the backend, showing any failure to the user. */

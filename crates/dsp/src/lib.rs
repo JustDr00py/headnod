@@ -1,12 +1,15 @@
 //! Audio building blocks with no I/O.
 mod effects;
+pub mod instrument;
 pub mod kit;
 mod synth;
 
 pub use effects::{Context, EffectUnit};
 pub use synth::SynthVoice;
 
+use instrument::Instrument;
 use std::f32::consts::FRAC_PI_4;
+use std::sync::Arc;
 
 pub type Frame = [f32; 2];
 
@@ -49,6 +52,22 @@ fn interpolate(position: f64, at: impl Fn(i64) -> Frame) -> Frame {
         let c3 = 0.5 * (d[s] - a[s]) + 1.5 * (b[s] - c[s]);
         ((c3 * t + c2) * t + c1) * t + b[s]
     })
+}
+
+/// Finds decoded sounds for playing.
+pub trait Sounds {
+    /// A sample by its content hash.
+    fn sample(&self, hash: &str) -> Option<Arc<Sample>>;
+    /// An instrument by its path.
+    fn instrument(&self, _path: &str) -> Option<Arc<Instrument>> {
+        None
+    }
+}
+
+impl<F: Fn(&str) -> Option<Arc<Sample>>> Sounds for F {
+    fn sample(&self, hash: &str) -> Option<Arc<Sample>> {
+        self(hash)
+    }
 }
 
 /// Equal-power pan, unity at centre. `pan` runs from -1 (left) to 1 (right).

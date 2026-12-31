@@ -2,10 +2,9 @@
 use dsp::Sample;
 use engine::{Plan, Scene, render_offline};
 use model::{Id, Project};
+use project::Bank;
 use serde::Serialize;
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 const RATE: u32 = 48_000;
@@ -15,7 +14,7 @@ const SILENCE: f32 = 1e-4;
 /// A copy of everything an export needs, so editing can go on while it runs.
 pub struct Job {
     pub project: Project,
-    pub samples: HashMap<String, Arc<Sample>>,
+    pub bank: Bank,
     pub pattern: Id,
 }
 
@@ -32,7 +31,7 @@ impl Job {
     fn render(&self, project: &Project) -> Result<(Sample, f32), String> {
         // With no song yet, export what is playing: the pattern, four times.
         let (scene, loops) = if project.song.clips.is_empty() { (Scene::Pattern(self.pattern), 4) } else { (Scene::Song, 1) };
-        let plan = Plan::compile(project, scene, |h| self.samples.get(h).cloned()).ok_or("There is nothing to export.")?;
+        let plan = Plan::compile(project, scene, &self.bank).ok_or("There is nothing to export.")?;
         let frames = render_offline(plan, RATE, loops);
         let peak = frames.iter().flatten().fold(0.0f32, |m, x| m.max(x.abs()));
         Ok((Sample { rate: RATE, frames }, peak))
@@ -98,9 +97,7 @@ mod tests {
     fn job() -> Job {
         let mut bank = project::Bank::default();
         let project = project::demo(&mut bank).unwrap();
-        let hashes = project.channels.iter().flat_map(|c| c.samples()).map(|(s, _)| s.hash.clone());
-        let samples = hashes.filter_map(|h| Some((h.clone(), bank.get(&h)?))).collect();
-        Job { project, samples, pattern: 1 }
+        Job { project, bank, pattern: 1 }
     }
 
     #[test]

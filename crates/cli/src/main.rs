@@ -8,6 +8,7 @@ use std::time::Duration;
 const USAGE: &str = "usage:
   cli demo <project-folder>             create a demo beat
   cli render <project-folder> <out.wav> render the song, or the first pattern four times
+  cli check-instrument <file.sfz> [out.wav] load an instrument, and play each of its keys
   cli check-audio [seconds] [buffer] [output] list outputs, and silently test playback
   cli check-recording <input> [seconds] measure how well a recording of the output lines up
   cli check-delay <input> <buffer> [output] play an input back for five seconds";
@@ -31,11 +32,38 @@ fn main() -> Result<(), Box<dyn Error>> {
             }
             let first = p.patterns.first().ok_or("no pattern")?.id;
             let (scene, loops) = if p.song.clips.is_empty() { (Scene::Pattern(first), 4) } else { (Scene::Song, 1) };
-            let plan = Plan::compile(&p, scene, |h| bank.get(h)).ok_or("no pattern")?;
+            let plan = Plan::compile(&p, scene, &bank).ok_or("no pattern")?;
             let frames = render_offline(plan, 48_000, loops);
             let peak = frames.as_flattened().iter().fold(0.0f32, |m, x| m.max(x.abs()));
             println!("{:.2} s, peak {:.1} dBFS", frames.len() as f32 / 48_000.0, 20.0 * peak.log10());
             project::write_wav(Path::new(out), &dsp::Sample { rate: 48_000, frames })?;
+        }
+        ["check-instrument", path, ref rest @ ..] => {
+            let started = std::time::Instant::now();
+            let i = project::read_instrument(Path::new(path))?;
+            let took = started.elapsed().as_secs_f32();
+            let samples: std::collections::HashMap<_, _> = i.regions().iter().map(|r| (std::sync::Arc::as_ptr(&r.sample), r.sample.frames.len())).collect();
+            let keys: Vec<u8> = i.keys().collect();
+            println!("{} regions, {} recordings, {} MB, loaded in {took:.1} s", i.regions().len(), samples.len(), (samples.values().sum::<usize>() * 8) >> 20);
+            println!("{} keys from {:?} to {:?}, steps play {}", keys.len(), keys.first(), keys.last(), i.usual_key());
+            println!("left out: {}", i.skipped.join(", "));
+            bank.add_instrument(path, i);
+            let mut p = model::Project::default();
+            p.apply(&model::Command::AddInstrument { instrument: model::Instrument { path: path.into(), name: "x".into(), key: 60 } })?;
+            let (channel, pattern) = (p.channels[0].id, p.patterns[0].id);
+            p.apply(&model::Command::SetPatternSteps { pattern, steps: 4 * keys.len() as u32 })?;
+            let note = |(i, k): (usize, &u8)| model::Note { start: i as u32 * 4 * model::STEP, length: 3 * model::STEP, pitch: *k, velocity: 0.8 };
+            p.apply(&model::Command::SetNotes { pattern, channel, notes: keys.iter().enumerate().map(note).collect() })?;
+            let started = std::time::Instant::now();
+            let frames = render_offline(Plan::compile(&p, Scene::Pattern(pattern), &bank).ok_or("no pattern")?, 48_000, 1);
+            let speed = frames.len() as f32 / 48_000.0 / started.elapsed().as_secs_f32();
+            let loudest = |k: usize| frames[k * 24_000..].iter().take(24_000).flatten().fold(0.0f32, |m, x| m.max(x.abs()));
+            let levels: Vec<f32> = (0..keys.len()).map(loudest).collect();
+            let quiet: Vec<_> = keys.iter().zip(&levels).filter(|(_, l)| **l < 0.001).map(|(k, _)| k).collect();
+            println!("loudest {:.2}, silent keys {quiet:?}, rendered {speed:.0} times faster than it plays", levels.iter().fold(0.0f32, |m, x| m.max(*x)));
+            if let Some(out) = rest.first() {
+                project::write_wav(Path::new(out), &dsp::Sample { rate: 48_000, frames })?;
+            }
         }
         ["check-audio", ref rest @ ..] => {
             let seconds = rest.first().map_or(Ok(10), |s| s.parse())?;
@@ -45,7 +73,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             }
             let p = project::demo(&mut bank)?;
             let (mut control, output) = device::open(rest.get(2).copied(), buffer, 0.0)?;
-            control.set_plan(Plan::compile(&p, Scene::Pattern(1), |h| bank.get(h)).ok_or("no pattern")?)?;
+            control.set_plan(Plan::compile(&p, Scene::Pattern(1), &bank).ok_or("no pattern")?)?;
             control.play()?;
             std::thread::sleep(Duration::from_secs(seconds));
             let h = &output.health;
@@ -67,7 +95,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             let mut p = model::Project::default();
             p.apply(&model::Command::SetTempo { bpm: 120.0 })?;
             let (mut control, output) = device::open(None, 256, 1.0)?;
-            control.set_plan(Plan::compile(&p, Scene::Song, |_| None).ok_or("no plan")?)?;
+            control.set_plan(Plan::compile(&p, Scene::Song, |_: &str| None).ok_or("no plan")?)?;
             control.metronome(true)?;
             let input = engine::record::Input::open(Some(&id), output.rate, 256)?;
             for run in 1..=3 {

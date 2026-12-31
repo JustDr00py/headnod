@@ -2,7 +2,7 @@ import { type PointerEvent, useEffect, useLayoutEffect, useRef, useState } from 
 import { decibels } from './controls'
 import { useDropZone } from './drop'
 import { layerDrop, MAX_LAYERS } from './LayerPanel'
-import { call, type Channel, edit, endGesture, type Pattern, ROOT_PITCH, STEP, togglePanel, update, useStore } from './store'
+import { call, type Channel, edit, endGesture, type Pattern, STEP, stepPitch, togglePanel, update, useStore, withFile } from './store'
 import { GAP, padFor, passed, ROW, stepAt, stepX, velocities } from './steps'
 import { channelColor, INK } from './theme'
 import { onTransport } from './transport'
@@ -90,9 +90,10 @@ export function Sequencer({ channels, pattern, focus, onOpenNotes, onAddSynth }:
       const channel = channels[to.row]
       if (channel && to.layer) return layerDrop(channel.id, paths, !playing.current)
       // Several files replace one sound and add the rest.
-      if (channel) await update('replace_sound', { channel: channel.id, path: paths[0] })
-      for (const path of channel ? paths.slice(1) : paths) await update('add_file', { path })
-      if (channel && !playing.current) void call('preview_channel', { channel: channel.id, pitch: ROOT_PITCH })
+      if (channel) await withFile(paths[0]!, () => update('replace_sound', { channel: channel.id, path: paths[0] }))
+      for (const path of channel ? paths.slice(1) : paths) await withFile(path, () => update('add_file', { path }))
+      const changed = useStore.getState().view?.project.channels.find((c) => c.id === channel?.id)
+      if (changed && !playing.current) void call('preview_channel', { channel: changed.id, pitch: stepPitch(changed) })
     },
   })
 
@@ -154,7 +155,7 @@ export function Sequencer({ channels, pattern, focus, onOpenNotes, onAddSynth }:
               onClick={() => edit({ type: 'setChannelMuted', channel: c.id, muted: !c.muted })} />
             <button className="sound" title={`${c.name}: hear it, and play it from your keyboard`} onClick={() => {
               void update('focus_channel', { channel: c.id })
-              void call('preview_channel', { channel: c.id, pitch: ROOT_PITCH })
+              void call('preview_channel', { channel: c.id, pitch: stepPitch(c) })
             }}>{c.name}</button>
             {c.layers.length > 0 && <button className="quiet stack" title={`${c.layers.length + 1} layers`} aria-label={`${c.name}: show ${c.layers.length + 1} layers`} onClick={() => {
               void update('focus_channel', { channel: c.id })

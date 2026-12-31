@@ -1,5 +1,6 @@
 use crate::renderer::Source;
-use dsp::{Context, EffectUnit, Frame, Sample, pan_gains};
+use dsp::instrument::Instrument;
+use dsp::{Context, EffectUnit, Frame, Sample, Sounds, pan_gains};
 use model::{Automation, Content, Effect, EffectKind, Id, MAX_LAYERS, MAX_PARAMS, PPQ, Project, ROOT_PITCH, STEP, Synth, SynthSetting, Target};
 use std::sync::Arc;
 
@@ -25,10 +26,10 @@ pub struct LayerSound {
 pub type Layers = [Option<LayerSound>; MAX_LAYERS];
 
 /// The samples a channel plays, without muted ones and those that `find` does not have.
-pub fn layers(channel: &model::Channel, find: impl Fn(&str) -> Option<Arc<Sample>>) -> Layers {
+pub fn layers(channel: &model::Channel, find: &impl Sounds) -> Layers {
     let mut out = Layers::default();
     for (o, (r, shape)) in out.iter_mut().zip(channel.samples().filter(|(_, shape)| !shape.muted)) {
-        *o = find(&r.hash).map(|sample| LayerSound { sample, gain: shape.gain, ratio: 2f32.powf(shape.tune / 12.0), delay: shape.delay });
+        *o = find.sample(&r.hash).map(|sample| LayerSound { sample, gain: shape.gain, ratio: 2f32.powf(shape.tune / 12.0), delay: shape.delay });
     }
     out
 }
@@ -183,6 +184,9 @@ pub(crate) struct PlanChannel {
     pub sample: Option<Arc<Sample>>,
     pub layers: Layers,
     pub synth: Option<Synth>,
+    pub instrument: Option<Arc<Instrument>>,
+    /// How often each key of the instrument has played, for sounds that take turns.
+    turns: Vec<u32>,
     pub bus: usize,
     pub gain: Smooth,
 }
@@ -252,7 +256,14 @@ impl Smooth {
 }
 
 impl PlanChannel {
-    pub fn source(&self) -> Option<Source> {
+    /// What the next note on a key plays.
+    pub fn source(&mut self, pitch: u8) -> Option<Source> {
+        if let Some(i) = &self.instrument {
+            let turn = self.turns.get_mut(pitch as usize)?;
+            let round = *turn;
+            *turn = turn.wrapping_add(1);
+            return Some(Source::Instrument(i.clone(), round));
+        }
         match self.synth {
             Some(s) => Some(Source::Synth(s)),
             None => self.layers.iter().any(Option::is_some).then(|| Source::Samples(self.layers.clone())),
@@ -261,11 +272,11 @@ impl PlanChannel {
 }
 
 impl Plan {
-    /// `find` looks up decoded audio by content hash. Returns `None` if the pattern does not exist.
+    /// `find` looks up decoded audio. Returns `None` if the pattern does not exist.
     ///
     /// The caller must keep every sample alive while the renderer may use it, or the audio thread
     /// would be the one to free it.
-    pub fn compile(project: &Project, scene: Scene, find: impl Fn(&str) -> Option<Arc<Sample>>) -> Option<Self> {
+    pub fn compile(project: &Project, scene: Scene, find: impl Sounds) -> Option<Self> {
         let lane_on = |c: &model::Clip| project.song.lanes.get(c.lane).is_some_and(|l| !l.muted);
         // Every scene is a list of clips; playing a pattern is a song with one clip.
         let (clips, length) = match scene {
@@ -309,9 +320,11 @@ impl Plan {
             let on = !c.muted && (!solo || track.is_some());
             PlanChannel {
                 id: c.id,
-                sample: c.sample.as_ref().and_then(|s| find(&s.hash)),
+                sample: c.sample.as_ref().and_then(|s| find.sample(&s.hash)),
                 layers: layers(c, &find),
                 synth: c.synth,
+                instrument: c.instrument.as_ref().and_then(|i| find.instrument(&i.path)),
+                turns: if c.instrument.is_some() { vec![0; 128] } else { vec![] },
                 bus: track.map_or(0, |i| i + 1),
                 gain: Smooth::new(pan_gains(if on { c.gain } else { 0.0 }, c.pan)),
             }
@@ -458,8 +471,11 @@ impl Plan {
             }
         }
         for c in &mut self.channels {
-            if let Some(o) = old.channels.iter().find(|o| o.id == c.id) {
+            if let Some(o) = old.channels.iter_mut().find(|o| o.id == c.id) {
                 c.gain.now = o.gain.now;
+                if c.turns.len() == o.turns.len() {
+                    std::mem::swap(&mut c.turns, &mut o.turns);
+                }
             }
         }
     }

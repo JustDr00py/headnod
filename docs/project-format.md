@@ -14,6 +14,9 @@ linear, pan runs from -1 to 1, and velocity from 0 to 1.
 A channel with `synth` settings plays the built-in synth instead of its sample. Files without that field still
 load.
 
+A channel with an `instrument` plays an SFZ file, found by its `path` on disk, instead of a sample or synth.
+Instruments can be very large, so they are not copied into the project. `key` is the pitch that new steps use.
+
 A channel can play several samples on every note: its own `sample`, played by `shape`, and `layers`, each with a
 `sample` and a `shape`. A shape has a `gain`, a `tune` in semitones, a `delay` in seconds, and `muted`. A negative
 delay skips that much of the sample's start. Audio clips ignore all of this.

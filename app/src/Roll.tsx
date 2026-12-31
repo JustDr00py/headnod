@@ -2,6 +2,7 @@ import { type KeyboardEvent, type PointerEvent, useEffect, useLayoutEffect, useR
 import { useActions } from './palette'
 import { type Edit, type Keys, keyOf, move, NOTE_NAMES, noteAt, pitchName, quantize, remove, repeat, resize, SCALES, setVelocity, STAMPS, stamp } from './roll'
 import { call, type Channel, edit, type Note, type Pattern, STEP } from './store'
+import { InstrumentPanel } from './InstrumentPanel'
 import { SynthPanel } from './SynthPanel'
 import { channelColor, INK } from './theme'
 import { onTransport } from './transport'
@@ -370,6 +371,7 @@ export function Roll({ channels, channel, pattern, onChannel, onClose }: {
         <button title="Repeat selected notes, or all of them (Ctrl+D)" onClick={doRepeat}>Repeat</button>
         <button disabled={!keys.size} title="Delete selected notes (Delete)" onClick={doDelete}>Delete</button>
       </div>
+      {channel.instrument && <InstrumentPanel channel={channel.id} instrument={channel.instrument} />}
       {channel.synth && <SynthPanel channel={channel.id} synth={channel.synth} />}
       <div className="rollView" ref={view} tabIndex={0} aria-label={`${channel.name} notes`} data-zoom={zoom} onScroll={draw} onKeyDown={onKey}>
         <canvas ref={canvas} style={{ width: size.width, height: size.height }} onPointerDown={down} onPointerMove={onMove}
