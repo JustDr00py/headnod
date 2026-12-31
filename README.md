@@ -23,7 +23,8 @@ Layers: up to six sounds on one row, each with its own level, tuning and start t
 An AppImage, which runs on most Linux systems without installing anything.
 A Flatpak, with sound, recording and MIDI keyboards working inside its sandbox.
 A guide inside the app, beside the editors, that can be searched. Press F1.
-**Next:** using several processor cores for one song.
+Mixing on several processor cores when a song is big enough to need it, with exactly the same sound as on one.
+**Next:** VST3 plugins.
 
 ## Build and run
 
@@ -52,6 +53,7 @@ Before it can go on Flathub, the repository has to be public and the `.metainfo.
     (cd app && npm test)             # interface logic
     python3 -I app/e2e/smoke.py      # drives the built app (needs WebKitWebDriver and pactl)
     cargo run --release -p cli -- check-audio   # also builds what smoke.py needs
+    cargo run --release -p cli -- check-load    # plays a big song silently and counts dropouts
     target/release/headnod --bench
 
 Project files are described in [docs/project-format.md](docs/project-format.md). Licence: GPL-3.0-or-later.

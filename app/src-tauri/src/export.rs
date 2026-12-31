@@ -1,6 +1,6 @@
 //! Writes the finished song, or each track on its own, as WAV files.
 use dsp::Sample;
-use engine::{Plan, Rack, Scene, render_offline};
+use engine::{Plan, Rack, Scene, cores, render_offline_with};
 use model::{Id, Project};
 use plugins::Catalogue;
 use project::Bank;
@@ -31,14 +31,15 @@ pub struct Report {
 }
 
 impl Job {
-    fn render(&self, project: &Project) -> Result<(Sample, f32), String> {
+    /// `helpers` is the number of threads next to this one.
+    fn render(&self, project: &Project, helpers: usize) -> Result<(Sample, f32), String> {
         // With no song yet, export what is playing: the pattern, four times.
         let (scene, loops) = if project.song.clips.is_empty() { (Scene::Pattern(self.pattern), 4) } else { (Scene::Song, 1) };
         let plan = Plan::compile(project, scene, &self.bank).ok_or("There is nothing to export.")?;
         // Copies of the plugins, because the ones that play cannot be in two places at once.
         let program = std::env::current_exe().map_err(|e| e.to_string())?;
         let rack = Rack::for_export(program, self.plugins.clone(), project, RATE, &self.bank)?;
-        let frames = render_offline(plan.with_plugins(project, &rack), RATE, loops);
+        let frames = render_offline_with(plan.with_plugins(project, &rack), RATE, loops, helpers);
         if rack.failed() {
             return Err("A plugin stopped working, so nothing was exported.".into());
         }
@@ -47,7 +48,7 @@ impl Job {
     }
 
     pub fn song(&self, path: &Path) -> Result<Report, String> {
-        let (audio, peak) = self.render(&self.project)?;
+        let (audio, peak) = self.render(&self.project, cores() / 2)?;
         if peak < SILENCE {
             return Err("Nothing was exported, because the song is silent.".into());
         }
@@ -75,7 +76,7 @@ impl Job {
                         t.effects.clear();
                     }
                 }
-                let (audio, peak) = self.render(&p)?;
+                let (audio, peak) = self.render(&p, 0)?;
                 if peak >= SILENCE {
                     let name = format!("{:02} {}.wav", i + 1, file_name(&track.name));
                     project::export_wav(&folder.join(name), &audio).map_err(|e| e.to_string())?;
@@ -85,7 +86,7 @@ impl Job {
             Ok(done)
         };
         // Leave most of the processor to playback and the interface.
-        let workers = std::thread::available_parallelism().map_or(1, |n| (n.get() / 3).clamp(1, 4));
+        let workers = (cores() / 3).clamp(1, 4);
         let done = std::thread::scope(|s| {
             let threads: Vec<_> = (0..workers).map(|_| s.spawn(work)).collect();
             threads.into_iter().map(|t| t.join().map_err(|_| "The export stopped unexpectedly.".to_string())?).collect::<Result<Vec<_>, _>>()
@@ -123,7 +124,7 @@ mod tests {
         job.project.apply(&Command::AddEffect { track, kind: EffectKind::Drive }).unwrap();
         let dir = std::env::temp_dir().join(format!("stems-{}", std::process::id()));
         let report = job.stems(&dir).unwrap();
-        let (song, _) = job.render(&job.project).unwrap();
+        let (song, _) = job.render(&job.project, 0).unwrap();
         let stems: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|f| project::read_wav(&f.unwrap().path()).unwrap()).collect();
         std::fs::remove_dir_all(&dir).unwrap();
         // The demo uses eight of its ten sounds, and one shared effect.

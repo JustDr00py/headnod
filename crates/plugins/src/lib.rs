@@ -9,6 +9,10 @@ mod window;
 
 pub use catalogue::{Catalogue, Scanned, folders};
 pub use shared::{Event, FRAMES, Kind, Moment};
+/// Waiting for other threads and processes, without locks.
+pub mod turn {
+    pub use crate::shared::{wait, wake};
+}
 
 use serde::{Deserialize, Serialize};
 use shared::{EVENTS, Memory, pass, wait};

@@ -12,6 +12,7 @@ const USAGE: &str = "usage:
   cli check-soundfont <file.sf2>           load every instrument in a SoundFont
   cli check-plugins <folder>            find the CLAP plugins in a folder, and play each of them
   cli library <folder> <pack>...        download packs of the Sound Library into a folder
+  cli check-load [tracks] [buffer]                silently play a big song for 10 seconds
   cli check-audio [seconds] [buffer] [output] list outputs, and silently test playback
   cli check-recording <input> [seconds] measure how well a recording of the output lines up
   cli check-delay <input> <buffer> [output] play an input back for five seconds";
@@ -188,6 +189,32 @@ fn main() -> Result<(), Box<dyn Error>> {
                 output.rate, h.callbacks.load(Relaxed), h.largest_buffer.load(Relaxed),
                 h.xruns.load(Relaxed), h.other_errors.load(Relaxed), h.worst_load.load(Relaxed)
             );
+        }
+        ["check-load", ref rest @ ..] => {
+            let tracks = rest.first().map_or(Ok(24), |s| s.parse())?;
+            let buffer = rest.get(1).map_or(Ok(128), |s| s.parse())?;
+            let mut p = model::Project::default();
+            for i in 0..tracks {
+                p.apply(&model::Command::AddSynth { name: format!("Synth {i}"), synth: Default::default() })?;
+                let (channel, track) = p.channels.last().map(|c| (c.id, c.track)).ok_or("no channel")?;
+                let notes = (0..4).map(|n| model::Note { start: 0, length: model::BAR, pitch: 48 + n * 4, velocity: 0.3 }).collect();
+                p.apply(&model::Command::SetNotes { pattern: 1, channel, notes })?;
+                for kind in [model::EffectKind::Eq, model::EffectKind::Compressor, model::EffectKind::Reverb, model::EffectKind::Drive] {
+                    p.apply(&model::Command::AddEffect { track, kind })?;
+                }
+            }
+            let (mut control, output) = device::open(None, buffer, 0.0)?;
+            std::thread::sleep(Duration::from_secs(3));
+            let h = &output.health;
+            println!("real-time priority: {}", h.realtime.load(Relaxed));
+            control.set_plan(Plan::compile(&p, Scene::Pattern(1), &bank).ok_or("no pattern")?)?;
+            control.play()?;
+            // The start is not what this measures.
+            std::thread::sleep(Duration::from_millis(500));
+            let (before, _) = (h.xruns.swap(0, Relaxed), h.worst_load.store(0, Relaxed));
+            std::thread::sleep(Duration::from_secs(10));
+            println!("{tracks} tracks, buffers of {}: {} dropouts and {before} at the start, worst load {}%, gave up priority {} times",
+                h.largest_buffer.load(Relaxed), h.xruns.load(Relaxed), h.worst_load.load(Relaxed), h.calmed.load(Relaxed));
         }
         ["check-recording", input, ref rest @ ..] => {
             let seconds: u64 = rest.first().map_or(Ok(4), |s| s.parse())?;

@@ -1,7 +1,8 @@
 use crate::monitor::Monitor;
 use crate::spectrum::{self, Analyzer, Spectra, Tap, Watch};
 use crate::plugin::{PATIENCE, Pace, Unit};
-use crate::plan::{BLOCK, LayerSound, Layers, Plan, pitch_ratio};
+use crate::pool::{Each, Pool};
+use crate::plan::{BLOCK, LayerSound, Layers, Plan, Smooth, pitch_ratio};
 use dsp::instrument::{Instrument, InstrumentVoice};
 use dsp::{Frame, Sample, SynthVoice, pan_gains};
 use model::{BAR, CHANNEL_GAIN, Id, PPQ, Synth};
@@ -9,7 +10,7 @@ use plugins::Moment;
 use rtrb::{Consumer, Producer, PushError, RingBuffer};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering::Relaxed};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const VOICES: usize = 128;
 /// Mixer tracks past this many play but have no meter.
@@ -19,6 +20,9 @@ const QUEUE: usize = 64;
 const AUTOMATION_BLOCK: usize = 64;
 /// The same with plugins, which cost more the more often they are called.
 const PLUGIN_BLOCK: usize = 256;
+/// Helpers join in when a block needs this much of its time, and stay away again below the second.
+/// With less to do, waking them would take longer than it saves.
+const WORTH: [f64; 2] = [0.12, 0.06];
 /// Fade for a voice that is cut short.
 const FADE_SECONDS: f32 = 0.004;
 /// How long a previewed synth note is held.
@@ -226,7 +230,37 @@ struct Voice {
     age: u64,
 }
 
+/// The threads that share the work, if there are any and it is worth it.
+pub(crate) struct Helpers {
+    pool: Option<Pool>,
+    pub on: bool,
+    /// Time that shared work took by the clock.
+    shared: Duration,
+}
+
+impl Helpers {
+    pub fn run(&mut self, count: usize, work: &(dyn Fn(usize) + Sync)) {
+        match self.pool.as_mut().filter(|_| self.on && count > 1) {
+            Some(pool) => {
+                let start = Instant::now();
+                pool.run(count, work);
+                self.shared += start.elapsed();
+            }
+            None => (0..count).for_each(work),
+        }
+    }
+
+    /// Decides about the next block. `took` is how long this one did, and `most` how long it may.
+    fn learn(&mut self, took: Duration, most: Duration) {
+        let Some(pool) = &self.pool else { return };
+        // As if one thread had done everything.
+        let alone = (took + pool.spent()).saturating_sub(std::mem::take(&mut self.shared));
+        self.on = alone.as_secs_f64() > most.as_secs_f64() * WORTH[self.on as usize];
+    }
+}
+
 pub struct Renderer {
+    helpers: Helpers,
     rate: f64,
     plan: Option<Box<Plan>>,
     voices: [Option<Voice>; VOICES],
@@ -313,6 +347,7 @@ pub fn new(rate: u32) -> (Controller, Renderer) {
     let (tap, analyzer) = spectrum::new(rate);
     let status = Arc::new(Status { tracks: (0..METERS).map(|_| AtomicU32::new(0)).collect(), ..Status::default() });
     let renderer = Renderer {
+        helpers: Helpers { pool: None, on: false, shared: Duration::ZERO },
         rate: rate as f64,
         plan: None,
         voices: std::array::from_fn(|_| None),
@@ -350,8 +385,30 @@ pub fn new(rate: u32) -> (Controller, Renderer) {
 }
 
 impl Renderer {
+    /// Has other threads help with large songs. Returns them, so that they can get their priority.
+    pub(crate) fn share(&mut self, helpers: usize) -> Option<crate::pool::Threads> {
+        self.helpers.pool = (helpers > 0).then(|| Pool::new(helpers));
+        self.helpers.pool.as_ref().map(Pool::threads)
+    }
+
+    /// The same for tests: always, even when it is not worth it.
+    pub fn share_always(&mut self, helpers: usize) {
+        self.share(helpers);
+        self.patience = None;
+        self.helpers.on = true;
+    }
+
     /// Fills `out`. Real-time safe.
     pub fn process(&mut self, out: &mut [Frame]) {
+        let start = Instant::now();
+        self.process_all(out);
+        // Without a time limit, all help is welcome.
+        if self.patience.is_some() {
+            self.helpers.learn(start.elapsed(), Duration::from_secs_f64(out.len() as f64 / self.rate));
+        }
+    }
+
+    fn process_all(&mut self, out: &mut [Frame]) {
         // A plan is only accepted when there is room to hand back the old one and one still fading.
         while self.garbage.slots() > 1 {
             match self.messages.pop() {
@@ -714,21 +771,10 @@ impl Renderer {
         if let Some(plan) = &mut self.plan {
             let moment = Moment { playing, tempo: plan.speed * 60.0 / PPQ as f64, beats: start / PPQ as f64 };
             let pace = Pace { moment, most: self.patience.unwrap_or(PATIENCE) };
-            plan.align(frames, self.rate);
-            plan.play_plugins(frames, self.rate, pace);
-            plan.save_keys(frames);
-            for shared in [false, true] {
-                for bus in 1..plan.buses.len() {
-                    if plan.buses[bus].shared != shared {
-                        continue;
-                    }
-                    let peak = plan.mix_track(bus, frames, self.rate, &mut self.tap, pace);
-                    if let Some(p) = self.status.tracks.get(bus - 1) {
-                        p.fetch_max(peak.to_bits(), Relaxed);
-                    }
-                }
+            plan.mix(frames, self.rate, &mut self.tap, pace, &mut self.helpers);
+            for (b, p) in plan.buses[1..].iter().zip(&self.status.tracks) {
+                p.fetch_max(b.peak.to_bits(), Relaxed);
             }
-            plan.run_effects(0, frames, self.rate, &mut self.tap, pace);
             if let Some(b) = self.tap.other().and_then(|id| plan.buses.iter().skip(1).find(|b| b.id == id)) {
                 self.tap.keep(2, &b.buffer[..frames]);
             }
@@ -855,85 +901,123 @@ impl Renderer {
     }
 
     fn mix_voices(&mut self, from: usize, to: usize, frames: usize) {
-        let fade = 1.0 / (FADE_SECONDS * self.rate as f32);
-        for slot in &mut self.voices {
+        let stretch = Stretch { from, to, frames, rate: self.rate };
+        // Where each voice goes: a bus and a channel. Those with neither are done here.
+        let mut routes = [NOWHERE; VOICES];
+        for (slot, route) in self.voices.iter_mut().zip(&mut routes) {
             let Some(v) = slot else { continue };
-            if let Sound::Plugin(unit) = &v.sound {
-                let there = self.plan.as_ref().is_some_and(|p| p.channels.iter().any(|c| Some(c.id) == v.channel));
-                let left = if v.releasing || !there { 0 } else { (v.hold - v.elapsed).ceil().max(0.0) as usize };
-                if left < to - from {
-                    unit.note_off(from + left, v.pitch);
-                    *slot = None;
-                } else {
-                    v.elapsed += (to - from) as f64;
-                }
-                continue;
-            }
-            let route = v.channel.map(|id| {
-                self.plan.as_ref().and_then(|p| p.channels.iter().find(|c| c.id == id)).map(|c| (c.bus, c.gain, c.synth))
-            });
-            let (buffer, gain) = match (route, &mut self.plan) {
-                (None, _) => (&mut self.preview, None),
-                (Some(Some((bus, gain, synth))), Some(plan)) => {
-                    // Follow the controls while the note sounds.
-                    if let (Sound::Synth { settings, .. }, Some(s)) = (&mut v.sound, synth) {
-                        *settings = s;
+            let channel = v.channel.map(|id| self.plan.as_ref().and_then(|p| p.channels.iter().position(|c| c.id == id)));
+            match (&v.sound, channel) {
+                (Sound::Plugin(unit), channel) => {
+                    let there = channel.flatten().is_some();
+                    let left = if v.releasing || !there { 0 } else { (v.hold - v.elapsed).ceil().max(0.0) as usize };
+                    if left < to - from {
+                        unit.note_off(from + left, v.pitch);
+                        *slot = None;
+                    } else {
+                        v.elapsed += (to - from) as f64;
                     }
-                    (&mut plan.buses[bus].buffer, Some(gain))
                 }
+                (_, None) => {
+                    if v.mix(&mut self.preview, None, &stretch) {
+                        *slot = None;
+                    }
+                }
+                (_, Some(Some(channel))) => *route = channel,
                 // Its channel was deleted.
-                _ => {
-                    *slot = None;
-                    continue;
-                }
-            };
-            let mut released = false;
-            for (i, o) in buffer[from..to].iter_mut().enumerate() {
-                let x = match &mut v.sound {
-                    Sound::Sample { sample, position, step, cut } => {
-                        // Slack for rounding, which must not make a delayed sample a frame late.
-                        let mut x = if *position < -1e-6 { [0.0; 2] } else { sample.read(position.max(0.0)) };
-                        if *cut {
-                            let rise = (v.elapsed / (RISE_SECONDS * self.rate)).min(1.0) as f32;
-                            x = x.map(|x| x * rise);
-                        }
-                        *position += *step;
-                        x
-                    }
-                    Sound::Synth { voice, settings } => {
-                        if v.elapsed >= v.hold {
-                            voice.release();
-                        }
-                        [voice.next(settings); 2]
-                    }
-                    Sound::Plugin(_) => [0.0; 2],
-                    Sound::Instrument(voice) => {
-                        if v.elapsed >= v.hold && !released {
-                            voice.release();
-                            released = true;
-                        }
-                        voice.sound()
-                    }
-                };
-                v.elapsed += 1.0;
-                let g = gain.map_or([1.0; 2], |g| g.at((from + i) as f32 / frames as f32));
-                let k = v.velocity * v.level;
-                o[0] += x[0] * g[0] * k;
-                o[1] += x[1] * g[1] * k;
-                if v.releasing {
-                    v.level = (v.level - fade).max(0.0);
-                }
-            }
-            let ended = match &v.sound {
-                Sound::Sample { sample, position, .. } => *position >= sample.frames.len() as f64,
-                Sound::Synth { voice, .. } => voice.finished(),
-                Sound::Instrument(voice) => voice.finished(),
-                Sound::Plugin(_) => false,
-            };
-            if v.level == 0.0 || ended {
-                *slot = None;
+                (_, Some(None)) => *slot = None,
             }
         }
+        let Some(plan) = &mut self.plan else { return };
+        let channels = &plan.channels;
+        let (voices, buses) = (Each::new(&mut self.voices), Each::new(&mut plan.buses));
+        let work = |bus: usize| {
+            for (i, channel) in routes.iter().enumerate().filter(|(_, c)| **c != NOWHERE) {
+                let c = &channels[*channel];
+                if c.bus != bus {
+                    continue;
+                }
+                // SAFETY: a voice belongs to one bus, and each bus is one part.
+                let (slot, b) = unsafe { (voices.at(i), buses.at(bus)) };
+                let Some(v) = slot else { continue };
+                // Follow the controls while the note sounds.
+                if let (Sound::Synth { settings, .. }, Some(s)) = (&mut v.sound, c.synth) {
+                    *settings = s;
+                }
+                if v.mix(&mut b.buffer, Some(c.gain), &stretch) {
+                    *slot = None;
+                }
+            }
+        };
+        // Between notes that nearly coincide there is little to do.
+        if to - from >= WIDE && routes.iter().filter(|c| **c != NOWHERE).nth(1).is_some() {
+            self.helpers.run(buses.len(), &work);
+        } else {
+            (0..buses.len()).for_each(work);
+        }
+    }
+}
+
+const NOWHERE: usize = usize::MAX;
+/// Fewest frames worth sharing out.
+const WIDE: usize = 32;
+
+/// A part of the current block.
+struct Stretch {
+    from: usize,
+    to: usize,
+    frames: usize,
+    rate: f64,
+}
+
+impl Voice {
+    /// Adds the voice to a block, and returns whether it has ended.
+    fn mix(&mut self, buffer: &mut [Frame], gain: Option<Smooth>, part: &Stretch) -> bool {
+        let fade = 1.0 / (FADE_SECONDS * part.rate as f32);
+        let mut released = false;
+        for (i, o) in buffer[part.from..part.to].iter_mut().enumerate() {
+            let x = match &mut self.sound {
+                Sound::Sample { sample, position, step, cut } => {
+                    // Slack for rounding, which must not make a delayed sample a frame late.
+                    let mut x = if *position < -1e-6 { [0.0; 2] } else { sample.read(position.max(0.0)) };
+                    if *cut {
+                        let rise = (self.elapsed / (RISE_SECONDS * part.rate)).min(1.0) as f32;
+                        x = x.map(|x| x * rise);
+                    }
+                    *position += *step;
+                    x
+                }
+                Sound::Synth { voice, settings } => {
+                    if self.elapsed >= self.hold {
+                        voice.release();
+                    }
+                    [voice.next(settings); 2]
+                }
+                Sound::Plugin(_) => [0.0; 2],
+                Sound::Instrument(voice) => {
+                    if self.elapsed >= self.hold && !released {
+                        voice.release();
+                        released = true;
+                    }
+                    voice.sound()
+                }
+            };
+            self.elapsed += 1.0;
+            let g = gain.map_or([1.0; 2], |g| g.at((part.from + i) as f32 / part.frames as f32));
+            let k = self.velocity * self.level;
+            o[0] += x[0] * g[0] * k;
+            o[1] += x[1] * g[1] * k;
+            if self.releasing {
+                self.level = (self.level - fade).max(0.0);
+            }
+        }
+        let ended = match &self.sound {
+            Sound::Sample { sample, position, .. } => *position >= sample.frames.len() as f64,
+            Sound::Synth { voice, .. } => voice.finished(),
+            Sound::Instrument(voice) => voice.finished(),
+            Sound::Plugin(_) => false,
+        };
+        self.level == 0.0 || ended
     }
 }
 
@@ -998,13 +1082,23 @@ fn mix_clips(plan: &mut Plan, range: std::ops::Range<usize>, frames: usize, tick
 
 /// Renders `loops` repeats plus the ring-out of the last notes and effects, using the live playback code.
 pub fn render_offline(plan: Plan, rate: u32, loops: u32) -> Vec<Frame> {
+    render_offline_with(plan, rate, loops, cores() - 1)
+}
+
+/// How many threads can really run at the same time.
+pub fn cores() -> usize {
+    std::thread::available_parallelism().map_or(1, usize::from)
+}
+
+/// The same with a number of threads that help. It does not change the result.
+pub fn render_offline_with(plan: Plan, rate: u32, loops: u32, helpers: usize) -> Vec<Frame> {
     /// Below this, about -100 dB, a tail counts as silent.
     const SILENCE: f32 = 1e-5;
     let body = (plan.length * loops as f64 / plan.speed * rate as f64).round() as usize;
     // Echoes can be far apart, so wait before deciding that a tail has ended.
     let wait = if plan.rings_on() { rate as usize * 3 } else { 0 };
     let (mut control, mut renderer) = new(rate);
-    renderer.patience = None;
+    renderer.share_always(helpers);
     // A new queue always has room for two messages.
     let _ = control.set_plan(plan);
     let _ = control.play();

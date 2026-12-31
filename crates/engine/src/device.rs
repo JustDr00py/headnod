@@ -1,6 +1,7 @@
 //! Connects a `Renderer` to the system's audio output.
 use crate::record::{self, now};
-use crate::renderer::{Controller, new};
+use crate::pool::Threads;
+use crate::renderer::{Controller, cores, new};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{BufferSize, ErrorKind, StreamConfig};
 use std::sync::{Arc, Weak};
@@ -89,6 +90,8 @@ pub fn open(id: Option<&str>, buffer: u32, volume: f32) -> Result<(Controller, O
     let rate = device.default_output_config()?.sample_rate();
     let config = StreamConfig { channels: 2, sample_rate: rate, buffer_size: BufferSize::Fixed(buffer) };
     let (controller, mut renderer) = new(rate);
+    // The other half is for plugins, the interface and the system.
+    let helpers = renderer.share((cores() / 2).clamp(1, MOST_THREADS) - 1);
     let health = Arc::new(Health::default());
     let (h, errors) = (health.clone(), health.clone());
     let thread = Arc::new(AtomicU64::new(0));
@@ -128,15 +131,18 @@ pub fn open(id: Option<&str>, buffer: u32, volume: f32) -> Result<(Controller, O
     stream.play()?;
     let h = Arc::downgrade(&health);
     // Asking can block, so neither the audio thread nor the caller does it.
-    std::thread::spawn(move || look_after(&h, &thread));
+    std::thread::spawn(move || look_after(&h, &thread, helpers.as_ref()));
     Ok((controller, Output { _stream: stream, rate, health }))
 }
+
+/// Most threads that mix at the same time.
+const MOST_THREADS: usize = 4;
 
 /// How long to wait before a thread that worked without a rest is real-time again.
 const REST: Duration = Duration::from_secs(10);
 
 /// Gives the audio thread its priority, for as long as the output is open.
-fn look_after(health: &Weak<Health>, thread: &AtomicU64) {
+fn look_after(health: &Weak<Health>, thread: &AtomicU64, helpers: Option<&Threads>) {
     priority::ready();
     let mut due = Some(Instant::now());
     while let Some(h) = health.upgrade() {
@@ -152,6 +158,12 @@ fn look_after(health: &Weak<Health>, thread: &AtomicU64) {
             let process = std::process::id() as u64;
             let high = priority::high(process, id).is_ok();
             let realtime = priority::watch(id) && priority::realtime(process, id).is_ok();
+            // The audio thread waits for these, so they must not be held up any more than it is.
+            for id in helpers.into_iter().flat_map(Threads::numbers) {
+                if !(realtime && priority::watch(id) && priority::realtime(process, id).is_ok()) {
+                    let _ = priority::high(process, id);
+                }
+            }
             h.low_priority.store(!high && !realtime, Relaxed);
             h.realtime.store(realtime, Relaxed);
         }

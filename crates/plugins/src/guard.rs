@@ -10,7 +10,7 @@ const LIMITS: libc::rlimit64 = libc::rlimit64 { rlim_cur: 100_000, rlim_max: 200
 const ORDINARY: i32 = libc::SCHED_OTHER | libc::SCHED_RESET_ON_FORK;
 
 /// Threads of this process that may be real-time.
-static THREADS: [AtomicI32; 8] = [const { AtomicI32::new(0) }; 8];
+static THREADS: [AtomicI32; 16] = [const { AtomicI32::new(0) }; 16];
 static CALMED: AtomicBool = AtomicBool::new(false);
 
 extern "C" fn calm(_: libc::c_int) {

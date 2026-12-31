@@ -1,6 +1,7 @@
 use crate::delay::Delay;
 use crate::plugin::{Pace, PlanPlugin, Rack};
-use crate::renderer::Source;
+use crate::pool::Each;
+use crate::renderer::{Helpers, Source};
 use crate::spectrum::Tap;
 use dsp::instrument::Instrument;
 use dsp::{Context, EffectUnit, Frame, Sample, Sounds, pan_gains};
@@ -271,6 +272,21 @@ pub(crate) struct Bus {
     input: Delay,
     output: Delay,
     sending: Delay,
+    /// Channels whose plugin plays on it.
+    players: Vec<usize>,
+    /// What master and the shared tracks get of the current block, and its highest level.
+    out: Vec<Frame>,
+    sent: Vec<Frame>,
+    pub peak: f32,
+}
+
+/// What all tracks need to know about the current block.
+struct Work {
+    frames: usize,
+    rate: f64,
+    /// Frames in a step.
+    step: f32,
+    pace: Pace,
 }
 
 struct PlanSend {
@@ -281,11 +297,65 @@ struct PlanSend {
 
 impl Bus {
     fn new(id: Id, volume: f32, pan: Option<f32>, on: bool) -> Self {
-        let mut b = Self { id, gain: Smooth::new([0.0; 2]), buffer: vec![[0.0; 2]; BLOCK], volume, pan, on, effects: vec![], shared: false, direct: Smooth::new([1.0; 2]), sends: vec![], input: Delay::default(), output: Delay::default(), sending: Delay::default() };
+        let mut b = Self { id, gain: Smooth::new([0.0; 2]), buffer: vec![[0.0; 2]; BLOCK], volume, pan, on, effects: vec![], shared: false, direct: Smooth::new([1.0; 2]), sends: vec![], input: Delay::default(), output: Delay::default(), sending: Delay::default(), players: vec![], out: vec![[0.0; 2]; BLOCK], sent: vec![[0.0; 2]; BLOCK], peak: 0.0 };
         b.aim();
         b.gain = Smooth::new(b.gain.target);
         b
     }
+    /// Holds back what the track plays until its plugin instruments catch up, and adds those.
+    ///
+    /// # Safety
+    /// Nobody else may use the channels among `players` meanwhile.
+    unsafe fn enter(&mut self, channels: &Each<PlanChannel>, w: &Work) {
+        let frames = w.frames;
+        self.input.process(&mut self.buffer[..frames], w.rate as f32);
+        for i in &self.players {
+            // SAFETY: up to the caller.
+            let c = unsafe { channels.at(*i) };
+            let Some(p) = &c.plugin else { continue };
+            let mut sound = [[0.0; 2]; BLOCK];
+            let plays = p.play(&mut sound[..frames], w.pace, w.rate);
+            c.line.process(&mut sound[..frames], w.rate as f32);
+            if plays || c.line.holds() {
+                for (i, (o, x)) in self.buffer.iter_mut().zip(&sound[..frames]).enumerate() {
+                    let g = c.gain.at(i as f32 / frames as f32);
+                    o[0] += x[0] * g[0];
+                    o[1] += x[1] * g[1];
+                }
+            }
+        }
+    }
+
+    fn run_effects(&mut self, keys: &[(usize, Vec<Frame>)], mut tap: Option<&mut Tap>, w: &Work) {
+        let buffer = &mut self.buffer[..w.frames];
+        for e in &mut self.effects {
+            let watch = tap.as_ref().and_then(|t| t.watch).filter(|x| x.effect == e.id);
+            let mut keep = |place, sound: &[Frame]| {
+                if let Some(t) = tap.as_mut().filter(|_| watch.is_some()) {
+                    t.keep(place, sound);
+                }
+            };
+            keep(0, buffer);
+            e.process(buffer, keys, w.rate as f32, w.step, watch.and_then(|w| w.band), w.pace);
+            keep(1, buffer);
+        }
+    }
+
+    /// Applies the track's volume, and gets ready what others hear of it.
+    fn leave(&mut self, w: &Work) {
+        let frames = w.frames;
+        self.peak = 0.0;
+        for (i, x) in self.buffer[..frames].iter_mut().enumerate() {
+            let g = self.gain.at(i as f32 / frames as f32);
+            *x = [x[0] * g[0], x[1] * g[1]];
+            self.peak = self.peak.max(x[0].abs()).max(x[1].abs());
+        }
+        for (copy, line) in [(&mut self.out, &mut self.output), (&mut self.sent, &mut self.sending)] {
+            copy[..frames].copy_from_slice(&self.buffer[..frames]);
+            line.process(&mut copy[..frames], w.rate as f32);
+        }
+    }
+
     /// Every gain, for gliding.
     fn gains(&mut self) -> impl Iterator<Item = &mut Smooth> {
         [&mut self.gain, &mut self.direct].into_iter().chain(self.sends.iter_mut().map(|s| &mut s.gain))
@@ -439,6 +509,9 @@ impl Plan {
                 effect.plugin = e.plugin.as_ref().and_then(|p| rack.plan(e.id, p));
             }
         }
+        for (i, c) in self.channels.iter().enumerate().filter(|(_, c)| c.plugin.is_some()) {
+            self.buses[c.bus].players.push(i);
+        }
         let mut automation = std::mem::take(&mut self.automation);
         for a in &mut automation {
             if let (Control::Plugin(owner, place), Target::Plugin { setting, .. }) = (&mut a.control, &a.target)
@@ -519,13 +592,6 @@ impl Plan {
         }
     }
 
-    /// Holds back what tracks play until their plugin instruments catch up.
-    pub(crate) fn align(&mut self, frames: usize, rate: f64) {
-        for b in &mut self.buses {
-            b.input.process(&mut b.buffer[..frames], rate as f32);
-        }
-    }
-
     fn plugin(&mut self, owner: Owner) -> Option<&mut PlanPlugin> {
         match owner {
             Owner::Channel(i) => self.channels[i].plugin.as_mut(),
@@ -535,23 +601,6 @@ impl Plan {
 
     pub(crate) fn has_plugins(&self) -> bool {
         self.channels.iter().any(|c| c.plugin.is_some()) || self.buses.iter().any(|b| b.effects.iter().any(|e| e.plugin.is_some()))
-    }
-
-    /// Adds the plugin instruments, which have got their notes, to their tracks.
-    pub(crate) fn play_plugins(&mut self, frames: usize, rate: f64, pace: Pace) {
-        for c in &mut self.channels {
-            let Some(p) = &c.plugin else { continue };
-            let mut sound = [[0.0; 2]; BLOCK];
-            let plays = p.play(&mut sound[..frames], pace, rate);
-            c.line.process(&mut sound[..frames], rate as f32);
-            if plays || c.line.holds() {
-                for (i, (o, x)) in self.buses[c.bus].buffer.iter_mut().zip(&sound[..frames]).enumerate() {
-                    let g = c.gain.at(i as f32 / frames as f32);
-                    o[0] += x[0] * g[0];
-                    o[1] += x[1] * g[1];
-                }
-            }
-        }
     }
 
     pub(crate) fn automated(&self) -> bool {
@@ -600,64 +649,67 @@ impl Plan {
         }
     }
 
-    /// Keeps the tracks that compressors follow, before any effect changes them.
-    pub(crate) fn save_keys(&mut self, frames: usize) {
+    /// Mixes all tracks into master, and runs its effects. Tracks do not depend on each other until
+    /// they are added up, which always happens in the same order. So the result is exactly the same
+    /// however many threads help.
+    pub(crate) fn mix(&mut self, frames: usize, rate: f64, tap: &mut Tap, pace: Pace, helpers: &mut Helpers) {
+        let step = (STEP as f64 / self.speed) as f32;
+        let work = Work { frames, rate, step, pace };
+        {
+            let Self { buses, channels, .. } = self;
+            let (list, channels) = (Each::new(buses), Each::new(channels));
+            // SAFETY: every bus is one part, and every channel plays on one bus.
+            helpers.run(list.len(), &|i| unsafe { list.at(i).enter(&channels, &work) });
+        }
+        // Compressors follow tracks as they are before any effect changes them.
         for (bus, copy) in &mut self.keys {
             copy[..frames].copy_from_slice(&self.buses[*bus].buffer[..frames]);
         }
+        for shared in [false, true] {
+            let (keys, watch) = (&self.keys, tap.watch);
+            {
+                let watched = |b: &Bus| b.effects.iter().any(|e| watch.is_some_and(|w| w.effect == e.id));
+                let watched = self.buses.iter().position(watched);
+                let (list, tap) = (Each::new(&mut self.buses), Each::new(std::slice::from_mut(tap)));
+                helpers.run(list.len(), &|i| {
+                    // SAFETY: every bus is one part, and only one of them is watched.
+                    let (b, tap) = unsafe { (list.at(i), (watched == Some(i)).then(|| tap.at(0))) };
+                    if i != 0 && b.shared == shared {
+                        b.run_effects(keys, tap, &work);
+                        b.leave(&work);
+                    }
+                });
+            }
+            for bus in 1..self.buses.len() {
+                if self.buses[bus].shared == shared {
+                    self.add(bus, frames);
+                }
+            }
+        }
+        self.buses[0].run_effects(&self.keys, Some(tap), &work);
     }
 
-    /// Runs a track's effects, then adds it to master and to the shared tracks it feeds. Returns its
-    /// highest level. Shared tracks must come after all others.
-    pub(crate) fn mix_track(&mut self, bus: usize, frames: usize, rate: f64, tap: &mut Tap, pace: Pace) -> f32 {
-        self.run_effects(bus, frames, rate, tap, pace);
+    /// Adds a finished track to master and to the shared tracks it feeds.
+    fn add(&mut self, bus: usize, frames: usize) {
         // Taking a list out leaves an empty one behind, which allocates nothing.
-        let mut buffer = std::mem::take(&mut self.buses[bus].buffer);
+        let (out, sent) = (std::mem::take(&mut self.buses[bus].out), std::mem::take(&mut self.buses[bus].sent));
         let sends = std::mem::take(&mut self.buses[bus].sends);
-        let (gain, direct) = (self.buses[bus].gain, self.buses[bus].direct);
-        let mut peak = 0.0f32;
-        for (i, x) in buffer[..frames].iter_mut().enumerate() {
-            let g = gain.at(i as f32 / frames as f32);
-            *x = [x[0] * g[0], x[1] * g[1]];
-            peak = peak.max(x[0].abs()).max(x[1].abs());
-        }
-        let mut sound = [[0.0; 2]; BLOCK];
-        let sound = &mut sound[..frames];
-        sound.copy_from_slice(&buffer[..frames]);
-        self.buses[bus].output.process(sound, rate as f32);
-        for (i, (x, m)) in sound.iter().zip(&mut self.buses[0].buffer).enumerate() {
+        let direct = self.buses[bus].direct;
+        for (i, (x, m)) in out[..frames].iter().zip(&mut self.buses[0].buffer).enumerate() {
             let d = direct.at(i as f32 / frames as f32);
             m[0] += x[0] * d[0];
             m[1] += x[1] * d[1];
         }
-        sound.copy_from_slice(&buffer[..frames]);
-        self.buses[bus].sending.process(sound, rate as f32);
         for s in sends.iter().filter(|s| s.gain.now[0].max(s.gain.next[0]) > 1e-6) {
-            for (i, (x, o)) in sound.iter().zip(&mut self.buses[s.to].buffer).enumerate() {
+            for (i, (x, o)) in sent[..frames].iter().zip(&mut self.buses[s.to].buffer).enumerate() {
                 let g = s.gain.at(i as f32 / frames as f32);
                 o[0] += x[0] * g[0];
                 o[1] += x[1] * g[1];
             }
         }
         let b = &mut self.buses[bus];
-        (b.buffer, b.sends) = (buffer, sends);
+        (b.out, b.sent, b.sends) = (out, sent, sends);
         b.gains().for_each(|g| g.now = g.next);
-        peak
-    }
-
-    pub(crate) fn run_effects(&mut self, bus: usize, frames: usize, rate: f64, tap: &mut Tap, pace: Pace) {
-        let step = (STEP as f64 / self.speed) as f32;
-        let Bus { effects, buffer, .. } = &mut self.buses[bus];
-        for e in effects {
-            let watched = tap.watch.filter(|w| w.effect == e.id);
-            if watched.is_some() {
-                tap.keep(0, &buffer[..frames]);
-            }
-            e.process(&mut buffer[..frames], &self.keys, rate as f32, step, watched.and_then(|w| w.band), pace);
-            if watched.is_some() {
-                tap.keep(1, &buffer[..frames]);
-            }
-        }
     }
 
     /// Whether sound may go on after the last note.

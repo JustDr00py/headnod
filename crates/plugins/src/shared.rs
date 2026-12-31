@@ -127,8 +127,15 @@ impl Drop for Memory {
 /// Changes a number that another process may be waiting for.
 pub fn pass(number: &AtomicU32, to: u32) {
     number.store(to, Release);
-    // SAFETY: the address is valid, and waking does not touch memory.
-    unsafe { libc::syscall(libc::SYS_futex, number.as_ptr(), libc::FUTEX_WAKE, 1) };
+    wake(number, 1);
+}
+
+/// Wakes some of those that wait for a number.
+pub fn wake(number: &AtomicU32, most: usize) {
+    if most > 0 {
+        // SAFETY: the address is valid, and waking does not touch memory.
+        unsafe { libc::syscall(libc::SYS_futex, number.as_ptr(), libc::FUTEX_WAKE, most as libc::c_int) };
+    }
 }
 
 /// Waits until a number is no longer `old`. False if that takes too long.

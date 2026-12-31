@@ -1,7 +1,7 @@
 //! Plays real plugins, each in its own process, which is this program started again.
 use assert_no_alloc::{AllocDisabler, assert_no_alloc};
 use dsp::{Sample, Sounds};
-use engine::{Controller, Plan, Rack, Renderer, Scene, Trouble, render_offline};
+use engine::{Controller, Plan, Rack, Renderer, Scene, Trouble, render_offline, render_offline_with};
 use model::{BAR, Clip, Command, Content, EffectKind, Note, Point, Project, STEP, Target};
 use plugins::Catalogue;
 use std::collections::HashMap;
@@ -24,6 +24,7 @@ const TESTS: &[Test] = &[
     ("live playback takes new settings and never allocates", live_playback_takes_new_settings),
     ("changes in a window reach the project and can be undone", windows_change_the_project),
     ("everything waits for plugins that are late", everything_waits_for_late_plugins),
+    ("threads that share the work wait for plugins together", threads_share_the_work),
     ("the playhead and the metronome wait as well", the_playhead_waits),
     ("a crash is noticed and the plugin can be opened again", a_crash_is_noticed),
     ("an export says which plugin does not work", exports_say_what_is_wrong),
@@ -326,6 +327,38 @@ fn everything_waits_for_late_plugins(catalogue: &Arc<Catalogue>) {
             alike(&render(p, Scene::Song, catalogue), &wanted, "instruments");
         }
     }
+}
+
+fn threads_share_the_work(catalogue: &Arc<Catalogue>) {
+    let shared = |p: &Project, scene, helpers| {
+        let rack = Rack::for_export(program(), catalogue.clone(), p, RATE, nothing).unwrap();
+        let plan = plan(p, scene, &rack);
+        let start = Instant::now();
+        let out = render_offline_with(plan, RATE, 1, helpers);
+        assert!(!rack.failed());
+        (out, start.elapsed())
+    };
+    let mut p = Project::default();
+    full_song(&mut p);
+    assert!(shared(&p, Scene::Song, 0).0 == shared(&p, Scene::Song, 3).0);
+
+    // Four tracks whose effects take a millisecond for every block.
+    let mut p = Project::default();
+    for _ in 0..4 {
+        let channel = tone(&mut p);
+        let track = p.channels.last().unwrap().track;
+        apply(&mut p, &[Command::SetNotes { pattern: 1, channel, notes: vec![note(0, 4 * STEP, 60)] }]);
+        let owner = effect(&mut p, track, "test.trouble");
+        apply(&mut p, &[Command::SetPluginValue { owner, setting: 7, value: 7.0 }]);
+    }
+    let ((one, slow), (all, fast)) = (shared(&p, Scene::Pattern(1), 0), shared(&p, Scene::Pattern(1), 3));
+    assert!(one == all);
+    println!("  alone {slow:?}, shared {fast:?}");
+    assert!(fast < slow.mul_f32(0.6), "alone {slow:?}, shared {fast:?}");
+
+    let mut live = Live::new(&p, catalogue);
+    live.renderer.share_always(3);
+    assert!(live.listen(100) > 0.1);
 }
 
 fn the_playhead_waits(catalogue: &Arc<Catalogue>) {

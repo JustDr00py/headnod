@@ -121,6 +121,8 @@ unsafe extern "C" fn process(p: *const clap_plugin, process: *const clap_process
                 6 => loop {
                     std::thread::sleep(std::time::Duration::from_secs(1));
                 },
+                // Works hard, but not too long.
+                7 => std::thread::sleep(std::time::Duration::from_millis(1)),
                 // Asks to start again, with a delay.
                 5 if !me.late.swap(true, Relaxed) => (*me.host).request_restart.unwrap()(me.host),
                 _ => {}

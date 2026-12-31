@@ -972,3 +972,52 @@ fn a_part_recorded_again_joins_without_a_dip_or_a_click() {
     assert!(jump < 0.01, "clicks by {jump}");
     assert!(out[23_000..49_000].iter().all(|f| (0.499..0.801).contains(&f[0])), "dips or bumps");
 }
+
+/// Many tracks with synths and samples, effects, a shared echo, and compressors that follow another track.
+fn busy_song() -> Project {
+    let mut p = clicks(&[0, 3, 4, 8, 11, 12]);
+    p.apply(&AddShared { name: "Echo".into(), kind: EffectKind::Delay }).unwrap();
+    let echo = p.mixer.tracks.last().unwrap().id;
+    let first = p.channels[0].track;
+    for i in 0..9 {
+        p.apply(&AddSynth { name: format!("Synth {i}"), synth: Synth::default() }).unwrap();
+        let (channel, track) = (p.channels.last().unwrap().id, p.channels.last().unwrap().track);
+        let notes = (0..8).map(|n| Note { start: n * 2 * STEP + i * 7, length: 3 * STEP, pitch: 40 + (n * 5 + i) as u8, velocity: 0.4 }).collect();
+        p.apply(&SetNotes { pattern: 1, channel, notes }).unwrap();
+        let kind = [EffectKind::Reverb, EffectKind::Drive, EffectKind::Compressor][i as usize % 3];
+        p.apply(&AddEffect { track, kind }).unwrap();
+        if kind == EffectKind::Compressor {
+            let effect = p.next_id - 1;
+            p.apply(&SetEffectKey { effect, track: first }).unwrap();
+        }
+        p.apply(&SetSend { track: track.unwrap(), to: echo, amount: 0.1 * i as f32 }).unwrap();
+    }
+    p.apply(&AddEffect { track: None, kind: EffectKind::Limiter }).unwrap();
+    p
+}
+
+#[test]
+fn any_number_of_threads_gives_exactly_the_same_sound() {
+    let (p, s) = (busy_song(), sample(9000));
+    let alone = engine::render_offline_with(plan(&p, &s), RATE, 1, 0);
+    assert!(alone.iter().any(|f| f[0].abs() > 0.1));
+    for helpers in [1, 3, 7] {
+        assert!(engine::render_offline_with(plan(&p, &s), RATE, 1, helpers) == alone, "{helpers} helpers");
+    }
+}
+
+#[test]
+fn sharing_the_work_never_allocates() {
+    let (p, s) = (busy_song(), sample(9000));
+    let (mut c, mut r) = new(RATE);
+    r.share_always(3);
+    c.set_plan(plan(&p, &s)).unwrap();
+    c.play().unwrap();
+    let mut out = [[0.0; 2]; 128];
+    for i in 0..2000 {
+        if i % 100 == 0 {
+            c.set_plan(plan(&p, &s)).unwrap();
+        }
+        assert_no_alloc(|| r.process(&mut out));
+    }
+}
