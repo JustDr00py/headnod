@@ -131,6 +131,23 @@ fn synth_notes_last_as_long_as_they_are_written() {
 }
 
 #[test]
+fn live_notes_sound_until_released_even_when_stopped() {
+    let p = synth_project(vec![]);
+    let channel = p.channels[0].id;
+    let (mut c, mut r) = new(RATE);
+    c.set_plan(plan(&p, &sample(1))).unwrap();
+    let mut out = vec![[0.0; 2]; 48_000];
+    let mut loud = |r: &mut engine::Renderer| {
+        assert_no_alloc(|| r.process(&mut out));
+        out[24_000..].iter().any(|f| f[0].abs() > 0.02)
+    };
+    c.note_on(channel, 60, 1.0).unwrap();
+    assert!(loud(&mut r) && loud(&mut r));
+    c.note_off(channel, 60).unwrap();
+    assert!(!loud(&mut r));
+}
+
+#[test]
 fn a_full_synth_chord_never_allocates() {
     let notes = (0..64).map(|i| Note { start: i * 30, length: 3000, pitch: 30 + i as u8, velocity: 0.5 }).collect();
     let p = synth_project(notes);

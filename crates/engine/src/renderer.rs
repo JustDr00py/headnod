@@ -19,6 +19,8 @@ enum Message {
     Stop,
     Seek(f64),
     Preview(Source, u8),
+    NoteOn { channel: Id, pitch: u8, velocity: f32 },
+    NoteOff { channel: Id, pitch: u8 },
 }
 
 /// What the UI reads while audio runs.
@@ -72,6 +74,13 @@ impl Controller {
     pub fn seek(&mut self, tick: f64) -> Result<(), Stalled> {
         self.send(Message::Seek(if tick.is_finite() { tick.max(0.0) } else { 0.0 }))
     }
+    /// Starts a note on a channel, held until `note_off`.
+    pub fn note_on(&mut self, channel: Id, pitch: u8, velocity: f32) -> Result<(), Stalled> {
+        self.send(Message::NoteOn { channel, pitch, velocity })
+    }
+    pub fn note_off(&mut self, channel: Id, pitch: u8) -> Result<(), Stalled> {
+        self.send(Message::NoteOff { channel, pitch })
+    }
     /// Plays a sample once at a MIDI pitch, through the master volume only. The caller must keep it alive.
     pub fn preview(&mut self, sample: Arc<Sample>, pitch: u8) -> Result<(), Stalled> {
         self.send(Message::Preview(Source::Sample(sample), pitch))
@@ -83,8 +92,7 @@ impl Controller {
 }
 
 /// What a channel plays.
-#[derive(Clone)]
-enum Source {
+pub(crate) enum Source {
     Sample(Arc<Sample>),
     Synth(Synth),
 }
@@ -190,6 +198,19 @@ impl Renderer {
             Message::Seek(tick) => {
                 self.jump(self.plan.as_ref().map_or(0.0, |p| tick % p.length));
                 self.release_all();
+            }
+            Message::NoteOn { channel, pitch, velocity } => {
+                let source = self.plan.as_ref().and_then(|p| p.channels.iter().find(|c| c.id == channel)?.source());
+                if let Some(source) = source {
+                    self.release_finished(channel, pitch);
+                    self.start(source, Some(channel), pitch, velocity, f64::INFINITY);
+                }
+            }
+            Message::NoteOff { channel, pitch } => {
+                let held = |v: &&mut Voice| v.channel == Some(channel) && v.pitch == pitch && v.hold == f64::INFINITY;
+                for v in self.voices.iter_mut().flatten().filter(held) {
+                    v.hold = v.elapsed;
+                }
             }
             Message::Preview(source, pitch) => {
                 for v in self.voices.iter_mut().flatten().filter(|v| v.channel.is_none()) {
@@ -300,11 +321,7 @@ impl Renderer {
         while let Some((id, source, velocity, pitch, length)) = self.plan.as_ref().and_then(|p| {
             let e = p.events.get(self.cursor).filter(|e| e.tick <= self.position + tolerance)?;
             let c = &p.channels[e.channel];
-            let source = match c.synth {
-                Some(s) => Some(Source::Synth(s)),
-                None => c.sample.clone().map(Source::Sample),
-            };
-            Some((c.id, source, e.velocity, e.pitch, e.length))
+            Some((c.id, c.source(), e.velocity, e.pitch, e.length))
         }) {
             self.cursor += 1;
             if let Some(source) = source {

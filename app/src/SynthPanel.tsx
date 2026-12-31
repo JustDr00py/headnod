@@ -1,5 +1,5 @@
 import { PRESETS } from './presets'
-import { edit, endGesture, type Synth, type Wave } from './store'
+import { edit, endGesture, type Synth, useStore, type Wave } from './store'
 
 type Setting = Exclude<keyof Synth, 'wave'>
 const percent = (v: number) => `${Math.round(v * 100)}%`
@@ -27,12 +27,20 @@ const CONTROLS: { group: string; items: { key: Setting; label: string; min: numb
 ]
 
 export function SynthPanel({ channel, synth }: { channel: number; synth: Synth }) {
+  const open = useStore((s) => s.synthOpen)
   const set = (next: Synth, gesture = false) => edit({ type: 'setSynth', channel, synth: next }, gesture)
   const preset = Object.keys(PRESETS).find((name) => (Object.keys(synth) as (keyof Synth)[])
     // The engine stores 32-bit numbers, so compare loosely.
     .every((k) => (k === 'wave' ? synth.wave === PRESETS[name]!.wave : Math.abs(synth[k] - PRESETS[name]![k]) < 1e-3)))
+  const toggle = (
+    <button className="fold" aria-expanded={open} onClick={() => useStore.setState({ synthOpen: !open })}>
+      {open ? '▾' : '▸'} Synth{!open && ` · ${preset ?? 'Custom'}`}
+    </button>
+  )
+  if (!open) return <div className="synth">{toggle}</div>
   return (
     <div className="synth" aria-label="Synth settings">
+      {toggle}
       <div className="group">
         <label>Preset
           <select value={preset ?? ''} onChange={(e) => set(PRESETS[e.target.value]!)}>

@@ -15,7 +15,7 @@ export interface Pattern { id: number; name: string; steps: number; notes: Recor
 export interface Track { id: number; name: string; gain: number; pan: number; muted: boolean; solo: boolean }
 export interface Project { name: string; tempo: number; swing: number; channels: Channel[]; patterns: Pattern[]; mixer: { master_gain: number; tracks: Track[] } }
 export interface View {
-  project: Project; pattern: number; canUndo: boolean; canRedo: boolean; dirty: boolean
+  project: Project; pattern: number; focus: number | null; recording: boolean; tidy: boolean; keyboards: string[]; canUndo: boolean; canRedo: boolean; dirty: boolean
   path: string | null; missing: string[]; audioError: string | null; revision: number
 }
 export interface Listing { path: string; parent: string | null; folders: string[]; files: string[] }
@@ -41,7 +41,9 @@ export type Command =
   | { type: 'setStep'; pattern: number; channel: number; step: number; velocity: number | null }
   | { type: 'setNotes'; pattern: number; channel: number; notes: Note[] }
 
-export const useStore = create<{ view: View | null; error: string | null }>(() => ({ view: null, error: null }))
+export const useStore = create<{ view: View | null; error: string | null; synthOpen: boolean; typing: boolean }>(() => ({
+  view: null, error: null, synthOpen: true, typing: false,
+}))
 
 /** Calls the backend, showing any failure to the user. */
 export async function call<T>(name: string, args?: Record<string, unknown>): Promise<T | undefined> {

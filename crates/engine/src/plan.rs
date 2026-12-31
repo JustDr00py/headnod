@@ -1,3 +1,4 @@
+use crate::renderer::Source;
 use dsp::{Frame, Sample, pan_gains};
 use model::{Id, PPQ, Project, ROOT_PITCH, STEP, Synth};
 use std::sync::Arc;
@@ -64,6 +65,15 @@ impl Smooth {
     #[inline]
     pub fn at(&self, t: f32) -> Frame {
         std::array::from_fn(|s| self.now[s] + (self.next[s] - self.now[s]) * t)
+    }
+}
+
+impl PlanChannel {
+    pub fn source(&self) -> Option<Source> {
+        match self.synth {
+            Some(s) => Some(Source::Synth(s)),
+            None => self.sample.clone().map(Source::Sample),
+        }
     }
 }
 

@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
+import { listen } from '@tauri-apps/api/event'
 import { Browser } from './Browser'
+import { computerKeys, setTyping } from './keys'
 import { Mixer, Slider } from './Mixer'
 import { Roll } from './Roll'
 import { Sequencer } from './Sequencer'
@@ -8,7 +10,7 @@ import { call, edit, update, useStore } from './store'
 import { onTransport } from './transport'
 
 let playing = false
-const toggle = () => call(playing ? 'stop' : 'play')
+const toggle = () => (playing ? update('stop') : call('play'))
 
 function shortcut(e: KeyboardEvent) {
   const typing = e.target instanceof HTMLInputElement && e.target.type !== 'range'
@@ -58,12 +60,22 @@ function PlayButton() {
 }
 
 export function App() {
-  const { view, error } = useStore()
-  const [rollChannel, setRollChannel] = useState<number | null>(null)
+  const { view, error, typing } = useStore()
+  const [rollChannel, openRoll] = useState<number | null>(null)
+  const setRollChannel = (channel: number | null) => {
+    openRoll(channel)
+    if (channel !== null) void update('focus_channel', { channel })
+  }
   useEffect(() => {
     void update('view')
     addEventListener('keydown', shortcut)
-    return () => removeEventListener('keydown', shortcut)
+    const stopKeys = computerKeys()
+    const changes = listen('changed', () => update('view'))
+    return () => {
+      removeEventListener('keydown', shortcut)
+      stopKeys()
+      void changes.then((stop) => stop())
+    }
   }, [])
   if (!view) return error ? <p className="error">{error}</p> : null
   const { project } = view
@@ -79,6 +91,8 @@ export function App() {
     <div className="app">
       <header className="bar">
         <PlayButton />
+        <button className={view.recording ? 'record on' : 'record'} aria-pressed={view.recording} title="Record what you play into this pattern"
+          onClick={() => update('record', { on: !view.recording })}>● Rec</button>
         <Tempo value={project.tempo} />
         <label>Swing <Slider label="Swing" value={project.swing} min={0} max={1} reset={0} onChange={(amount) => ({ type: 'setSwing', amount })} /></label>
         <div className="pair">
@@ -111,11 +125,18 @@ export function App() {
         {rolled ? (
           <Roll key={`${rolled.id}:${pattern.id}`} channels={project.channels} channel={rolled} pattern={pattern} onChannel={setRollChannel} />
         ) : <>
-        <Sequencer channels={project.channels} pattern={pattern} onOpenNotes={setRollChannel} />
+        <Sequencer channels={project.channels} pattern={pattern} focus={view.focus} onOpenNotes={setRollChannel} />
         <p className="hint">Click or drag to paint steps. Right-drag (or Shift-drag) up or down on a step to set how hard it hits. Press ♪ to edit pitches.</p>
         </>}
       </main>
       <Mixer project={project} />
+      <footer className="status">
+        <button className={typing ? 'on' : ''} aria-pressed={typing} onClick={() => setTyping(!typing)}
+          title="Z to M and Q to U play notes, with black keys on the row above. Press [ or ] to change octave.">⌨ Play with keyboard</button>
+        <label title="Move recorded notes onto the nearest step"><input type="checkbox" checked={view.tidy} onChange={(e) => update('set_tidy', { tidy: e.target.checked })} /> Tidy timing</label>
+        <span>Playing: {project.channels.find((c) => c.id === view.focus)?.name ?? 'nothing'}</span>
+        <span className="midi">{view.keyboards.length ? `MIDI: ${view.keyboards.join(', ')}` : 'No MIDI keyboard connected'}</span>
+      </footer>
     </div>
   )
 }

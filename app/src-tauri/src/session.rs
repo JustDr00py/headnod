@@ -1,11 +1,23 @@
 use engine::device::{self, Output};
 use engine::{Controller, Plan};
-use model::{Command, History, Id, Project};
+use model::{Command, History, Id, Note, PPQ, Project, STEP, recorded_length, recorded_start};
 use project::Bank;
 use serde::Serialize;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 const BUFFER: u32 = 256;
+
+/// A key being held down.
+struct Held {
+    channel: Id,
+    pattern: Id,
+    velocity: f32,
+    since: Instant,
+    /// Where it was pressed, if it is being recorded.
+    position: Option<f64>,
+}
 
 pub struct Session {
     pub history: History,
@@ -14,6 +26,13 @@ pub struct Session {
     audio_error: Option<String>,
     bank: Bank,
     pattern: Id,
+    /// The channel that keyboards play.
+    focus: Option<Id>,
+    held: HashMap<u8, Held>,
+    recording: bool,
+    /// Whether recorded notes snap to steps.
+    tidy: bool,
+    pub keyboards: Vec<String>,
     saved: Project,
     missing: Vec<String>,
     /// Lets the UI ignore a reply that arrives after a newer one.
@@ -25,6 +44,10 @@ pub struct Session {
 pub struct View {
     project: Project,
     pattern: Id,
+    focus: Option<Id>,
+    recording: bool,
+    tidy: bool,
+    keyboards: Vec<String>,
     can_undo: bool,
     can_redo: bool,
     dirty: bool,
@@ -47,6 +70,7 @@ impl Session {
         };
         let mut s = Self {
             history: History::default(), output, path: None, audio_error, bank: Bank::default(), pattern: 1,
+            focus: None, held: HashMap::new(), recording: false, tidy: true, keyboards: vec![],
             saved: Project::default(), missing: vec![], revision: 0,
         };
         s.reset(demo)?;
@@ -66,6 +90,10 @@ impl Session {
         View {
             project: self.history.project().clone(),
             pattern: self.pattern,
+            focus: self.focus,
+            recording: self.recording,
+            tidy: self.tidy,
+            keyboards: self.keyboards.clone(),
             can_undo: self.history.can_undo(),
             can_redo: self.history.can_redo(),
             dirty: self.dirty(),
@@ -81,6 +109,9 @@ impl Session {
         let p = self.history.project();
         if p.pattern(self.pattern).is_none() {
             self.pattern = p.patterns.first().map_or(1, |p| p.id);
+        }
+        if self.focus.is_none_or(|id| p.channel(id).is_none()) {
+            self.focus = p.channels.iter().find(|c| c.synth.is_some()).or(p.channels.first()).map(|c| c.id);
         }
         if let (Some(plan), Some((c, _))) = (Plan::compile(p, self.pattern, |h| self.bank.get(h)), &mut self.output) {
             c.set_plan(plan).map_err(|e| e.to_string())?;
@@ -101,6 +132,79 @@ impl Session {
     pub fn select(&mut self, pattern: Id) -> Result<View, String> {
         self.pattern = pattern;
         self.refresh()
+    }
+
+    pub fn set_focus(&mut self, channel: Id) -> View {
+        if self.history.project().channel(channel).is_some() {
+            self.focus = Some(channel);
+        }
+        self.view()
+    }
+
+    pub fn note_on(&mut self, pitch: u8, velocity: f32) -> Result<(), String> {
+        let Some(channel) = self.focus else { return Ok(()) };
+        // A second keyboard may press a key that is already down.
+        self.note_off(pitch)?;
+        self.audio()?.note_on(channel, pitch, velocity).map_err(|e| e.to_string())?;
+        let playing = self.output.as_ref().map(|(c, _)| c.status.clone()).filter(|s| self.recording && s.playing());
+        let position = playing.map(|s| s.position_ticks());
+        self.held.insert(pitch, Held { channel, pattern: self.pattern, velocity, since: Instant::now(), position });
+        Ok(())
+    }
+
+    /// Returns whether this added a recorded note.
+    pub fn note_off(&mut self, pitch: u8) -> Result<bool, String> {
+        let Some(held) = self.held.remove(&pitch) else { return Ok(false) };
+        self.audio()?.note_off(held.channel, pitch).map_err(|e| e.to_string())?;
+        let project = self.history.project();
+        let (Some(position), Some(pattern)) = (held.position, project.pattern(held.pattern)) else { return Ok(false) };
+        // Undoing or deleting the channel mid-note leaves nowhere to put it.
+        if project.channel(held.channel).is_none() {
+            return Ok(false);
+        }
+        let (limit, snap) = (pattern.steps * STEP, self.tidy.then_some(STEP));
+        let ticks = held.since.elapsed().as_secs_f64() * project.tempo / 60.0 * PPQ as f64;
+        let note = Note {
+            start: recorded_start(position, project.swing, snap, limit),
+            length: recorded_length(ticks, snap, limit),
+            pitch,
+            velocity: held.velocity,
+        };
+        let mut notes = pattern.notes.get(&held.channel).cloned().unwrap_or_default();
+        notes.retain(|n| (n.start, n.pitch) != (note.start, note.pitch));
+        notes.push(note);
+        // As one gesture, a whole take is undone at once.
+        self.edit(Command::SetNotes { pattern: held.pattern, channel: held.channel, notes }, true)?;
+        Ok(true)
+    }
+
+    pub fn release_keys(&mut self) -> Result<View, String> {
+        for pitch in self.held.keys().copied().collect::<Vec<_>>() {
+            self.note_off(pitch)?;
+        }
+        Ok(self.view())
+    }
+
+    /// Arms recording and starts playback, or ends the take and leaves playback running.
+    pub fn record(&mut self, on: bool) -> Result<View, String> {
+        self.release_keys()?;
+        self.history.end_gesture();
+        if on {
+            self.audio()?.play().map_err(|e| e.to_string())?;
+        }
+        self.recording = on;
+        Ok(self.view())
+    }
+
+    pub fn set_tidy(&mut self, tidy: bool) -> View {
+        self.tidy = tidy;
+        self.view()
+    }
+
+    pub fn stop(&mut self) -> Result<View, String> {
+        self.record(false)?;
+        self.audio()?.stop().map_err(|e| e.to_string())?;
+        Ok(self.view())
     }
 
     pub fn preview_channel(&mut self, channel: Id, pitch: u8) -> Result<(), String> {
@@ -127,6 +231,9 @@ impl Session {
     }
 
     fn replace(&mut self, project: Project, path: Option<PathBuf>, missing: Vec<String>) -> Result<View, String> {
+        self.held.clear();
+        self.recording = false;
+        self.focus = None;
         if let Ok(a) = self.audio() {
             a.stop().map_err(|e| e.to_string())?;
         }

@@ -1,13 +1,14 @@
 //! The desktop shell: owns the project and connects the UI to the audio engine.
 mod session;
 
+use engine::midi::{self, MidiNote};
 use model::{Command, Id};
 use serde::Serialize;
 use session::{Session, View};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
-use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 
 const APP_NAME: &str = "OpenStudio";
@@ -60,8 +61,47 @@ fn play(s: Shared) -> Reply<()> {
 }
 
 #[tauri::command]
-fn stop(s: Shared) -> Reply<()> {
-    lock(&s).audio()?.stop().map_err(text)
+fn stop(s: Shared) -> Reply<View> {
+    lock(&s).stop()
+}
+
+#[tauri::command]
+fn record(s: Shared, on: bool) -> Reply<View> {
+    lock(&s).record(on)
+}
+
+#[tauri::command]
+fn set_tidy(s: Shared, tidy: bool) -> View {
+    lock(&s).set_tidy(tidy)
+}
+
+#[tauri::command]
+fn focus_channel(s: Shared, channel: Id) -> View {
+    lock(&s).set_focus(channel)
+}
+
+#[tauri::command]
+fn release_keys(s: Shared) -> Reply<View> {
+    lock(&s).release_keys()
+}
+
+/// Plays a key from any keyboard, and tells the UI if that recorded a note.
+fn play_key(app: &AppHandle, note: MidiNote) -> Reply<()> {
+    let recorded = {
+        let state = app.state();
+        let mut s = lock(&state);
+        match note {
+            MidiNote::On { pitch, velocity } => s.note_on(pitch, velocity).map(|()| false),
+            MidiNote::Off { pitch } => s.note_off(pitch),
+        }?
+    };
+    if recorded { app.emit("changed", ()).map_err(text) } else { Ok(()) }
+}
+
+#[tauri::command]
+fn key(app: AppHandle, pitch: u8, down: bool) -> Reply<()> {
+    let pitch = pitch.min(127);
+    play_key(&app, if down { MidiNote::On { pitch, velocity: 0.8 } } else { MidiNote::Off { pitch } })
 }
 
 #[derive(Serialize)]
@@ -218,6 +258,19 @@ fn main() {
             let page = if empty { "index.html#bench-empty" } else if bench { "index.html#bench" } else { "index.html" };
             WebviewWindowBuilder::new(app, "main", WebviewUrl::App(page.into()))
                 .title(APP_NAME).inner_size(1280.0, 800.0).min_inner_size(900.0, 560.0).build()?;
+            let (keys, names) = (app.handle().clone(), app.handle().clone());
+            midi::listen(
+                APP_NAME,
+                move |note| {
+                    if let Err(e) = play_key(&keys, note) {
+                        eprintln!("MIDI note was not played: {e}");
+                    }
+                },
+                move |keyboards| {
+                    lock(&names.state()).keyboards = keyboards;
+                    let _ = names.emit("changed", ());
+                },
+            );
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -235,7 +288,8 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
-            view, edit, end_gesture, undo, redo, select_pattern, play, stop, transport, preview_channel, browse,
+            view, edit, end_gesture, undo, redo, select_pattern, play, stop, record, set_tidy, focus_channel,
+            release_keys, key, transport, preview_channel, browse,
             pick_sample_folder, preview_file, add_file, new_project, open_project, save_project, bench_done
         ])
         .run(tauri::generate_context!());
