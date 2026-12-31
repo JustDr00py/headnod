@@ -2,6 +2,9 @@
 //!
 //! Every pack is fixed to one version of its source. What was unpacked must match a checksum in the
 //! catalogue before it is used, so a changed or damaged download is never installed.
+mod own;
+pub use own::{OWN, Own};
+
 use flate2::read::GzDecoder;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -24,6 +27,9 @@ pub struct Pack {
     pub title: String,
     pub about: String,
     pub group: String,
+    /// Whose it is on GitHub.
+    #[serde(default = "community", skip_serializing)]
+    owner: String,
     repository: String,
     version: String,
     digest: String,
@@ -37,6 +43,10 @@ pub struct Pack {
 }
 
 static PACKS: LazyLock<Vec<Pack>> = LazyLock::new(|| serde_json::from_str(include_str!("packs.json")).expect("the catalogue is valid"));
+
+fn community() -> String {
+    "sfzinstruments".into()
+}
 
 pub fn packs() -> &'static [Pack] {
     &PACKS
@@ -64,6 +74,20 @@ pub enum Error {
     Changed,
     #[error("Another Headnod window is installing or removing this.")]
     Busy,
+    #[error("This is not a link that Headnod can use. It has to start with https://.")]
+    Link,
+    #[error("This is not a ZIP or TAR.GZ archive, or a SoundFont, that Headnod can open.")]
+    Unusable,
+    #[error("This archive is locked with a password, or packed in a way that Headnod cannot open.")]
+    Locked,
+    #[error("There are no sounds or instruments in it.")]
+    Nothing,
+    #[error("This is far bigger than any instrument should be.")]
+    TooBig,
+    #[error("This is part of the Sound Library, or holds it.")]
+    Inside,
+    #[error("It could not be read: {0}")]
+    Read(io::Error),
     #[error("The library folder could not be changed: {0}")]
     Folder(io::Error),
 }
@@ -96,9 +120,9 @@ impl Library {
     /// Opens the folder, removing what an interrupted download left behind.
     pub fn new(root: PathBuf) -> Self {
         let library = Self { root };
-        for p in packs() {
-            if library.part(p).exists() && let Ok(_lock) = library.lock(p) {
-                let _ = fs::remove_dir_all(library.part(p));
+        for id in packs().iter().map(|p| p.id.as_str()).chain([OWN]) {
+            if library.part(id).exists() && let Ok(_lock) = library.lock(id) {
+                let _ = fs::remove_dir_all(library.part(id));
             }
         }
         library
@@ -112,14 +136,14 @@ impl Library {
         self.folder(pack).is_dir()
     }
 
-    fn part(&self, pack: &Pack) -> PathBuf {
-        self.root.join(format!(".part-{}", pack.id))
+    fn part(&self, id: &str) -> PathBuf {
+        self.root.join(format!(".part-{id}"))
     }
 
-    /// Keeps other copies of the app away from a pack until it is dropped.
-    fn lock(&self, pack: &Pack) -> Result<File, Error> {
+    /// Keeps other copies of the app away from a pack, or from what the user added, until it is dropped.
+    fn lock(&self, id: &str) -> Result<File, Error> {
         fs::create_dir_all(&self.root).map_err(folder_error)?;
-        let file = File::create(self.root.join(format!(".lock-{}", pack.id))).map_err(folder_error)?;
+        let file = File::create(self.root.join(format!(".lock-{id}"))).map_err(folder_error)?;
         match file.try_lock() {
             Ok(()) => Ok(file),
             Err(TryLockError::WouldBlock) => Err(Error::Busy),
@@ -129,16 +153,16 @@ impl Library {
 
     /// Downloads a pack. It appears only once it is complete and checked.
     pub fn install(&self, pack: &Pack, progress: &Arc<Progress>) -> Result<(), Error> {
-        let url = format!("https://codeload.github.com/sfzinstruments/{}/tar.gz/{}", pack.repository, pack.version);
+        let url = format!("https://codeload.github.com/{}/{}/tar.gz/{}", pack.owner, pack.repository, pack.version);
         self.install_from(pack, fetch(url, progress.clone()), progress)
     }
 
     fn install_from(&self, pack: &Pack, archive: impl Read, progress: &Progress) -> Result<(), Error> {
-        let _lock = self.lock(pack)?;
+        let _lock = self.lock(&pack.id)?;
         if self.installed(pack) {
             return Ok(());
         }
-        let part = self.part(pack);
+        let part = self.part(&pack.id);
         if part.exists() {
             fs::remove_dir_all(&part).map_err(folder_error)?;
         }
@@ -156,11 +180,11 @@ impl Library {
     }
 
     pub fn remove(&self, pack: &Pack) -> Result<(), Error> {
-        let _lock = self.lock(pack)?;
+        let _lock = self.lock(&pack.id)?;
         if !self.installed(pack) {
             return Ok(());
         }
-        let part = self.part(pack);
+        let part = self.part(&pack.id);
         if part.exists() {
             fs::remove_dir_all(&part).map_err(folder_error)?;
         }
@@ -366,21 +390,21 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let library = Library::new(dir.path().into());
         let (pack, data) = sample();
-        let lock = library.lock(&pack).unwrap();
-        fs::create_dir(library.part(&pack)).unwrap();
+        let lock = library.lock(&pack.id).unwrap();
+        fs::create_dir(library.part(&pack.id)).unwrap();
         // Another window that starts now must not delete a download in progress.
         Library::new(dir.path().into());
-        assert!(library.part(&pack).exists());
+        assert!(library.part(&pack.id).exists());
         assert!(matches!(library.install_from(&pack, &data[..], &Progress::default()), Err(Error::Busy)));
         drop(lock);
         Library::new(dir.path().into());
-        assert!(!library.part(&pack).exists());
+        assert!(!library.part(&pack.id).exists());
     }
 
     #[test]
     fn the_catalogue_makes_sense() {
         for (i, p) in packs().iter().enumerate() {
-            assert!(p.id.bytes().all(|b| b.is_ascii_lowercase() || b == b'-') && packs()[..i].iter().all(|o| o.id != p.id), "{}", p.id);
+            assert!(p.id != OWN && p.id.bytes().all(|b| b.is_ascii_lowercase() || b == b'-') && packs()[..i].iter().all(|o| o.id != p.id), "{}", p.id);
             assert!(p.version.len() == 40 && p.digest.len() == 64 && p.download > 0 && p.size > 0 && !p.programs.is_empty(), "{}", p.id);
             assert_eq!(program_name(&format!("library:/{}/{}", p.id, p.programs[0].0)), Some(p.programs[0].1.as_str()));
             assert!(!p.licence.is_empty() && !p.credit.is_empty(), "{}", p.id);

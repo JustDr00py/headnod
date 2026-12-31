@@ -72,7 +72,8 @@ export const GUIDE: Chapter[] = [
         'Headnod plays SFZ, SF2 and SF3 files. In **Folders**, a SoundFont opens like a folder with its instruments inside.',
         'A row that plays an instrument has a bar below the beat. **Steps play** sets which key the squares hit, and for a SoundFont, **Instrument** changes to another one.',
         'Use **Notes** to play melodies with it.',
-        'Instruments stay where they are on your disk. If you move or delete the file, projects cannot find it.',
+        'To keep your own in the library, open **Get more…** and then **Yours**. **Add file…** takes a ZIP or TAR.GZ archive or a SoundFont, **Add folder…** a folder, and **Add link** a web address, such as a page on GitHub. You can also drop an archive or a folder on the window.',
+        'Instruments that you use from **Folders** stay where they are on your disk. If you move or delete the file, projects cannot find it.',
       ] },
       { title: 'Plugins', lines: [
         'Headnod can use CLAP plugins made by others. Put their files in a folder called .clap in your home folder, then press **Look again** under **Plugins** in **Sounds**.',

@@ -1,6 +1,8 @@
 //! Plays CLAP plugins. Each runs in a process of its own, so that one that crashes or hangs cannot
 //! take the app with it. Sound passes through shared memory without any delay.
 mod catalogue;
+#[cfg(target_os = "linux")]
+pub mod guard;
 mod runner;
 mod shared;
 

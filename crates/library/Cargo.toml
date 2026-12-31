@@ -12,6 +12,7 @@ sha2 = "0.10"
 flate2 = "1"
 tar = { version = "0.4", default-features = false }
 ureq = { version = "3.6", default-features = false, features = ["rustls"] }
+zip = { version = "9.10.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [dev-dependencies]
 tempfile = "3"

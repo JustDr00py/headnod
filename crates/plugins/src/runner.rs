@@ -40,6 +40,7 @@ fn thread() -> i32 {
 
 pub fn run() -> ! {
     MAIN_THREAD.store(thread(), Relaxed);
+    crate::guard::ready();
     // SAFETY: the app opened both for this process, and nothing else uses them.
     let mut socket = unsafe { UnixStream::from_raw_fd(SOCKET) };
     let Ok(memory) = Memory::map(MEMORY) else { std::process::exit(1) };
@@ -481,6 +482,8 @@ unsafe extern "C" fn take_event(_: *const clap_output_events, _: *const clap_eve
 impl Audio {
     fn run(mut self) {
         AUDIO_THREAD.store(thread(), Relaxed);
+        // The app makes it real-time once it knows its number.
+        crate::guard::watch(thread());
         self.memory.thread.store(thread() as u32, Relaxed);
         // SAFETY: active, and this is the audio thread.
         let started = unsafe { (*self.plugin).start_processing.is_none_or(|f| f(self.plugin)) };

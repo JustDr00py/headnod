@@ -1,6 +1,6 @@
 //! Reads audio files of any supported format.
 use crate::demo::read_built_in;
-use crate::{BUILT_IN, Error, LIBRARY, read_wav};
+use crate::{BUILT_IN, Error, LIBRARY, on_disk, read_wav};
 use dsp::Sample;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -23,6 +23,7 @@ pub fn read_audio(path: &Path) -> Result<Sample, Error> {
     if let Some(name) = inside.and_then(|n| n.strip_prefix('/')) {
         return read_built_in(name);
     }
+    let path = &on_disk(path);
     if ending(path) == "wav" {
         return read_wav(path);
     }

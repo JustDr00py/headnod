@@ -159,6 +159,11 @@ fn main() -> Result<(), Box<dyn Error>> {
             }
             let p = project::demo(&mut bank)?;
             let (mut control, output) = device::open(rest.get(2).copied(), buffer, 0.0)?;
+            let before = std::time::Instant::now();
+            while !output.health.realtime.load(Relaxed) && before.elapsed() < Duration::from_secs(1) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            println!("real-time priority: {}", output.health.realtime.load(Relaxed));
             control.set_plan(Plan::compile(&p, Scene::Pattern(1), &bank).ok_or("no pattern")?)?;
             control.play()?;
             std::thread::sleep(Duration::from_secs(seconds));

@@ -272,6 +272,10 @@ fn library_instruments_are_found_wherever_the_library_is() {
     wav(&dir.path().join("kit/hit.wav"), &[1.0; 10]);
     std::fs::write(dir.path().join("kit/Kit.sfz"), "<region> sample=hit.wav key=36").unwrap();
     project::set_library(dir.path().into());
+    // Plain sounds in the library are found as well.
+    let hit = dsp::Sample { rate: 48_000, frames: vec![[0.5, 0.5]; 9] };
+    write_wav(&dir.path().join("hit.wav"), &hit).unwrap();
+    assert_eq!(read_audio(Path::new("library:/hit.wav")).unwrap(), hit);
     assert_eq!(project::read_instrument(Path::new("library:/kit/Kit.sfz")).unwrap().usual_key(), 36);
     assert!(project::read_instrument(Path::new("library:/other/Kit.sfz")).is_err());
 }

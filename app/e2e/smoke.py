@@ -1,9 +1,9 @@
 """Drives the real app through WebKitWebDriver: painting, velocity, undo, playback, patterns, crash recovery.
 
-Usage: python3 -I app/e2e/smoke.py [steps.png] [roll.png] [synth.png] [song.png] [audio.png] [effects.png] [recover.png] [versions.png] [palette.png] [shared.png] [record.png] [takes.png] [hear.png] [sound.png] [drop.png] [layer.png] [layers.png] [instrument.png] [library.png] [shelf.png] [kit.png] [eq.png] [punch.png] [part.png] [font.png] [guide.png] [plugins.png]
+Usage: python3 -I app/e2e/smoke.py [steps.png] [roll.png] [synth.png] [song.png] [audio.png] [effects.png] [recover.png] [versions.png] [palette.png] [shared.png] [record.png] [takes.png] [hear.png] [sound.png] [drop.png] [layer.png] [layers.png] [instrument.png] [library.png] [shelf.png] [kit.png] [eq.png] [punch.png] [part.png] [font.png] [guide.png] [plugins.png] [yours.png]
 (build the app first, the cli package for its demo project, and the example test_plugin of the plugins package; plays silently)
 """
-import base64, json, math, os, signal, struct, subprocess, shutil, sys, tempfile, time, urllib.request, wave
+import base64, json, math, os, signal, struct, subprocess, shutil, sys, tempfile, time, urllib.request, wave, zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -596,8 +596,14 @@ try:
     invoke("set_metronome", {"on": True})
     whole = comp()
     invoke("punch_in", {"clip": whole["id"], "from": 16 * 3840, "to": 17 * 3840, "nudge": 0})
-    # The lead-in and half of the part, then time to store it.
-    time.sleep(3)
+    # The lead-in takes a second. It is stored every two, so wait until some of the part is, or until
+    # it is over and in the project.
+    stored = lambda: max([p.stat().st_size / 8 / 48000 for p in Path(data).rglob("recording.raw")], default=0)
+    for _ in range(60):
+        time.sleep(0.1)
+        if stored() > 1.2 or here() != [[15, 2, 3, 2]]:
+            break
+    time.sleep(2.2 if stored() < 1.2 else 0.1)
     crash()
     start()
     js("[...document.querySelectorAll('dialog button')].find(b=>b.textContent==='Recover').click()")
@@ -881,10 +887,13 @@ try:
     invoke("edit", {"command": {"type": "setNotes", "pattern": 1, "channel": tone["id"], "notes": [{"start": 0, "length": 3840, "pitch": 57, "velocity": 0.5}]}, "gesture": False})
     place = next(i for i, t in enumerate(song()["mixer"]["tracks"]) if t["id"] == tone["track"])
     def loudness():
-        """The track's level from now on."""
+        """The track's level from now on. The app's own meters read it too, and each reading starts over."""
         invoke("transport")
-        time.sleep(0.4)
-        return invoke("transport")["tracks"][place]
+        most = 0
+        for _ in range(12):
+            time.sleep(0.04)
+            most = max(most, invoke("transport")["tracks"][place])
+        return most
     invoke("set_song", {"song": False})
     invoke("play")
     time.sleep(0.5)
@@ -961,7 +970,7 @@ try:
     check("the library lists instruments with their size and licence", [js("return document.querySelectorAll('.library li').length") > 10, "9 MB to download" in row("flute", "return r.textContent"), "CC BY 4.0" in row("flute", "return r.textContent")], [True, True, True])
     js("[...document.querySelectorAll('.library .chips button')].find((b)=>b.textContent==='Wind').click()")
     time.sleep(0.2)
-    check("they can be narrowed down by kind", js("return [...document.querySelectorAll('.library li b')].map((b)=>b.textContent)"), ["Solo saxophones", "Bear Sax", "Ixox Flute"])
+    check("they can be narrowed down by kind", js("return [...document.querySelectorAll('.library li b')].map((b)=>b.textContent)"), ["Solo saxophones", "Bear Sax", "Ixox Flute", "Ocarina"])
     row("saxophones", "r.querySelector('button').click()")
     wait_for(lambda: (packs()["saxophones"]["received"] or 0) > 0, 20)
     if len(sys.argv) > 19:
@@ -994,7 +1003,37 @@ try:
     check("removing one in use says so", [packs()["flute"]["installed"], "This project plays it" in row("flute", "return r.textContent")], [True, True])
     row("flute", "r.querySelector('button').click()")
     check("it is removed on the second press", [wait_for(lambda: not packs()["flute"]["installed"], 5), os.path.exists(f"{data}/library/flute")], [True, False])
-    js("document.querySelector('.library footer button').click()")
+    js("[...document.querySelectorAll('.library .chips button')].at(-1).click()")
+    time.sleep(0.3)
+    with zipfile.ZipFile(f"{folder}/Dusty Kit.zip", "w") as z:
+        z.write(f"{folder}/clicks.wav", "Dusty/Samples/hit.wav")
+        z.writestr("Dusty/Dusty.sfz", "<region> sample=Samples/hit.wav key=60")
+        z.writestr("Dusty/setup.sh", "bad")
+    check("your own archive can be added", invoke("add_own", {"path": f"{folder}/Dusty Kit.zip"}), "Dusty Kit")
+    check("only the sounds in it are kept", sorted(str(p.relative_to(f"{data}/library/own")) for p in Path(f"{data}/library/own").rglob("*") if p.is_file()), ["Dusty Kit/Dusty.sfz", "Dusty Kit/Samples/hit.wav"])
+    js("const i=document.querySelector('.library input');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(i,'https://github.com/freepats/ukulele1');i.dispatchEvent(new Event('input',{bubbles:true}))")
+    click("Add link")
+    check("so can a page on GitHub", wait_for(lambda: js("return [!!document.querySelector('dialog'),...[...document.querySelectorAll('.browser [data-file]')].map((b)=>b.dataset.file.split(' ')[0])]") == [False, "Ukulele"]), True)
+    js("document.querySelector('.browser header>button').click()")
+    time.sleep(0.4)
+    js("[...document.querySelectorAll('.library .chips button')].at(-1).click()")
+    wait_for(lambda: js("return document.querySelectorAll('[data-own]').length") == 2, 5)
+    check("both are listed", js("return [...document.querySelectorAll('[data-own] b')].map((b)=>b.textContent)"), ["Dusty Kit", "ukulele1"])
+    if len(sys.argv) > 28:
+        Path(sys.argv[28]).write_bytes(base64.b64decode(call("GET", f"/session/{session}/screenshot")))
+    click("Show Dusty Kit")
+    time.sleep(0.6)
+    js("document.querySelector('.browser [aria-label=\"Add Dusty.sfz\"]').click()")
+    check("it plays from the library", [wait_for(lambda: "Dusty" in str(song()["channels"][-1].get("instrument")), 5), (song()["channels"][-1].get("instrument") or {}).get("path")], [True, "library:/own/Dusty Kit/Dusty.sfz"])
+    js("[...document.querySelectorAll('.browser li button')].find((b)=>b.textContent.includes('Samples')).click()")
+    time.sleep(0.4)
+    js("document.querySelector('.browser [aria-label=\"Add hit.wav\"]').click()")
+    check("and so do plain sounds in it", wait_for(lambda: "hit" in str(song()["channels"][-1].get("sample")), 5), True)
+    invoke("undo")
+    invoke("undo")
+    for name in ["Dusty Kit", "ukulele1"]:
+        invoke("remove_own", {"name": name})
+    check("they can be removed", invoke("own_sounds")["own"], [])
     invoke("undo")
     check("adding from the library can be undone", song() == whole, True)
     js("[...document.querySelectorAll('.browser [role=tab]')][1].click()")

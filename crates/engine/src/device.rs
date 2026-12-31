@@ -3,7 +3,7 @@ use crate::record::{self, now};
 use crate::renderer::{Controller, new};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{BufferSize, ErrorKind, StreamConfig};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
@@ -14,7 +14,11 @@ pub struct Health {
     /// Longest callback, as a percentage of the time available for it.
     pub worst_load: AtomicU32,
     pub largest_buffer: AtomicU32,
-    /// The system refused to raise the audio thread's priority, so dropouts are more likely.
+    /// The audio thread comes before all ordinary programs.
+    pub realtime: AtomicBool,
+    /// How often that was given up for a while, because the thread worked without a rest.
+    pub calmed: AtomicU32,
+    /// The system refused to raise the audio thread's priority at all, so dropouts are more likely.
     pub low_priority: AtomicBool,
     pub other_errors: AtomicU32,
 }
@@ -122,20 +126,38 @@ pub fn open(id: Option<&str>, buffer: u32, volume: f32) -> Result<(Controller, O
         None,
     )?;
     stream.play()?;
-    let h = health.clone();
+    let h = Arc::downgrade(&health);
     // Asking can block, so neither the audio thread nor the caller does it.
-    std::thread::spawn(move || {
-        for _ in 0..200 {
-            std::thread::sleep(Duration::from_millis(10));
-            let id = thread.load(Relaxed);
-            if id != 0 {
-                h.low_priority.store(priority::raise(std::process::id() as u64, id).is_err(), Relaxed);
-                return;
-            }
-        }
-        h.low_priority.store(true, Relaxed);
-    });
+    std::thread::spawn(move || look_after(&h, &thread));
     Ok((controller, Output { _stream: stream, rate, health }))
+}
+
+/// How long to wait before a thread that worked without a rest is real-time again.
+const REST: Duration = Duration::from_secs(10);
+
+/// Gives the audio thread its priority, for as long as the output is open.
+fn look_after(health: &Weak<Health>, thread: &AtomicU64) {
+    priority::ready();
+    let mut due = Some(Instant::now());
+    while let Some(h) = health.upgrade() {
+        let id = thread.load(Relaxed);
+        if priority::calmed() {
+            h.realtime.store(false, Relaxed);
+            h.calmed.fetch_add(1, Relaxed);
+            due = Some(Instant::now() + REST);
+        }
+        if id != 0 && due.is_some_and(|d| d <= Instant::now()) {
+            due = None;
+            // The lesser one stays when the other has to be given up.
+            let process = std::process::id() as u64;
+            let high = priority::high(process, id).is_ok();
+            let realtime = priority::watch(id) && priority::realtime(process, id).is_ok();
+            h.low_priority.store(!high && !realtime, Relaxed);
+            h.realtime.store(realtime, Relaxed);
+        }
+        drop(h);
+        std::thread::sleep(Duration::from_millis(if id == 0 { 10 } else { 250 }));
+    }
 }
 
 /// Tells PipeWire's ALSA layer which output to use. It takes that from ALSA's configuration, so this
@@ -199,25 +221,51 @@ mod route {
 pub(crate) mod priority {
     use std::time::Duration;
 
+    use dbus::arg::AppendAll;
+    pub use plugins::guard::{calmed, ready};
+
+    type Reply = Result<(), Box<dyn std::error::Error>>;
+
     const NICE: i32 = -15;
+    /// Below PipeWire, which everything depends on.
+    const LEVEL: u32 = 10;
 
     pub fn current_thread() -> u64 {
         // SAFETY: gettid has no preconditions and cannot fail.
         unsafe { libc::gettid() as u64 }
     }
 
-    /// The thread may belong to another process of the same user.
-    pub fn raise(process: u64, thread: u64) -> Result<(), dbus::Error> {
+    pub fn watch(thread: u64) -> bool {
+        plugins::guard::watch(thread as i32)
+    }
+
+    /// Puts a thread before most others. It may belong to another process of the same user.
+    pub fn high(process: u64, thread: u64) -> Reply {
+        ask("MakeThreadHighPriorityWithPID", (process, thread, NICE))
+    }
+
+    /// Puts a thread before all ordinary ones. Its process has to be ready for that.
+    pub fn realtime(process: u64, thread: u64) -> Reply {
+        plugins::guard::limit(process as i32)?;
+        ask("MakeThreadRealtimeWithPID", (process, thread, LEVEL))
+    }
+
+    /// The better of the two that the system allows. It allows only a number of requests at a time.
+    pub fn raise(process: u64, thread: u64) -> Reply {
+        realtime(process, thread).or_else(|_| high(process, thread))
+    }
+
+    fn ask(method: &str, what: impl AppendAll) -> Reply {
         // A sandbox numbers threads differently, so there the desktop has to pass the request on.
         if std::path::Path::new("/.flatpak-info").exists() {
             let bus = dbus::blocking::Connection::new_session()?;
             let portal = bus.with_proxy("org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop", Duration::from_secs(2));
-            return portal.method_call("org.freedesktop.portal.Realtime", "MakeThreadHighPriorityWithPID", (process, thread, NICE));
+            return Ok(portal.method_call("org.freedesktop.portal.Realtime", method, what)?);
         }
         let bus = dbus::blocking::Connection::new_system()?;
         let name = "org.freedesktop.RealtimeKit1";
         let kit = bus.with_proxy(name, "/org/freedesktop/RealtimeKit1", Duration::from_secs(2));
-        kit.method_call(name, "MakeThreadHighPriorityWithPID", (process, thread, NICE))
+        Ok(kit.method_call(name, method, what)?)
     }
 }
 
@@ -228,5 +276,14 @@ pub(crate) mod priority {
     }
     pub fn raise(_: u64, _: u64) -> Result<(), ()> {
         Err(())
+    }
+    pub use self::raise as high;
+    pub use self::raise as realtime;
+    pub fn ready() {}
+    pub fn watch(_: u64) -> bool {
+        false
+    }
+    pub fn calmed() -> bool {
+        false
     }
 }

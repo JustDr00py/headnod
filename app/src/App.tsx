@@ -19,7 +19,7 @@ import { Roll } from './Roll'
 import { recordPressed, usePunchOut } from './RecordBar'
 import { Recover, Versions } from './Safety'
 import { EqPanel } from './EqPanel'
-import { Library } from './Library'
+import { addOwn, Library } from './Library'
 import { SoundSettings } from './SoundSettings'
 import { Sequencer } from './Sequencer'
 import { BAR } from './song'
@@ -158,7 +158,13 @@ export function App() {
       const { x, y } = p.position
       if (p.type !== 'drop') return void dragOver(x, y)
       const sounds = p.paths.filter((f) => /\.(wav|flac|ogg|mp3|aiff?|aifc|sfz|sf[23])$/i.test(f))
-      if (!sounds.length) {
+      // An archive, or something without an ending, which is probably a folder.
+      const pack = p.paths.find((f) => /\.(zip|tgz|tar\.gz)$/i.test(f) || !/\.[a-z][a-z0-9]{0,4}$/i.test(f))
+      if (!sounds.length && pack) {
+        dragLeave()
+        useStore.setState({ error: null, info: `Adding ${pack.split('/').pop()} to your library…` })
+        void addOwn({ path: pack }).then((done) => useStore.setState({ info: done ? 'Added to your library. Drag its sounds onto the beat, or press +.' : null }))
+      } else if (!sounds.length) {
         dragLeave()
         useStore.setState({ error: 'Only sound files (WAV, FLAC, OGG, MP3, AIFF) and instruments (SFZ, SF2, SF3) can be added.' })
       } else if (!dropSounds(sounds, x, y)) useStore.setState({ info: 'Drop sounds on the beat, or on a lane in the song.' })

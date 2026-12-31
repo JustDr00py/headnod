@@ -312,6 +312,9 @@ dialog p.problem { color: var(--coral); }
 .browser header > button { flex: 1; }
 .browser .tabs button { flex: 1; padding: 4px 6px; }
 dialog.library { width: min(760px, 94vw); height: 80vh; }
+.library form { display: flex; gap: 6px; }
+.library form input { flex: 1; min-width: 0; }
+.library .adding { display: flex; align-items: center; gap: 10px; }
 .library .chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .library .chips button[aria-pressed=true] { background: var(--mint); color: var(--base); }
 .library ul { flex: 1; }

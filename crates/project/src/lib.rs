@@ -50,7 +50,7 @@ pub fn set_library(folder: PathBuf) {
 }
 
 /// Where an instrument's file is, for example for `library:/flute/Ixox Flute.sfz`.
-fn on_disk(path: &Path) -> PathBuf {
+pub fn on_disk(path: &Path) -> PathBuf {
     match (path.to_str().and_then(|p| p.strip_prefix(LIBRARY)), LIBRARY_FOLDER.get()) {
         (Some(inside), Some(folder)) => folder.join(inside.trim_start_matches('/')),
         _ => path.into(),

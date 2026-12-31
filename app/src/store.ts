@@ -58,6 +58,8 @@ export interface Pack {
   id: string; title: string; about: string; group: string; download: number; size: number; licence: string; credit: string
   installed: boolean; /** Bytes so far, while downloading. */ received: number | null; error: string | null; /** Whether this project plays it. */ used: boolean
 }
+/** Something the user added to the library. */
+export interface Own { name: string; size: number; instruments: number; sounds: number; used: boolean }
 /** How the backend names the Sound Library when browsing. */
 export const LIBRARY = 'library:'
 

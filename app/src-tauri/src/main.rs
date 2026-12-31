@@ -2,7 +2,7 @@
 mod export;
 mod session;
 
-use ::library::{Library, Pack, Progress};
+use ::library::{Library, OWN, Own, Pack, Progress};
 use engine::device;
 use engine::midi::{self, MidiNote};
 use engine::record::{self, Input, Side};
@@ -301,6 +301,14 @@ fn list(shelf: &Shelf, path: PathBuf) -> Reply<Listing> {
         if inside.trim_matches('/') == project::BUILT_IN {
             return Ok(Listing { path, parent: Some(project::LIBRARY.into()), folders: vec![], files: project::built_in(), labels });
         }
+        // What the user added is shown as the folders it is made of.
+        if inside.trim_matches('/').starts_with(&format!("{OWN}/")) && project::on_disk(&path).is_dir() {
+            let top = inside.trim_matches('/').matches('/').count() == 1;
+            let parent = if top { Some(project::LIBRARY.into()) } else { path.parent().map(Into::into) };
+            let mut l = folder(path.clone())?;
+            l.parent = parent;
+            return Ok(l);
+        }
         // One that was removed shows the rest of the library instead.
         return Ok(match ::library::pack(inside.trim_matches('/')).filter(there) {
             Some(p) => {
@@ -310,11 +318,21 @@ fn list(shelf: &Shelf, path: PathBuf) -> Reply<Listing> {
             None => {
                 let ours = named((&project::BUILT_IN.into(), &"Built-in sounds".into()));
                 let packs = ::library::packs().iter().filter(there).map(|p| named((&p.id, &p.title)));
-                let folders = std::iter::once(ours).chain(packs).collect();
+                let mut folders: Vec<String> = std::iter::once(ours).chain(packs).collect();
+                for own in shelf.library.iter().flat_map(|l| l.own()) {
+                    let key = format!("{OWN}/{}", own.name);
+                    labels.insert(key.clone(), own.name);
+                    folders.push(key);
+                }
                 Listing { path: project::LIBRARY.into(), parent: None, folders, files: vec![], labels }
             }
         });
     }
+    folder(path)
+}
+
+/// Lists a folder of files, or the instruments in a SoundFont.
+fn folder(path: PathBuf) -> Reply<Listing> {
     let parent = path.parent().map(Into::into);
     // A SoundFont is like a folder of instruments.
     if project::soundfont(&path).as_deref() == Some(&path) {
@@ -323,7 +341,7 @@ fn list(shelf: &Shelf, path: PathBuf) -> Reply<Listing> {
         return Ok(Listing { path, parent, folders: vec![], files, labels: programs.into_iter().map(|p| (p.id, p.name)).collect() });
     }
     let (mut folders, mut files) = (vec![], vec![]);
-    for entry in std::fs::read_dir(&path).map_err(text)?.flatten() {
+    for entry in std::fs::read_dir(project::on_disk(&path)).map_err(text)?.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
         if name.starts_with('.') {
             continue;
@@ -355,6 +373,8 @@ struct Shelf {
     jobs: Mutex<HashMap<&'static str, Arc<Progress>>>,
     /// Why the last download of a pack failed.
     failed: Mutex<HashMap<&'static str, String>>,
+    /// Something that the user is adding, one at a time.
+    adding: Mutex<Option<Arc<Progress>>>,
 }
 
 #[derive(Serialize)]
@@ -391,6 +411,101 @@ fn library(s: Shared, shelf: State<Shelf>) -> Vec<PackInfo> {
     }).collect()
 }
 
+/// Loads what the open project was missing from a place that was just filled.
+fn find_lost(app: &AppHandle, place: &str) {
+    let s: Shared = app.state();
+    let lost = lock(&s).lost_from(place);
+    for path in &lost {
+        if let Err(e) = load_instrument(&s, path) {
+            eprintln!("{} was not loaded: {e}", path.display());
+        }
+    }
+    if !lost.is_empty() {
+        lock(&s).found_instruments();
+        let _ = app.emit("changed", ());
+    }
+}
+
+#[derive(Serialize)]
+struct OwnInfo {
+    #[serde(flatten)]
+    own: Own,
+    used: bool,
+}
+
+#[derive(Serialize)]
+struct Added {
+    own: Vec<OwnInfo>,
+    /// Bytes downloaded so far, while something is being added.
+    received: Option<u64>,
+}
+
+/// What the user added to the library.
+#[tauri::command]
+async fn own_sounds(s: Shared<'_>, shelf: State<'_, Shelf>) -> Reply<Added> {
+    // Looking through the folders comes before the lock.
+    let own = shelf.library.as_ref().map(|l| l.own()).unwrap_or_default();
+    let s = lock(&s);
+    let own = own.into_iter().map(|own| OwnInfo { used: s.plays_from(&format!("{}/{OWN}/{}/", project::LIBRARY, own.name)), own }).collect();
+    let received = shelf.adding.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|p| p.received());
+    Ok(Added { own, received })
+}
+
+/// Adds sounds from a file, a folder or a link, and returns their name when they are there.
+#[tauri::command]
+async fn add_own(app: AppHandle, shelf: State<'_, Shelf>, path: Option<PathBuf>, link: Option<String>) -> Reply<Option<String>> {
+    let Some(library) = &shelf.library else { return Ok(None) };
+    let progress = Arc::new(Progress::default());
+    {
+        let mut adding = shelf.adding.lock().unwrap_or_else(|e| e.into_inner());
+        if adding.is_some() {
+            return Err("Something else is being added. Wait until that is done.".into());
+        }
+        *adding = Some(progress.clone());
+    }
+    let result = match (path, link) {
+        (Some(path), _) => library.add(&path, &progress).map(Some),
+        (_, Some(link)) => library.add_link(&link, &progress).map(Some),
+        _ => Ok(None),
+    };
+    *shelf.adding.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    let result = match result {
+        Err(::library::Error::Cancelled) => Ok(None),
+        result => result.map_err(text),
+    };
+    if let Ok(Some(name)) = &result {
+        find_lost(&app, &format!("{}/{OWN}/{name}/", project::LIBRARY));
+    }
+    let _ = app.emit("library", None::<&str>);
+    result
+}
+
+/// Asks for a file or a folder to add.
+#[tauri::command]
+async fn pick_own(app: AppHandle, folder: bool) -> Reply<Option<PathBuf>> {
+    let dialog = app.dialog().file();
+    let picked = if folder {
+        dialog.set_title("Add a folder of sounds").blocking_pick_folder()
+    } else {
+        dialog.set_title("Add an archive or SoundFont").add_filter("ZIP, TAR.GZ and SoundFonts", &["zip", "gz", "tgz", "sf2", "sf3", "sfz"]).blocking_pick_file()
+    };
+    picked.map(|p| p.into_path().map_err(text)).transpose()
+}
+
+#[tauri::command]
+fn cancel_own(shelf: State<Shelf>) {
+    if let Some(p) = &*shelf.adding.lock().unwrap_or_else(|e| e.into_inner()) {
+        p.cancel();
+    }
+}
+
+#[tauri::command]
+async fn remove_own(app: AppHandle, shelf: State<'_, Shelf>, name: String) -> Reply<()> {
+    let result = shelf.library.as_ref().map_or(Ok(()), |l| l.remove_own(&name));
+    let _ = app.emit("library", None::<&str>);
+    result.map_err(text)
+}
+
 /// Starts a download. The `library` event tells when it ends.
 #[tauri::command]
 fn install_pack(app: AppHandle, shelf: State<Shelf>, id: String) -> Reply<()> {
@@ -408,18 +523,7 @@ fn install_pack(app: AppHandle, shelf: State<Shelf>, id: String) -> Reply<()> {
         let shelf: State<Shelf> = app.state();
         let result = shelf.library.as_ref().map_or(Ok(()), |l| l.install(pack, &progress));
         if result.is_ok() {
-            // The open project may have been waiting for it.
-            let s: Shared = app.state();
-            let lost = lock(&s).lost_from(&place_of(pack));
-            for path in &lost {
-                if let Err(e) = load_instrument(&s, path) {
-                    eprintln!("{} was not loaded: {e}", path.display());
-                }
-            }
-            if !lost.is_empty() {
-                lock(&s).found_instruments();
-                let _ = app.emit("changed", ());
-            }
+            find_lost(&app, &place_of(pack));
         }
         let installed = result.is_ok();
         if let Err(e) = result && !matches!(e, ::library::Error::Cancelled) {
@@ -861,7 +965,7 @@ fn main() {
             if let Some(folder) = &library {
                 project::set_library(folder.clone());
             }
-            app.manage(Shelf { library: library.map(Library::new), jobs: Mutex::default(), failed: Mutex::default() });
+            app.manage(Shelf { library: library.map(Library::new), jobs: Mutex::default(), failed: Mutex::default(), adding: Mutex::default() });
             let (mut session, arrivals) = Session::new(bench, bench || demo, sound_file.as_deref().map(Sound::load).unwrap_or_default())?;
             if let Some(path) = std::env::args_os().skip(1).find(|a| !a.to_string_lossy().starts_with('-')) {
                 session.open_first(path.into());
@@ -945,7 +1049,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             view, edit, end_gesture, undo, redo, select_pattern, play, stop, set_song, edit_pattern, seek, record, inputs, outputs, set_sound, set_input, set_hear, set_side, record_audio, punch_in, set_loop, set_metronome, set_tidy, focus_channel,
-            release_keys, key, transport, preview_channel, browse, library, install_pack, cancel_pack, remove_pack,
+            release_keys, key, transport, preview_channel, browse, library, install_pack, cancel_pack, remove_pack, own_sounds, add_own, pick_own, cancel_own, remove_own,
             pick_sample_folder, preview_file, add_file, replace_sound, instrument_info, add_layer, add_audio, waveform, effects, eq_curve, spectrum, plugins, find_plugins, plugin_info, plugin_text, restart_plugin, export, new_project, open_project, save_project, versions, save_version, restore_version,
             unsaved, recover, forget_unsaved, bench_done
         ])
