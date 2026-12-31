@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { call, type DeviceInfo, type Track, update, useStore, type View } from './store'
+import { call, type Clip, type DeviceInfo, type Track, update, useStore, type View } from './store'
 import { onTransport } from './transport'
 
 interface Settings { countIn: boolean; nudge: number; side: string }
@@ -24,6 +24,37 @@ export function recordPressed(view: View) {
   }
   const { countIn, nudge } = settings()
   void update('record_audio', { countIn, nudge: nudge / 1000 })
+}
+
+/** Records the looped part of an audio clip again. */
+export function punchPressed(clip: Clip) {
+  const { view } = useStore.getState()
+  if (!view) return
+  if (view.input === null) {
+    useStore.setState({ info: 'To record this part again, first choose an input next to "Record from".' })
+    document.querySelector<HTMLElement>('[aria-label="Audio input"]')?.focus()
+    return
+  }
+  const [from, to] = view.cycle ?? [0, 0]
+  if (from >= clip.start + clip.length || to <= clip.start) {
+    useStore.setState({ info: 'Mark the part to record again: drag along the bar numbers above the clip. Then press Re-record part.' })
+    return
+  }
+  void update('punch_in', { clip: clip.id, from, to, nudge: settings().nudge / 1000 })
+}
+
+/** Stops by itself a moment after the part has ended, so that its last sound is caught. */
+export function usePunchOut(punch: [number, number] | null, tempo: number) {
+  const end = punch && punch[1] + Math.max(960, 4.8 * tempo)
+  useEffect(() => {
+    if (end === null) return
+    let stopped = false
+    return onTransport((t) => {
+      if (stopped || t.position < end) return
+      stopped = true
+      void update('stop')
+    })
+  }, [end])
 }
 
 /** Chooses what to record, and shows how loud it is. */

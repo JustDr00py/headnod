@@ -30,7 +30,7 @@ delay skips that much of the sample's start. Audio clips ignore all of this.
   fill the clip; without it the sample plays once at recorded speed. Such channels have `timeline` set.
   A loop recording has `takes`: `count` takes of `seconds` each, one after another in the sample, and `parts`,
   each using one `take` (counted from 0) `from` a time in seconds until the next part. `offset` is then a time
-  within a take.
+  within a take. A part that was recorded again is a clip of its own with the old version as its first take.
 - `automation`: a `target` control and `points`. A point has a `tick` from the start of the clip and a `value`
   from 0 to 1 across the control's range, by ratio for times and frequencies. Values move in straight lines
   between points, and the control keeps the last one after the clip.

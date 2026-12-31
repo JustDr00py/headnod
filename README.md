@@ -9,6 +9,7 @@ song or each track, undo, save and open. Unsaved work survives a crash, and ever
 Ctrl+K finds any action by name.
 Audio recording into the song, with a count-in and automatic delay correction.
 Loop recording that keeps every pass as a take, and choosing the best parts of each.
+Re-recording just part of a take, with a bar of lead-in, keeping the old version too.
 A crash loses at most the last moments of a recording in progress.
 Hearing yourself while recording, plain or through any mixer track.
 A choice of sound output and buffer size.
@@ -19,7 +20,7 @@ SFZ instruments, and FLAC, OGG, MP3 and AIFF files as well as WAV.
 Layers: up to six sounds on one row, each with its own level, tuning and start time.
 An AppImage, which runs on most Linux systems without installing anything.
 A Flatpak, with sound, recording and MIDI keyboards working inside its sandbox.
-**Next:** punch recording.
+**Next:** a user guide.
 
 ## Build and run
 

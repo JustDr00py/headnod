@@ -74,6 +74,8 @@ pub enum Command {
     /// Uses one take of a loop recording between two ticks of the song.
     UseTake { clip: Id, take: u32, from: u32, to: u32 },
     /// Adds a flat line at the control's current value.
+    /// Puts takes in place of a stretch of an audio clip, on the same track and as loud.
+    PunchIn { clip: Id, from: u32, to: u32, name: String, sample: SampleRef, seconds: f64, offset: f64, takes: Takes },
     AddAutomation { target: Target, lane: Option<usize>, start: u32, length: u32 },
     /// Copies a clip to straight after it.
     RepeatClip { clip: Id },
@@ -448,6 +450,20 @@ impl Project {
                 *self = next;
             }
             UseTake { clip, take, from, to } => self.use_take(*clip, *take, *from, *to)?,
+            PunchIn { clip, from, to, name, sample, seconds, offset, takes } => {
+                let mut next = self.clone();
+                let old = next.cut_out(*clip, *from, *to)?;
+                let Content::Audio(was) = &old.content else { return Err(EditError::NotAudio) };
+                let like = next.channel(was.channel).cloned().ok_or(EditError::Missing("channel", was.channel))?;
+                let channel = next.timeline_channel(name, sample, like.track);
+                if let Some(c) = next.channels.iter_mut().find(|c| c.id == channel) {
+                    (c.shape, c.gain, c.pan, c.muted) = (like.shape, like.gain, like.pan, like.muted);
+                }
+                let audio = Audio { channel, seconds: *seconds, offset: *offset, fit: None, takes: Some(takes.clone()) };
+                next.place(Some(old.lane), old.start, old.length, Content::Audio(audio))?;
+                next.prune();
+                *self = next;
+            }
             AddAutomation { target, lane, start, length } => {
                 let value = target.to_position(self.control(target).ok_or(EditError::Range("control"))?);
                 let points = vec![Point { tick: 0, value }, Point { tick: (*length).max(1), value }];

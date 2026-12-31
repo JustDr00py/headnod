@@ -145,7 +145,7 @@ fn a_recording_in_progress_survives_a_crash() {
     let root = tempfile::tempdir().unwrap();
     let mut bank = Bank::default();
     let p = kit_project(&mut bank);
-    let about = |skip| Recording { rate: 1000, skip, start: 3840, pass: Some((7680, 4.0)) };
+    let about = |skip| Recording { rate: 1000, skip, start: 3840, pass: Some((7680, 4.0)), punch: Some((7, 3840, 7680)) };
     let sound = |from: usize, to: usize| (from..to).map(|i| [i as f32, -(i as f32)]).collect::<Vec<_>>();
     let (mut run, _) = Recovery::start(root.path()).unwrap();
     run.keep(&p, None, &bank).unwrap();
@@ -173,7 +173,7 @@ fn a_finished_recording_is_not_offered_again() {
     let p = kit_project(&mut bank);
     let (mut run, _) = Recovery::start(root.path()).unwrap();
     run.keep(&p, None, &bank).unwrap();
-    run.keep_recording(1, &Recording { rate: 1000, skip: 0, start: 0, pass: None }, &[[0.5; 2]; 100]).unwrap();
+    run.keep_recording(1, &Recording { rate: 1000, skip: 0, start: 0, pass: None, punch: None }, &[[0.5; 2]; 100]).unwrap();
     run.end_recording().unwrap();
     drop(run);
     let (_run, found) = Recovery::start(root.path()).unwrap();

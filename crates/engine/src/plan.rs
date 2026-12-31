@@ -507,6 +507,9 @@ fn plan_effect(project: &Project, e: &Effect, keys: &mut Vec<(usize, Vec<Frame>)
     PlanEffect { id: e.id, kind: e.kind, unit: EffectUnit::new(e.kind), now: target, target, level, on: e.on, key }
 }
 
+/// Ticks may be this far apart and still count as the same.
+const SAME: f64 = 1e-6;
+
 fn audio_clips(project: &Project, channels: &[PlanChannel], lane_on: impl Fn(&model::Clip) -> bool) -> Vec<PlanClip> {
     let mut clips = vec![];
     for c in &project.song.clips {
@@ -537,6 +540,19 @@ fn audio_clips(project: &Project, channels: &[PlanChannel], lane_on: impl Fn(&mo
         if let Some(n) = (i + 1..clips.len()).find(|&n| !clips[n].joined[0] && follows(&clips[n])) {
             clips[i].joined[1] = true;
             clips[n].joined[0] = true;
+        }
+    }
+    // Different audio that follows at once on the same track fades in as this fades out. One that
+    // starts with its sample keeps its attack instead, and there must be sound left to fade.
+    for i in 0..clips.len() {
+        let c = &clips[i];
+        let left = c.sample.frames.len() as f64 - c.frame_at(c.end);
+        let follows = |n: &PlanClip| {
+            (n.start - c.end).abs() < SAME && n.from > 0.0 && !n.joined[0] && n.target == c.target
+                && channels[n.channel].bus == channels[c.channel].bus
+        };
+        if !c.looped && !c.joined[1] && left > c.sample.rate as f64 * 0.01 && clips[i + 1..].iter().any(follows) {
+            clips[i].handover = true;
         }
     }
     clips

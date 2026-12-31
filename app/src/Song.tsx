@@ -2,7 +2,7 @@ import { type KeyboardEvent, type PointerEvent, useEffect, useLayoutEffect, useR
 import { allTargets, targetColor, targetName, targetText } from './controls'
 import { useDropZone } from './drop'
 import { useActions } from './palette'
-import { RecordBar } from './RecordBar'
+import { punchPressed, RecordBar } from './RecordBar'
 import { BAR, clipAt, clipNotes, HEAD, laneHeight, loopBetween, moveClip, partAt, passLength, refit, resizeClip, RULER, speedText, takeSpans, uses, valueAt, withPoint } from './song'
 import { call, type Clip, edit, type Point, type Project, STEP, update, useStore } from './store'
 import { Takes } from './Takes'
@@ -14,7 +14,7 @@ import { waveOf } from './waves'
 const GRIDS: Record<string, number> = { Bar: BAR, '1/2 bar': BAR / 2, Beat: BAR / 4, Step: STEP }
 type Drag = { kind: 'move' | 'resize' | 'point'; clip: Clip; tick: number; lane: number }
 
-export function Song({ project, pattern, bar, input, taking, cycle, hear }: { project: Project; pattern: number; bar: () => number; input: string | null; taking: number | null; cycle: [number, number] | null; hear: number | null }) {
+export function Song({ project, pattern, bar, input, taking, punch, cycle, hear }: { project: Project; pattern: number; bar: () => number; input: string | null; taking: number | null; punch: [number, number] | null; cycle: [number, number] | null; hear: number | null }) {
   const { lanes, clips } = project.song
   const { tempo } = project
   const view = useRef<HTMLDivElement>(null)
@@ -178,10 +178,15 @@ export function Song({ project, pattern, bar, input, taking, cycle, hear }: { pr
     }
     g.fillStyle = INK.coral
     if (taking !== null) {
+      const [from, to] = punch ?? [taking, Infinity]
       g.globalAlpha = 0.25
-      g.fillRect(x(taking), 0, Math.max(0, playhead.current - taking) * zoom, height)
+      g.fillRect(x(from), 0, Math.max(0, Math.min(to, playhead.current) - from) * zoom, height)
       g.globalAlpha = 1
-      if (cycle) g.fillText(`Take ${pass.current}`, x(taking) + 6, RULER + 14)
+      if (punch) {
+        g.fillRect(x(from) - 1, 0, 2, height)
+        g.fillRect(x(to) - 1, 0, 2, height)
+        g.fillText(playhead.current < from ? 'Get ready' : 'Recording', x(from) + 6, height - 10)
+      } else if (cycle) g.fillText(`Take ${pass.current}`, x(taking) + 6, RULER + 14)
     }
     g.fillRect(x(playhead.current), 0, 2, height)
   }
@@ -373,6 +378,7 @@ export function Song({ project, pattern, bar, input, taking, cycle, hear }: { pr
       { name: 'Remove clip', keys: 'Delete', run: () => remove(selected.id) },
     ] : []),
     ...(selected?.audio ? [{ name: 'Split clip at the playhead', run: () => split(selected, Math.round(playhead.current / STEP) * STEP) }] : []),
+    ...(selected?.audio && !selected.audio.fit && taking === null ? [{ name: 'Re-record the looped part of the clip', run: () => punchPressed(selected) }] : []),
     ...(selected?.pattern ? [{ name: 'Edit clip notes', run: () => void update('edit_pattern', { pattern: selected.pattern }) }] : []),
     ...(selected && shared > 1 ? [{ name: 'Make clip unique', run: () => void edit({ type: 'makeUnique', clip: selected.id }) }] : []),
     ...Object.keys(GRIDS).filter((n) => n !== grid).map((n) => ({ name: `Snap clips to: ${n}`, run: () => setGrid(n) })),
@@ -404,6 +410,8 @@ export function Song({ project, pattern, bar, input, taking, cycle, hear }: { pr
               .map((t) => <option key={t} value={t}>Fit to {t === BAR / 2 ? '½ bar' : t === BAR ? '1 bar' : `${t / BAR} bars`}</option>)}
           </select>}
           {selected.audio && <button title="Cut at the playhead (or Ctrl+click the clip)" onClick={() => split(selected, Math.round(playhead.current / STEP) * STEP)}>Split</button>}
+          {selected.audio && !selected.audio.fit && <button className="again" disabled={taking !== null} onClick={() => punchPressed(selected)}
+            title="Records the looped part of this clip again. It plays from a bar before and stops by itself, and the old version is kept as a take.">Re-record part</button>}
           <button title="Repeat straight after (Ctrl+D)" onClick={() => repeat(selected)}>Repeat clip</button>
           <button onClick={() => remove(selected.id)}>Remove clip</button>
           {selected.audio && <span className="hint">{speedText(selected.audio, tempo)}</span>}

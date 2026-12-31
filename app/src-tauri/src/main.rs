@@ -186,6 +186,11 @@ fn record_audio(s: Shared, count_in: bool, nudge: f64) -> Reply<View> {
 }
 
 #[tauri::command]
+fn punch_in(s: Shared, clip: Id, from: u32, to: u32, nudge: f64) -> Reply<View> {
+    lock(&s).punch_in(clip, from, to, nudge)
+}
+
+#[tauri::command]
 fn set_loop(s: Shared, range: Option<(u32, u32)>) -> Reply<View> {
     lock(&s).set_loop(range)
 }
@@ -824,7 +829,7 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
-            view, edit, end_gesture, undo, redo, select_pattern, play, stop, set_song, edit_pattern, seek, record, inputs, outputs, set_sound, set_input, set_hear, set_side, record_audio, set_loop, set_metronome, set_tidy, focus_channel,
+            view, edit, end_gesture, undo, redo, select_pattern, play, stop, set_song, edit_pattern, seek, record, inputs, outputs, set_sound, set_input, set_hear, set_side, record_audio, punch_in, set_loop, set_metronome, set_tidy, focus_channel,
             release_keys, key, transport, preview_channel, browse, library, install_pack, cancel_pack, remove_pack,
             pick_sample_folder, preview_file, add_file, replace_sound, instrument_info, add_layer, add_audio, waveform, effects, eq_curve, spectrum, export, new_project, open_project, save_project, versions, save_version, restore_version,
             unsaved, recover, forget_unsaved, bench_done

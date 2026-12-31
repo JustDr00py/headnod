@@ -1,7 +1,7 @@
 //! Copies that protect work: unsaved changes kept for after a crash, and earlier saved versions.
 use crate::{Bank, Error, parse, read_samples, write_atomic, write_samples};
 use dsp::Frame;
-use model::Project;
+use model::{Id, Project};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Seek, SeekFrom, Write};
@@ -43,6 +43,9 @@ pub struct Recording {
     pub start: u32,
     /// Length of the loop it was made over, in ticks and seconds.
     pub pass: Option<(u32, f64)>,
+    /// The clip that it replaces a part of, and from which tick to which.
+    #[serde(default)]
+    pub punch: Option<(Id, u32, u32)>,
 }
 
 /// Milliseconds since 1970.

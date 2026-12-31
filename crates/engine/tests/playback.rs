@@ -932,3 +932,25 @@ fn an_eq_can_be_watched_and_heard_without_allocating() {
     let [before, after, _] = look(Some(1));
     assert!((after - before).abs() < 0.3, "{before} {after}");
 }
+
+#[test]
+fn a_part_recorded_again_joins_without_a_dip_or_a_click() {
+    // The old sound, and a new version of its second beat with a little to spare on both sides.
+    let level = |frames, level| Arc::new(Sample { rate: RATE, frames: vec![[level; 2]; frames] });
+    let (old, new) = (level(96_000, 0.5), level(2 * 25_920, 0.8));
+    let find = |hash: &str| Some(if hash == "old" { old.clone() } else { new.clone() });
+    let mut p = Project::default();
+    let sample = |hash: &str| SampleRef { hash: hash.into(), name: hash.into() };
+    p.apply(&AddAudio { name: "old".into(), sample: sample("old"), seconds: 2.0, fit: None, lane: None, start: 0, length: BAR, track: None }).unwrap();
+    p.apply(&SetChannelGain { channel: p.channels[0].id, gain: 1.0 }).unwrap();
+    p.apply(&SetMasterGain { gain: 1.0 }).unwrap();
+    let takes = Takes { seconds: 0.54, count: 2, parts: vec![Part { from: 0.0, take: 1 }] };
+    p.apply(&PunchIn { clip: p.song.clips[0].id, from: PPQ, to: 2 * PPQ, name: "new".into(), sample: sample("new"), seconds: 1.08, offset: 0.02, takes }).unwrap();
+    let out = render_offline(Plan::compile(&p, Scene::Song, find).unwrap(), RATE, 1);
+    for (at, level) in [(12_000, 0.5), (36_000, 0.8), (60_000, 0.5)] {
+        assert!((out[at][0] - level).abs() < 1e-3, "{at}: {}", out[at][0]);
+    }
+    let jump = out[..90_000].windows(2).map(|w| (w[1][0] - w[0][0]).abs()).fold(0.0, f32::max);
+    assert!(jump < 0.01, "clicks by {jump}");
+    assert!(out[23_000..49_000].iter().all(|f| (0.499..0.801).contains(&f[0])), "dips or bumps");
+}

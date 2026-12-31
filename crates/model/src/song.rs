@@ -341,6 +341,25 @@ impl Project {
         Ok(())
     }
 
+    /// Takes a stretch out of an audio clip, leaving what is before and after it. Returns what was there.
+    pub fn cut_out(&mut self, id: Id, from: u32, to: u32) -> Result<Clip, EditError> {
+        let c = self.song.clips.iter().find(|c| c.id == id).ok_or(EditError::Missing("clip", id))?;
+        let (start, end) = (c.start, c.start + c.length);
+        if from < start || to > end || to < from.saturating_add(STEP) {
+            return Err(EditError::Range("part"));
+        }
+        if to < end {
+            self.split(id, to)?;
+        }
+        if from > start {
+            // The later half becomes the newest clip.
+            self.split(id, from)?;
+            return self.song.clips.pop().ok_or(EditError::Range("part"));
+        }
+        let at = self.song.clips.iter().position(|c| c.id == id).ok_or(EditError::Missing("clip", id))?;
+        Ok(self.song.clips.remove(at))
+    }
+
     /// Uses one take of a loop recording between two ticks of the song.
     pub(crate) fn use_take(&mut self, id: Id, take: u32, from: u32, to: u32) -> Result<(), EditError> {
         let tempo = self.tempo;

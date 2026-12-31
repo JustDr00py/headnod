@@ -13,7 +13,7 @@ import { Palette } from './Palette'
 import { type Action, numbered } from './palette'
 import { PRESETS } from './presets'
 import { Roll } from './Roll'
-import { recordPressed } from './RecordBar'
+import { recordPressed, usePunchOut } from './RecordBar'
 import { Recover, Versions } from './Safety'
 import { EqPanel } from './EqPanel'
 import { Library } from './Library'
@@ -125,6 +125,7 @@ export function App() {
     addEventListener('palette', open)
     return () => removeEventListener('palette', open)
   }, [])
+  usePunchOut(view?.punch ?? null, view?.project.tempo ?? 90)
   const found = view?.unsaved ?? 0
   useEffect(() => {
     if (!found) return setUnsaved([])
@@ -246,7 +247,7 @@ export function App() {
             {[...new Set([8, 16, 32, 64, pattern.steps])].sort((a, b) => a - b).map((n) => <option key={n} value={n}>{n} steps</option>)}
           </select>
         </div>
-        {tab === 'Song' && <Song project={project} pattern={pattern.id} bar={songBar} input={view.input} taking={view.taking} cycle={view.cycle} hear={view.hear} />}
+        {tab === 'Song' && <Song project={project} pattern={pattern.id} bar={songBar} input={view.input} taking={view.taking} punch={view.punch} cycle={view.cycle} hear={view.hear} />}
         {tab === 'Notes' && <Roll key={`${focused!.id}:${pattern.id}`} channels={beats} channel={focused!} pattern={pattern} onChannel={openNotes} onClose={() => setNotes(false)} />}
         {tab === 'Beat' && <>
           <Sequencer channels={beats} pattern={pattern} focus={view.focus} onOpenNotes={openNotes} onAddSynth={() => addSynth('Round bass')} />

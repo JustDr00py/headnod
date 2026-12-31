@@ -511,6 +511,41 @@ try:
     check("the loop plays on over the result", 15 <= invoke("transport")["position"] / 3840 < 17, True)
     click("Stop")
     check("stopping goes back to the start of the loop", invoke("transport")["position"] / 3840, 15)
+    # Record its second bar again. A bar lasts one second.
+    mouse([along(16.2), press_, along(16.5), along(16.8), lift])
+    check("a part can be marked", invoke("view")["cycle"], [16 * 3840, 17 * 3840])
+    whole = song()
+    click("Re-record part")
+    time.sleep(0.2)
+    now = [invoke("view"), invoke("transport")]
+    check("it leads in with the bar before", [now[0]["taking"] / 3840, now[0]["punch"], 15 <= now[1]["position"] / 3840 < 16], [15, [16 * 3840, 17 * 3840], True])
+    time.sleep(1.1)
+    if len(sys.argv) > 23:
+        Path(sys.argv[23]).write_bytes(base64.b64decode(call("GET", f"/session/{session}/screenshot")))
+    time.sleep(1.9)
+    check("it stops by itself", [invoke("view")["taking"], invoke("view")["cycle"]], [None, [16 * 3840, 17 * 3840]])
+    here = lambda: sorted([c["start"] / 3840, c["length"] / 3840, c["audio"]["takes"]["count"], c["audio"]["takes"]["parts"][-1]["take"]] for c in song()["song"]["clips"] if (c.get("audio") or {}).get("takes"))
+    check("only that part changes, and its old versions are kept", here(), [[15, 1, 3, 2], [16, 1, 4, 3]])
+    part = next(c for c in song()["song"]["clips"] if c["start"] == 16 * 3840)["audio"]
+    old = next(c for c in song()["song"]["clips"] if c["start"] == 15 * 3840)["audio"]
+    of = lambda a: next(c for c in song()["channels"] if c["id"] == a["channel"])
+    check("it stays on the same track", [of(part)["name"], of(part)["track"] == of(old)["track"], len(song()["mixer"]["tracks"]) == len(whole["mixer"]["tracks"])], ["Recording 2 part", True, True])
+    shape = invoke("waveform", {"hash": of(part)["sample"]["hash"]})["levels"]
+    each = len(shape) / part["seconds"]
+    begins = part["takes"]["seconds"] * 3
+    first = next(i for i in range(int(begins * each), len(shape)) if shape[i] > 0.05) / each - begins
+    check("the new part lines up with the beat", abs(first - part["offset"]) < 0.015, True)
+    print("     the part is late by", round((first - part["offset"]) * 1000, 1), "ms")
+    check("its versions are listed", js("return document.querySelectorAll('.takeNames button').length"), 4)
+    if len(sys.argv) > 24:
+        Path(sys.argv[24]).write_bytes(base64.b64decode(call("GET", f"/session/{session}/screenshot")))
+    click("Re-record part")
+    time.sleep(0.3)
+    click("Stop")
+    time.sleep(0.5)
+    check("stopping before the part changes nothing", here(), [[15, 1, 3, 2], [16, 1, 4, 3]])
+    click("Undo")
+    check("one undo brings the old part back", song() == whole, True)
     js("document.querySelector('button.loop').click()")
     time.sleep(0.3)
     check("the loop can be turned off", invoke("view")["cycle"], None)
@@ -551,6 +586,25 @@ try:
     time.sleep(0.3)
     js(delete)
     time.sleep(0.5)
+    # A crash while recording a part again.
+    invoke("set_input", {"id": f"pulseaudio:{sink}.monitor"})
+    invoke("set_metronome", {"on": True})
+    whole = comp()
+    invoke("punch_in", {"clip": whole["id"], "from": 16 * 3840, "to": 17 * 3840, "nudge": 0})
+    # The lead-in and half of the part, then time to store it.
+    time.sleep(3)
+    crash()
+    start()
+    js("[...document.querySelectorAll('dialog button')].find(b=>b.textContent==='Recover').click()")
+    time.sleep(1.5)
+    check("a part being recorded again is recovered in its place", here(), [[15, 1, 3, 2], [16, 1, 4, 3]])
+    crash()
+    start(beat)
+    js(delete)
+    time.sleep(0.3)
+    js(delete)
+    time.sleep(0.5)
+    check("discarding it leaves the saved recording alone", comp() == whole, True)
     # Hearing yourself. The microphone hears a click every quarter of a second.
     find("show song")
     invoke("set_input", {"id": f"pulseaudio:{sink}.monitor"})

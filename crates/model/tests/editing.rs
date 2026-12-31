@@ -491,3 +491,34 @@ fn steps_follow_the_key_of_an_instrument() {
     p.apply(&Command::AddInstrument { instrument: kit(36) }).unwrap();
     assert_eq!(p.channels[1].step_pitch(), 36);
 }
+
+#[test]
+fn a_part_of_a_clip_can_be_replaced() {
+    let mut p = takes();
+    let old = p.channels[0].clone();
+    p.apply(&Command::SetChannelGain { channel: old.id, gain: 0.4 }).unwrap();
+    let clip = p.song.clips[0].id;
+    let punch = |clip, from, to| Command::PunchIn {
+        clip, from, to, name: "part".into(), sample: SampleRef { hash: "p".into(), name: "part".into() }, seconds: 5.0, offset: 0.02,
+        takes: Takes { seconds: 1.04, count: 4, parts: vec![Part { from: 0.0, take: 3 }] },
+    };
+    let before = p.clone();
+    for (from, to) in [(0, 2 * BAR), (2 * BAR, 4 * BAR), (2 * BAR, 2 * BAR), (2 * BAR, BAR)] {
+        assert!(p.apply(&punch(clip, from, to)).is_err());
+        assert_eq!(p, before);
+    }
+    p.apply(&punch(clip, BAR + BAR / 2, 2 * BAR)).unwrap();
+    let mut spans: Vec<_> = p.song.clips.iter().map(|c| (c.start, c.length, sound(c).channel == old.id, c.lane)).collect();
+    spans.sort();
+    assert_eq!(spans, [(BAR, BAR / 2, true, 0), (BAR + BAR / 2, BAR / 2, false, 0), (2 * BAR, BAR, true, 0)]);
+    let new = p.channels.iter().find(|c| c.id != old.id).unwrap();
+    assert_eq!((new.gain, new.track, p.mixer.tracks.len()), (0.4, old.track, before.mixer.tracks.len()));
+    // It is the newest clip, so the app can find it.
+    let newest = p.song.clips.iter().max_by_key(|c| c.id).unwrap().clone();
+    assert_eq!(newest.start, BAR + BAR / 2);
+    // Replacing all of a clip keeps its mixer track.
+    let mut p = before;
+    p.apply(&punch(clip, BAR, 3 * BAR)).unwrap();
+    assert_eq!((p.song.clips.len(), p.channels.len(), p.channels[0].track), (1, 1, old.track));
+    assert!(p.mixer.tracks.iter().any(|t| Some(t.id) == old.track));
+}

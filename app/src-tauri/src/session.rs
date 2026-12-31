@@ -2,7 +2,7 @@ use dsp::instrument::Instrument;
 use engine::device::{self, Output};
 use engine::record::{Input, Side, skip_frames};
 use engine::{Controller, Plan, Scene};
-use model::{BAR, Command, History, Id, MAX_SONG, MAX_TAKES, Note, PPQ, Project, STEP, recorded_length, recorded_start};
+use model::{Audio, BAR, Command, Content, History, Id, MAX_SONG, MAX_TAKES, Note, PPQ, Part, Project, STEP, Takes, recorded_length, recorded_start};
 use project::{Bank, Recording, Unsaved, Version};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -72,7 +72,11 @@ struct Taking {
     nudge: f64,
     /// Length of the loop being recorded over, in ticks and seconds.
     pass: Option<(u32, f64)>,
+    /// The clip that a part is being recorded for, and from which tick to which.
+    punch: Option<Punch>,
 }
+
+type Punch = (Id, u32, u32);
 
 pub struct Session {
     pub history: History,
@@ -121,6 +125,8 @@ pub struct View {
     focus: Option<Id>,
     recording: bool,
     taking: Option<u32>,
+    /// The part being recorded again.
+    punch: Option<(u32, u32)>,
     cycle: Option<(u32, u32)>,
     input: Option<String>,
     hear: Option<Id>,
@@ -171,6 +177,59 @@ fn count_takes(seconds: f64, take_seconds: f64, beat: f64) -> (u32, u32) {
     let more = seconds - whole as f64 * take_seconds > beat;
     let count = (whole + more as u32).clamp(1, MAX_TAKES);
     (whole.clamp(1, count) - 1, count)
+}
+
+/// Sound kept on both sides of each version of a part, so that neighbours can fade into each other.
+const MARGIN: f64 = 0.02;
+
+/// Every version of a stretch of a clip one after another, then the new one, which is used as far as it
+/// goes. The stretch starts `at` seconds into the clip, and the new sound starts `lead` seconds before
+/// it. Returns `None` if the new sound does not reach it.
+fn add_version(old: &dsp::Sample, audio: &Audio, at: f64, length: f64, new: &dsp::Sample, lead: f64) -> Option<(dsp::Sample, f64, Takes)> {
+    let rate = new.rate as f64;
+    let margin = (MARGIN * rate).round() / rate;
+    let got = (new.frames.len() as f64 / rate - lead).min(length);
+    let count = audio.takes.as_ref().map_or(1, |t| t.count) + 1;
+    if got < 0.05 || count > MAX_TAKES {
+        return None;
+    }
+    let each = ((length + 2.0 * margin) * rate).round() as usize;
+    let seconds = each as f64 / rate;
+    // Where the stretch starts in the old sample, before its takes are counted.
+    let from = audio.offset + at - margin;
+    let mut frames = Vec::with_capacity(each * count as usize);
+    let mut copy = |s: &dsp::Sample, from: f64, until: f64| {
+        let mut first = from * s.rate as f64;
+        if s.rate == new.rate {
+            // Whole frames need no working out.
+            first = first.round();
+        }
+        let step = s.rate as f64 / rate;
+        frames.extend((0..each).map(|i| {
+            let position = first + i as f64 * step;
+            if position < 0.0 || position >= until * s.rate as f64 { [0.0; 2] } else { s.read(position) }
+        }));
+    };
+    for take in 0..count - 1 {
+        let (before, until) = audio.takes.as_ref().map_or((0.0, f64::INFINITY), |t| {
+            (take as f64 * t.seconds, (take + 1) as f64 * t.seconds + margin)
+        });
+        copy(old, before + from, until);
+    }
+    copy(new, lead - margin, f64::INFINITY);
+    let sample = dsp::Sample { rate: new.rate, frames };
+
+    let whole = vec![Part { from: 0.0, take: 0 }];
+    let used = audio.takes.as_ref().map_or(whole, |t| t.parts.clone());
+    let mut parts = vec![Part { from: 0.0, take: count - 1 }];
+    if got < length - 1e-3 {
+        // It stopped early, so the old sound carries on from there.
+        let end = margin + got;
+        let now = used.iter().rev().find(|p| p.from - from <= end).or(used.first())?;
+        parts.push(Part { from: end, take: now.take });
+        parts.extend(used.iter().map(|p| Part { from: p.from - from, take: p.take }).filter(|p| p.from > end && p.from < seconds));
+    }
+    Some((sample, margin, Takes { seconds, count, parts }))
 }
 
 fn file_name(path: &Path) -> String {
@@ -229,6 +288,7 @@ impl Session {
             focus: self.focus,
             recording: self.recording,
             taking: self.taking.as_ref().map(|t| t.start),
+            punch: self.taking.as_ref().and_then(|t| t.punch).map(|(_, from, to)| (from, to)),
             cycle: self.cycle,
             input: self.input.as_ref().map(|i| i.0.clone()),
             hear: self.hear,
@@ -251,6 +311,12 @@ impl Session {
     /// Sends the current project to the audio engine.
     fn refresh(&mut self) -> Result<View, String> {
         let p = self.history.project();
+        // The part being recorded again is silent meanwhile.
+        let mut without = None;
+        if let Some((clip, from, to)) = self.taking.as_ref().and_then(|t| t.punch) {
+            let mut p = p.clone();
+            without = p.cut_out(clip, from, to).is_ok().then_some(p);
+        }
         if p.pattern(self.pattern).is_none() {
             self.pattern = p.patterns.first().map_or(1, |p| p.id);
         }
@@ -260,7 +326,7 @@ impl Session {
         // The engine does the same when a track is gone.
         self.hear = self.hear.map(|t| if p.track(t).is_some_and(|t| !t.shared) { t } else { 0 });
         let scene = if self.song { Scene::Song } else { Scene::Pattern(self.pattern) };
-        if let (Some(plan), Some((c, _))) = (Plan::compile(p, scene, &self.bank), &mut self.output) {
+        if let (Some(plan), Some((c, _))) = (Plan::compile(without.as_ref().unwrap_or(p), scene, &self.bank), &mut self.output) {
             c.set_plan(plan).map_err(|e| e.to_string())?;
         }
         Ok(self.view())
@@ -481,12 +547,50 @@ impl Session {
         self.audio()?.record(start as f64, if count_in { BAR / PPQ } else { 0 }).map_err(|e| e.to_string())?;
         let beat = 60.0 / self.history.project().tempo;
         let pass = self.cycle.map(|(a, b)| (b - a, (b - a) as f64 / PPQ as f64 * beat));
-        self.taking = Some(Taking { id: self.revision, start, nudge: if nudge.is_finite() { nudge.clamp(-0.5, 0.5) } else { 0.0 }, pass });
+        self.taking = Some(Taking { id: self.revision, start, nudge: if nudge.is_finite() { nudge.clamp(-0.5, 0.5) } else { 0.0 }, pass, punch: None });
         Ok(self.view())
     }
 
+    /// Records a part of an audio clip again. The song plays from a bar before, with that part silent.
+    pub fn punch_in(&mut self, clip: Id, from: u32, to: u32, nudge: f64) -> Result<View, String> {
+        self.not_taking()?;
+        let p = self.history.project();
+        let c = p.song.clips.iter().find(|c| c.id == clip).ok_or("That clip is gone.")?;
+        let Content::Audio(audio) = &c.content else { return Err("Only audio clips can be recorded again.".into()) };
+        if audio.fit.is_some() {
+            return Err("Set the clip to its original speed first.".into());
+        }
+        let (start, end) = (c.start, c.start + c.length);
+        let (mut from, mut to) = (from.max(start), to.min(end));
+        if to < from.saturating_add(STEP) {
+            return Err("Mark a part of the clip first: drag along the bar numbers above it.".into());
+        }
+        // Leave no slivers.
+        if from < start + STEP { from = start }
+        if to + STEP > end { to = end }
+        self.set_song(true)?;
+        self.release_keys()?;
+        let status = self.audio()?.status.clone();
+        let (_, input) = self.input.as_ref().ok_or("Choose an audio input first.")?;
+        input.start(status);
+        let start = from.saturating_sub(BAR);
+        // At the start of the song there is nothing to lead in with, so clicks do.
+        let beats = if from < BAR { BAR / PPQ } else { 0 };
+        let nudge = if nudge.is_finite() { nudge.clamp(-0.5, 0.5) } else { 0.0 };
+        self.taking = Some(Taking { id: self.revision, start, nudge, pass: None, punch: Some((clip, from, to)) });
+        let view = self.refresh()?;
+        let audio = self.audio()?;
+        // The marked part is usually a loop, which must not repeat now.
+        audio.set_loop(None).and_then(|()| audio.record(start as f64, beats)).map_err(|e| e.to_string())?;
+        Ok(view)
+    }
+
     /// Puts a finished recording on the first lane with room.
-    fn finish_take(&mut self, Taking { start, nudge, pass, .. }: Taking) -> Result<View, String> {
+    fn finish_take(&mut self, Taking { start, nudge, pass, punch, .. }: Taking) -> Result<View, String> {
+        if punch.is_some() {
+            self.refresh()?;
+            self.send_loop()?;
+        }
         // Back to where it began, ready to be heard.
         self.seek(start as f64)?;
         let rate = self.rate();
@@ -497,11 +601,38 @@ impl Session {
         if sample.frames.iter().flatten().all(|x| x.abs() < 1e-4) {
             return Err("The recording was silent, so it was not added. Check the input, and that it is not muted.".into());
         }
-        self.place_recording(sample, start, pass)?;
+        match punch {
+            Some(punch) => self.place_punch(sample, start, punch)?,
+            None => self.place_recording(sample, start, pass)?,
+        };
         if lost {
             return Err("The recording was added, but the computer was too busy and part of the sound may be missing.".into());
         }
         Ok(self.view())
+    }
+
+    /// Adds a new version of a part of a clip to the ones it has, and uses it.
+    fn place_punch(&mut self, new: dsp::Sample, start: u32, (clip, from, to): Punch) -> Result<View, String> {
+        let p = self.history.project();
+        let rate = 60.0 / (p.tempo * PPQ as f64);
+        let c = p.song.clips.iter().find(|c| c.id == clip && c.start <= from && to <= c.start + c.length);
+        let audio = c.and_then(|c| match &c.content { Content::Audio(a) if a.fit.is_none() => Some((a.clone(), c.start)), _ => None });
+        let old = audio.and_then(|(a, at)| {
+            let channel = p.channel(a.channel)?;
+            Some((self.bank.get(&channel.sample.as_ref()?.hash)?, a, at, channel.name.clone()))
+        });
+        let Some((old, audio, at, name)) = old else {
+            // The clip was changed meanwhile. Keep what was recorded all the same.
+            return self.place_recording(new, start, None);
+        };
+        let lead = (from - start) as f64 * rate;
+        let Some((sample, offset, takes)) = add_version(&old, &audio, (from - at) as f64 * rate, (to - from) as f64 * rate, &new, lead) else {
+            return Ok(self.view());
+        };
+        let seconds = sample.frames.len() as f64 / sample.rate as f64;
+        let name = if name.ends_with(" part") { name } else { format!("{name} part") };
+        let sample = self.bank.add(&name, sample);
+        self.edit(Command::PunchIn { clip, from, to, name, sample, seconds, offset, takes }, false)
     }
 
     fn place_recording(&mut self, sample: dsp::Sample, start: u32, pass: Option<(u32, f64)>) -> Result<View, String> {
@@ -530,7 +661,7 @@ impl Session {
     pub fn recording(&self, stored: impl Fn(u64) -> usize) -> Option<(u64, Recording, Vec<dsp::Frame>)> {
         let (t, (_, input)) = (self.taking.as_ref()?, self.input.as_ref()?);
         let (frames, skip) = input.copy(stored(t.id), self.rate(), t.nudge)?;
-        Some((t.id, Recording { rate: input.rate(), skip, start: t.start, pass: t.pass }, frames))
+        Some((t.id, Recording { rate: input.rate(), skip, start: t.start, pass: t.pass, punch: t.punch }, frames))
     }
 
     /// Plays a channel, or just one of its layers, even if that is muted.
@@ -770,7 +901,10 @@ impl Session {
             let frames = skip_frames(work.sound().map_err(|e| failed(e.to_string()))?, r.skip);
             let sample = dsp::Sample { rate: r.rate, frames };
             if long_enough(&sample) {
-                self.place_recording(sample, r.start, r.pass).map_err(failed)?;
+                match r.punch {
+                    Some(punch) => self.place_punch(sample, r.start, punch),
+                    None => self.place_recording(sample, r.start, r.pass),
+                }.map_err(failed)?;
             }
         }
         self.take_unsaved(id)
@@ -808,6 +942,31 @@ mod tests {
         assert_eq!(count_takes(7.99, 4.0, 0.6), (1, 2));
         assert_eq!(count_takes(2.0, 4.0, 0.6), (0, 1));
         assert_eq!(count_takes(0.1, 4.0, 0.6), (0, 1));
+    }
+
+    #[test]
+    fn a_part_recorded_again_keeps_the_old_versions() {
+        let near = |a: f32, b: f32| (a - b).abs() < 1e-3;
+        // Ten seconds whose value is the time, at a lower rate than the new sound.
+        let old = dsp::Sample { rate: 500, frames: (0..5000).map(|i| [i as f32 / 500.0; 2]).collect() };
+        let audio = Audio { channel: 1, seconds: 10.0, offset: 1.0, fit: None, takes: None };
+        // The part is from 3 to 5 seconds of the old sound. The new one starts a second before it.
+        let new = |seconds: usize| dsp::Sample { rate: 1000, frames: (0..seconds * 1000).map(|i| [100.0 + i as f32 / 1000.0; 2]).collect() };
+        let (s, offset, t) = add_version(&old, &audio, 2.0, 2.0, &new(4), 1.0).unwrap();
+        assert_eq!((offset, t.seconds, t.count, t.parts.clone()), (0.02, 2.04, 2, vec![Part { from: 0.0, take: 1 }]));
+        assert_eq!((s.rate, s.frames.len()), (1000, 4080));
+        assert!(near(s.frames[20][0], 3.0) && near(s.frames[1020][0], 4.0) && near(s.frames[2040 + 20][0], 101.0));
+
+        // Again, stopping halfway: the version used before carries on.
+        let again = Audio { channel: 1, seconds: 4.08, offset, fit: None, takes: Some(t) };
+        let (s, offset, t) = add_version(&s, &again, 0.0, 2.0, &new(2), 1.0).unwrap();
+        assert_eq!((offset, t.seconds, t.count), (0.02, 2.04, 3));
+        assert_eq!(t.parts.iter().map(|p| p.take).collect::<Vec<_>>(), [2, 1]);
+        assert!((t.parts[1].from - 1.02).abs() < 1e-9);
+        assert!([(20, 3.0), (2060, 101.0), (4100, 101.0), (5000, 101.9)].iter().all(|(i, x)| near(s.frames[*i][0], *x)));
+
+        // Stopped before it began.
+        assert!(add_version(&old, &audio, 2.0, 2.0, &new(1), 1.0).is_none());
     }
 
     #[test]
