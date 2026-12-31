@@ -1,0 +1,79 @@
+import { allTargets, targetName } from './controls'
+import { setTyping } from './keys'
+import { type Action, localActions } from './palette'
+import { PRESETS } from './presets'
+import { call, edit, type Effect, ROOT_PITCH, setRack, type Target, togglePanel, update, useStore, type View } from './store'
+
+/** What only the app shell can do. */
+export interface Shell {
+  menu: Omit<Action, 'group'>[]
+  playing: boolean
+  toggle: () => void
+  show: (tab: string) => void
+  openNotes: (channel: number) => void
+  addSynth: (preset: string) => void
+  showAutomation: (target: Target) => void
+}
+
+/** Everything the app can do right now, for the command palette. */
+export function allActions(view: View, shell: Shell): Action[] {
+  const { project } = view
+  const { panels, typing, effects } = useStore.getState()
+  const pattern = project.patterns.find((p) => p.id === view.pattern)
+  const beats = project.channels.filter((c) => !c.timeline)
+  const all: Action[] = []
+  const add = (group: string, name: string, run: () => void, keys?: string) => void all.push({ group, name, run, keys })
+
+  all.push(...localActions())
+  add('Transport', shell.playing ? 'Stop' : 'Play', shell.toggle, 'Space')
+  add('Transport', view.recording ? 'Stop recording' : 'Record', () => update('record', { on: !view.recording }))
+  if (view.canUndo) add('Edit', 'Undo', () => update('undo'), 'Ctrl Z')
+  if (view.canRedo) add('Edit', 'Redo', () => update('redo'), 'Ctrl Shift Z')
+  for (const tab of ['Beat', 'Notes', 'Song']) if (tab !== 'Notes' || view.focus !== null) add('View', `Show ${tab}`, () => shell.show(tab))
+  add('View', `${panels.browser ? 'Hide' : 'Show'} sound browser`, () => togglePanel('browser'))
+  add('View', `${panels.mixer ? 'Hide' : 'Show'} mixer`, () => togglePanel('mixer'))
+  add('View', `${panels.synth ? 'Fold away' : 'Unfold'} synth settings`, () => togglePanel('synth'))
+  add('Transport', `${typing ? 'Stop playing' : 'Play'} notes with the computer keyboard`, () => setTyping(!typing))
+  add('Transport', `Turn ${view.tidy ? 'off' : 'on'} tidy timing for recording`, () => update('set_tidy', { tidy: !view.tidy }))
+  for (const m of shell.menu) all.push({ ...m, group: 'Project' })
+
+  if (pattern) {
+    add('Pattern', 'New pattern', () => edit({ type: 'addPattern', name: `Pattern ${project.patterns.length + 1}` }))
+    add('Pattern', `Duplicate ${pattern.name}`, () => edit({ type: 'duplicatePattern', pattern: pattern.id }))
+    if (project.patterns.length > 1) add('Pattern', `Delete ${pattern.name}`, () => edit({ type: 'removePattern', pattern: pattern.id }))
+    for (const steps of [8, 16, 32, 64]) if (steps !== pattern.steps) add('Pattern', `Set ${pattern.name} to ${steps} steps`, () => edit({ type: 'setPatternSteps', pattern: pattern.id, steps }))
+  }
+  for (const p of project.patterns) if (p !== pattern) add('Pattern', `Go to ${p.name}`, () => update('select_pattern', { pattern: p.id }))
+
+  for (const name of Object.keys(PRESETS)) add('Sound', `Add synth: ${name}`, () => shell.addSynth(name))
+  for (const c of beats) {
+    add('Sound', `Edit ${c.name} notes`, () => shell.openNotes(c.id))
+    add('Sound', `${c.muted ? 'Unmute' : 'Mute'} ${c.name} in the beat`, () => edit({ type: 'setChannelMuted', channel: c.id, muted: !c.muted }))
+    add('Sound', `Hear ${c.name}`, () => call('preview_channel', { channel: c.id, pitch: ROOT_PITCH }))
+    add('Sound', `Remove ${c.name}`, () => edit({ type: 'removeChannel', channel: c.id }))
+  }
+
+  const chain = (track: number | null, name: string, list: Effect[]) => {
+    add('Mixer', `Show ${name} effects`, () => setRack(track ?? 'master'))
+    for (const e of list) {
+      const label = effects.find((s) => s.kind === e.kind)?.label ?? e.kind
+      add('Mixer', `${e.on ? 'Bypass' : 'Turn on'} ${name} ${label}`, () => edit({ type: 'setEffectOn', effect: e.id, on: !e.on }))
+      add('Mixer', `Remove ${name} ${label}`, () => edit({ type: 'removeEffect', effect: e.id }))
+    }
+    for (const s of effects) add('Mixer', `Add ${s.label} to ${name}`, async () => {
+      await edit({ type: 'addEffect', track, kind: s.kind })
+      setRack(track ?? 'master')
+    })
+  }
+  for (const t of project.mixer.tracks) {
+    add('Mixer', `${t.muted ? 'Unmute' : 'Mute'} ${t.name} track`, () => edit({ type: 'setTrackMuted', track: t.id, muted: !t.muted }))
+    add('Mixer', `${t.solo ? 'Stop soloing' : 'Solo'} ${t.name} track`, () => edit({ type: 'setTrackSolo', track: t.id, solo: !t.solo }))
+    chain(t.id, t.name, t.effects)
+  }
+  chain(null, 'Master', project.mixer.effects)
+
+  add('Song', 'Add a lane', () => edit({ type: 'addLane' }))
+  project.song.lanes.forEach((l, lane) => add('Song', `${l.muted ? 'Unmute' : 'Mute'} ${l.name}`, () => edit({ type: 'setLaneMuted', lane, muted: !l.muted })))
+  for (const target of allTargets(project)) add('Song', `Automate ${targetName(project, target)}`, () => shell.showAutomation(target))
+  return all
+}

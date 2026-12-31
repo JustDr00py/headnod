@@ -210,3 +210,15 @@ dialog li span { font-size: 12px; color: var(--soft); }
 dialog form { display: flex; gap: 8px; }
 dialog form input { flex: 1; min-width: 0; }
 dialog footer { display: flex; justify-content: flex-end; gap: 8px; }
+
+/* Command palette */
+.find kbd { font: inherit; font-size: 11px; opacity: .7; }
+@media (max-width: 1100px) { .find { font-size: 0; gap: 0 !important; } .find kbd { display: none; } }
+dialog.palette { margin-top: 12vh; max-height: 62vh; padding: 10px; gap: 8px; }
+.palette input { padding: 10px 12px; font-size: 15px; }
+.palette ul { gap: 1px; }
+.palette li { padding: 6px 12px; gap: 12px; background: none; cursor: pointer; }
+.palette li[aria-selected=true] { background: var(--raised); }
+.palette li span { flex: 1; font-size: 13px; color: inherit; }
+.palette li kbd { font: inherit; font-size: 11px; color: var(--soft); }
+.palette p { padding: 8px 12px; }

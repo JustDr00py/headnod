@@ -1,6 +1,7 @@
 import { type KeyboardEvent, type PointerEvent, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { SoundDrop } from './Browser'
 import { allTargets, targetColor, targetName, targetText } from './controls'
+import { useActions } from './palette'
 import { BAR, clipAt, clipNotes, HEAD, laneHeight, moveClip, partAt, passLength, refit, resizeClip, RULER, speedText, uses, valueAt, withPoint } from './song'
 import { call, type Clip, edit, type Point, type Project, STEP, update, useStore } from './store'
 import { channelColor, INK, patternColor } from './theme'
@@ -287,6 +288,17 @@ export function Song({ project, pattern, bar }: { project: Project; pattern: num
     else return
     e.preventDefault()
   }
+
+  useActions('Clip', [
+    ...(selected ? [
+      { name: 'Repeat clip', keys: 'Ctrl D', run: () => repeat(selected) },
+      { name: 'Remove clip', keys: 'Delete', run: () => remove(selected.id) },
+    ] : []),
+    ...(selected?.audio ? [{ name: 'Split clip at the playhead', run: () => split(selected, Math.round(playhead.current / STEP) * STEP) }] : []),
+    ...(selected?.pattern ? [{ name: 'Edit clip notes', run: () => void update('edit_pattern', { pattern: selected.pattern }) }] : []),
+    ...(selected && shared > 1 ? [{ name: 'Make clip unique', run: () => void edit({ type: 'makeUnique', clip: selected.id }) }] : []),
+    ...Object.keys(GRIDS).filter((n) => n !== grid).map((n) => ({ name: `Snap clips to: ${n}`, run: () => setGrid(n) })),
+  ])
 
   return (
     <section className="song" aria-label="Song">

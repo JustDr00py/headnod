@@ -1,4 +1,5 @@
 import { type KeyboardEvent, type PointerEvent, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useActions } from './palette'
 import { type Edit, type Keys, keyOf, move, NOTE_NAMES, noteAt, pitchName, quantize, remove, repeat, resize, SCALES, setVelocity, STAMPS, stamp } from './roll'
 import { call, type Channel, edit, type Note, type Pattern, STEP } from './store'
 import { SynthPanel } from './SynthPanel'
@@ -334,6 +335,20 @@ export function Roll({ channels, channel, pattern, onChannel, onClose }: {
     e.preventDefault()
     action()
   }
+
+  useActions('Notes', [
+    ...(snap > 1 && notes.length ? [{ name: `Quantize ${keys.size ? 'selected' : 'all'} notes`, keys: 'Q', run: doQuantize }] : []),
+    ...(notes.length ? [
+      { name: `Repeat ${keys.size ? 'selected' : 'all'} notes`, keys: 'Ctrl D', run: doRepeat },
+      { name: 'Select all notes', keys: 'Ctrl A', run: () => setKeys(new Set(notes.map(keyOf))) },
+    ] : []),
+    ...(keys.size ? [{ name: 'Delete selected notes', keys: 'Delete', run: () => void doDelete() }] : []),
+    { name: `${ghosts ? 'Hide' : 'Show'} other sounds' notes`, run: () => setGhosts(!ghosts) },
+    ...Object.keys(GRIDS).filter((n) => n !== grid).map((n) => ({ name: `Snap notes to: ${n}`, run: () => setGrid(n) })),
+    ...Object.keys(STAMPS).filter((n) => n !== shape).map((n) => ({ name: n === 'Single note' ? 'Draw single notes' : `Draw ${n} chords`, run: () => setShape(n) })),
+    ...Object.keys(SCALES).filter((n) => n !== scale).map((n) => ({ name: `Use scale: ${n}`, run: () => setScale(n) })),
+    ...NOTE_NAMES.flatMap((n, i) => (i === root ? [] : [{ name: `Use key: ${n}`, run: () => setRoot(i) }])),
+  ])
 
   const pick = (label: string, value: string, options: string[], set: (v: string) => void) => (
     <label>{label}<select value={value} onChange={(e) => set(e.target.value)}>{options.map((o) => <option key={o}>{o}</option>)}</select></label>

@@ -1,6 +1,6 @@
-import { type ReactNode, useEffect, useRef, useState } from 'react'
+import { type ReactNode, useEffect, useRef } from 'react'
 import { Rack } from './Rack'
-import { type Command, type Effect, edit, endGesture, type Project } from './store'
+import { type Command, type Effect, edit, endGesture, type Project, setRack, useStore } from './store'
 import { Automatable } from './Automatable'
 import { decibels, panText } from './controls'
 import { channelColor, INK } from './theme'
@@ -38,16 +38,15 @@ function Strip({ name, color, className = '', children }: { name: string; color:
 
 export function Mixer({ project }: { project: Project }) {
   const { tracks, master_gain, effects } = project.mixer
-  /** Whose effects are showing: a track, master, or nothing. */
-  const [open, setOpen] = useState<number | 'master' | null>(null)
+  const open = useStore((s) => s.rack)
   const shown = open === 'master' || tracks.some((t) => t.id === open) ? open : null
   const fx = (owner: number | 'master', name: string, chain: Effect[]) => (
     <button className={shown === owner ? 'fx on' : chain.length ? 'fx used' : 'fx'} aria-expanded={shown === owner} aria-label={`${name} effects`} title={`${name} effects`}
-      onClick={() => setOpen(shown === owner ? null : owner)}>FX{chain.length > 0 && ` ${chain.length}`}</button>
+      onClick={() => setRack(shown === owner ? null : owner)}>FX{chain.length > 0 && ` ${chain.length}`}</button>
   )
   return (
     <section className="mixer" aria-label="Mixer">
-      {shown !== null && <Rack project={project} track={shown === 'master' ? null : shown} onClose={() => setOpen(null)} />}
+      {shown !== null && <Rack project={project} track={shown === 'master' ? null : shown} onClose={() => setRack(null)} />}
       <div className="strips">
         {tracks.map((t, i) => {
           const source = project.channels.find((c) => c.track === t.id)

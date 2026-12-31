@@ -1,6 +1,6 @@
 """Drives the real app through WebKitWebDriver: painting, velocity, undo, playback, patterns, crash recovery.
 
-Usage: python3 -I app/e2e/smoke.py [steps.png] [roll.png] [synth.png] [song.png] [audio.png] [effects.png] [recover.png] [versions.png]
+Usage: python3 -I app/e2e/smoke.py [steps.png] [roll.png] [synth.png] [song.png] [audio.png] [effects.png] [recover.png] [versions.png] [palette.png]
 (build the app first, and the cli package for its demo project; plays silently)
 """
 import base64, json, math, os, signal, struct, subprocess, shutil, sys, tempfile, time, urllib.request, wave
@@ -362,6 +362,42 @@ try:
     check("an older version can be restored", [tempo(), dialog()], [first, None])
     invoke("undo")
     check("and restoring can be undone", tempo(), 70)
+
+    ctrl_k = lambda: (js("dispatchEvent(new KeyboardEvent('keydown',{key:'k',code:'KeyK',ctrlKey:true}))"), time.sleep(0.3))
+    def find(text, enter=True):
+        ctrl_k()
+        keys = [{"type": t, "value": k} for k in text for t in ("keyDown", "keyUp")]
+        call("POST", f"/session/{session}/actions", {"actions": [{"type": "key", "id": "keys", "actions": keys}]})
+        time.sleep(0.3)
+        if enter:
+            press("\ue007")
+            time.sleep(0.3)
+    find("mute snare track")
+    check("the palette runs what was typed", [next(t for t in song()["mixer"]["tracks"] if t["name"] == "Snare")["muted"], dialog()], [True, None])
+    find("tempo 84")
+    check("typing a number sets the tempo", tempo(), 84)
+    find("show song")
+    find("bar 3")
+    check("it can jump to a bar", invoke("transport")["position"], 7680)
+    find("edit keys notes")
+    check("it opens a sound's notes from the song", js("return document.querySelector('.rollView')?.ariaLabel"), "Keys notes")
+    before = melody(8)
+    find("select all notes")
+    find("delete selected")
+    check("the open editor adds its own actions", [len(before) > 0, melody(8)], [True, []])
+    invoke("undo")
+    find("add delay kick")
+    check("adding an effect shows it", js("return document.querySelector('.rack')?.ariaLabel"), "Kick effects")
+    find("versions")
+    check("an action can open another dialog", dialog(), "Versions")
+    js("document.querySelector('dialog').close()")
+    time.sleep(0.3)
+    find("snare", False)
+    if len(sys.argv) > 9:
+        Path(sys.argv[9]).write_bytes(base64.b64decode(call("GET", f"/session/{session}/screenshot")))
+    press("\ue00c")
+    check("Escape closes the palette", dialog(), None)
+    press_ctrl_s()
     time.sleep(3)
     crash()
     start(beat)

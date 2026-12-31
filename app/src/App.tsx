@@ -1,9 +1,12 @@
 import { listen } from '@tauri-apps/api/event'
 import { useEffect, useRef, useState } from 'react'
+import { allActions } from './actions'
 import { Browser } from './Browser'
 import { sameTarget, targetName } from './controls'
 import { computerKeys, setTyping } from './keys'
 import { Mixer } from './Mixer'
+import { Palette } from './Palette'
+import { type Action, numbered } from './palette'
 import { PRESETS } from './presets'
 import { Roll } from './Roll'
 import { Recover, Versions } from './Safety'
@@ -33,8 +36,22 @@ async function exportAudio(stems: boolean) {
 }
 const save = (saveAs: boolean) => update('save_project', { saveAs })
 
+/** Shows a bar of the song. */
+async function goToBar(bar: number) {
+  await update('set_song', { song: true })
+  await call('seek', { tick: (bar - 1) * BAR })
+}
+const withNumber = (query: string) => numbered(query, {
+  tempo: (bpm) => edit({ type: 'setTempo', bpm }), swing: (percent) => edit({ type: 'setSwing', amount: percent / 100 }), bar: goToBar,
+})
+
 function shortcut(e: KeyboardEvent) {
   if (document.querySelector('dialog[open]')) return
+  if (e.ctrlKey && e.key.toLowerCase() === 'k') {
+    e.preventDefault()
+    dispatchEvent(new Event('palette'))
+    return
+  }
   const typing = e.target instanceof HTMLInputElement && e.target.type !== 'range'
   if (e.code === 'Space' && !typing) {
     e.preventDefault()
@@ -92,6 +109,13 @@ export function App() {
   const [notes, setNotes] = useState(false)
   const [dialog, setDialog] = useState<'recover' | 'versions' | null>(null)
   const [unsaved, setUnsaved] = useState<Unsaved[]>([])
+  const [palette, setPalette] = useState<Action[] | null>(null)
+  const openPalette = useRef(() => {})
+  useEffect(() => {
+    const open = () => openPalette.current()
+    addEventListener('palette', open)
+    return () => removeEventListener('palette', open)
+  }, [])
   const found = view?.unsaved ?? 0
   useEffect(() => {
     if (!found) return setUnsaved([])
@@ -124,38 +148,41 @@ export function App() {
   }
   const openNotes = async (channel: number) => {
     await update('focus_channel', { channel })
+    if (view.song) await update('set_song', { song: false })
     setNotes(true)
   }
-  const addSynth = async () => {
-    await edit({ type: 'addSynth', name: 'Synth', synth: PRESETS['Round bass']! })
+  const addSynth = async (preset: string) => {
+    await edit({ type: 'addSynth', name: 'Synth', synth: PRESETS[preset]! })
     const added = useStore.getState().view?.project.channels.at(-1)
     if (added?.synth) await openNotes(added.id)
   }
 
   const beats = project.channels.filter((c) => !c.timeline)
   const addToSong = (path: string) => void update('add_audio', { path, lane: null, start: songBar() })
-  const automated = automate && project.song.clips.some((c) => c.automation && sameTarget(c.automation.target, automate.target))
+  const isAutomated = (target: Target) => project.song.clips.some((c) => c.automation && sameTarget(c.automation.target, target))
   const showAutomation = async (target: Target) => {
     useStore.setState({ automate: null })
-    if (!automated) await edit({ type: 'addAutomation', target, lane: null, start: songBar(), length: 4 * BAR })
+    if (!isAutomated(target)) await edit({ type: 'addAutomation', target, lane: null, start: songBar(), length: 4 * BAR })
     await show('Song')
   }
+  const menu = [
+    { name: 'New project', keys: 'Ctrl N', run: () => create(false) },
+    { name: 'Open…', keys: 'Ctrl O', run: () => update('open_project') },
+    { name: 'Save', keys: 'Ctrl S', run: () => save(false) },
+    { name: 'Save as…', keys: 'Ctrl Shift S', run: () => save(true) },
+    { name: 'Versions…', run: () => setDialog('versions') },
+    ...(unsaved.length ? [{ name: 'Recover unsaved work…', run: () => setDialog('recover') }] : []),
+    { name: 'Export song as WAV…', run: () => exportAudio(false) },
+    { name: 'Export each track as WAV…', run: () => exportAudio(true) },
+    { name: 'Open the demo', run: () => create(true) },
+  ]
+  openPalette.current = () => setPalette(allActions(view, { menu, playing, toggle, show, openNotes, addSynth, showAutomation }))
 
   return (
     <div className={`app${panels.browser ? ' withBrowser' : ''}`}>
       <header className="bar">
         <div className="side">
-          <Menu label="Project menu" className="project" content={[
-            { name: 'New project', keys: 'Ctrl N', run: () => create(false) },
-            { name: 'Open…', keys: 'Ctrl O', run: () => update('open_project') },
-            { name: 'Save', keys: 'Ctrl S', run: () => save(false) },
-            { name: 'Save as…', keys: 'Ctrl Shift S', run: () => save(true) },
-            { name: 'Versions…', run: () => setDialog('versions') },
-            ...(unsaved.length ? [{ name: 'Recover unsaved work…', run: () => setDialog('recover') }] : []),
-            { name: 'Export song as WAV…', run: () => exportAudio(false) },
-            { name: 'Export each track as WAV…', run: () => exportAudio(true) },
-            { name: 'Open the demo', run: () => create(true) },
-          ]}>
+          <Menu label="Project menu" className="project" content={menu}>
             <span>{view.path?.split('/').pop() ?? project.name}</span>
             {view.dirty && <i title="Unsaved changes. A copy is kept in case of a crash." />}
           </Menu>
@@ -166,6 +193,7 @@ export function App() {
           <Knob label="Swing" value={project.swing} min={0} max={1} reset={0} show={(v) => `${Math.round(v * 100)}%`} onChange={(amount) => edit({ type: 'setSwing', amount }, true)} />
         </div>
         <div className="side end">
+          <button className="quiet find" title="Find any action (Ctrl+K)" onClick={() => openPalette.current()}><Icon name="search" />Find an action<kbd>Ctrl K</kbd></button>
           <button className="quiet" disabled={!view.canUndo} aria-label="Undo" onClick={() => update('undo')} title="Undo (Ctrl+Z)"><Icon name="undo" /></button>
           <button className="quiet" disabled={!view.canRedo} aria-label="Redo" onClick={() => update('redo')} title="Redo (Ctrl+Shift+Z)"><Icon name="redo" /></button>
         </div>
@@ -195,7 +223,7 @@ export function App() {
         {tab === 'Song' && <Song project={project} pattern={pattern.id} bar={songBar} />}
         {tab === 'Notes' && <Roll key={`${focused!.id}:${pattern.id}`} channels={beats} channel={focused!} pattern={pattern} onChannel={openNotes} onClose={() => setNotes(false)} />}
         {tab === 'Beat' && <>
-          <Sequencer channels={beats} pattern={pattern} focus={view.focus} onOpenNotes={openNotes} onAddSynth={addSynth} />
+          <Sequencer channels={beats} pattern={pattern} focus={view.focus} onOpenNotes={openNotes} onAddSynth={() => addSynth('Round bass')} />
           <p className="hint">Click or drag to paint steps · right-drag or Shift-drag up and down to set how hard a step hits</p>
         </>}
       </main>
@@ -203,12 +231,13 @@ export function App() {
       {automate && <div className="shade" onPointerDown={() => useStore.setState({ automate: null })} onContextMenu={(e) => e.preventDefault()}>
         <div className="popup" role="menu" style={{ left: Math.min(automate.x, innerWidth - 260), top: Math.min(automate.y, innerHeight - 60) }} onPointerDown={(e) => e.stopPropagation()}>
           <button role="menuitem" autoFocus onKeyDown={(e) => e.key === 'Escape' && useStore.setState({ automate: null })} onClick={() => showAutomation(automate.target)}>
-            {automated ? 'Show automation in the song' : `Automate ${targetName(project, automate.target)}`}
+            {isAutomated(automate.target) ? 'Show automation in the song' : `Automate ${targetName(project, automate.target)}`}
           </button>
         </div>
       </div>}
       {dialog === 'recover' && unsaved.length > 0 && <Recover unsaved={unsaved} onClose={() => setDialog(null)} />}
       {dialog === 'versions' && <Versions view={view} onClose={() => setDialog(null)} />}
+      {palette && <Palette actions={palette} extra={withNumber} onClose={() => setPalette(null)} />}
       <footer className="status">
         <button className={panels.browser ? 'on' : ''} aria-pressed={panels.browser} onClick={() => togglePanel('browser')}><Icon name="folder" />Sounds</button>
         <button className={panels.mixer ? 'on' : ''} aria-pressed={panels.mixer} onClick={() => togglePanel('mixer')}><Icon name="mixer" />Mixer</button>

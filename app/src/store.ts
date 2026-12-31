@@ -89,9 +89,15 @@ export function togglePanel(name: keyof Panels) {
   useStore.setState({ panels })
 }
 
-export const useStore = create<{ view: View | null; error: string | null; typing: boolean; effects: EffectSpec[]; info: string | null; panels: Panels; automate: { target: Target; x: number; y: number } | null }>(() => ({
-  view: null, error: null, typing: false, effects: [], info: null, automate: null, panels: { browser: (globalThis.innerWidth ?? 0) >= 1200, mixer: true, synth: true, ...saved() },
+export const useStore = create<{ view: View | null; error: string | null; typing: boolean; effects: EffectSpec[]; info: string | null; panels: Panels; /** Whose effects are showing. */ rack: number | 'master' | null; automate: { target: Target; x: number; y: number } | null }>(() => ({
+  view: null, error: null, typing: false, effects: [], info: null, rack: null, automate: null, panels: { browser: (globalThis.innerWidth ?? 0) >= 1200, mixer: true, synth: true, ...saved() },
 }))
+
+/** Shows one track's effects, opening the mixer if it is hidden. */
+export function setRack(rack: number | 'master' | null) {
+  if (rack !== null && !useStore.getState().panels.mixer) togglePanel('mixer')
+  useStore.setState({ rack })
+}
 
 /** Calls the backend, showing any failure to the user. */
 export async function call<T>(name: string, args?: Record<string, unknown>): Promise<T | undefined> {
