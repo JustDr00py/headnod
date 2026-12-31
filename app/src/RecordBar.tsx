@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { call, update, useStore, type View } from './store'
+import { call, type Track, update, useStore, type View } from './store'
 import { onTransport } from './transport'
 
 interface InputInfo { id: string; name: string }
@@ -28,16 +28,18 @@ export function recordPressed(view: View) {
 }
 
 /** Chooses what to record, and shows how loud it is. */
-export function RecordBar({ input, taking }: { input: string | null; taking: boolean }) {
+export function RecordBar({ input, taking, hear, tracks }: { input: string | null; taking: boolean; hear: number | null; tracks: Track[] }) {
   const [inputs, setInputs] = useState<InputInfo[]>([])
   const [saved, setSaved] = useState(settings)
   const bar = useRef<HTMLDivElement>(null)
+  const delay = useRef<HTMLSpanElement>(null)
   const list = async () => setInputs((await call<InputInfo[]>('inputs')) ?? [])
   useEffect(() => void list(), [])
   useEffect(() => {
     if (input === null) return
     let level = 0
     let gone = false
+    let shown = 0
     return onTransport((t) => {
       level = Math.max(...(t.input ?? [0]), level * 0.9)
       // From -60 dB to 0 dB.
@@ -45,6 +47,10 @@ export function RecordBar({ input, taking }: { input: string | null; taking: boo
       if (bar.current) {
         bar.current.style.transform = `scaleX(${lit})`
         bar.current.style.background = level >= 0.99 ? 'var(--coral)' : level > 0.7 ? '#f2b872' : 'var(--mint)'
+      }
+      if (delay.current && performance.now() - shown > 500) {
+        shown = performance.now()
+        delay.current.textContent = t.delay ? `about ${Math.round(t.delay)} ms late` : ''
       }
       if (t.inputFailed && !gone) {
         gone = true
@@ -65,6 +71,10 @@ export function RecordBar({ input, taking }: { input: string | null; taking: boo
     await update('set_input', { id: id === 'off' ? null : id })
     void call('set_side', { side: saved.side })
   }
+  const listen = async (value: string) => {
+    if (value !== 'off' && hear === null) useStore.setState({ info: 'You can hear yourself now. Wear headphones: through speakers, the microphone picks itself up and howls.' })
+    await update('set_hear', { track: value === 'off' ? null : Number(value) })
+  }
   const own = (i: InputInfo) => i.id.endsWith('.monitor')
   return <>
     <label title="The app only listens while an input is chosen. Use headphones, so the microphone does not pick up the beat.">Record from
@@ -83,6 +93,14 @@ export function RecordBar({ input, taking }: { input: string | null; taking: boo
         onChange={(e) => { change({ side: e.target.value }); void call('set_side', { side: e.target.value }) }}>
         <option value="both">Stereo</option><option value="left">Left / input 1</option><option value="right">Right / input 2</option>
       </select>
+      {!input.endsWith('.monitor') && <label title="Plays the input back to you. Through a track, you hear its effects, and new recordings go on that track. The recording itself stays clean.">Hear myself
+        <select className="hear" aria-label="Hear myself" value={hear ?? 'off'} onChange={(e) => listen(e.target.value)}>
+          <option value="off">Off</option>
+          <option value={0}>Plain</option>
+          <optgroup label="With the effects of">{tracks.filter((t) => !t.shared).map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}</optgroup>
+        </select>
+        {hear !== null && <span className="delay" ref={delay} title="How long after you make a sound you hear it. Shorter is better; most people notice from about 15 ms." />}
+      </label>}
       <label title="Click for one bar before recording starts"><input type="checkbox" checked={saved.countIn} onChange={(e) => change({ countIn: e.target.checked })} />Count in</label>
       <label title="Moves new takes later, or earlier if negative. Delay is corrected automatically, so this is rarely needed.">Shift
         <input className="shift" type="number" aria-label="Shift takes" min={-500} max={500} value={saved.nudge} onChange={(e) => change({ nudge: Math.max(-500, Math.min(500, Number(e.target.value) || 0)) })} />ms

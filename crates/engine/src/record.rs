@@ -1,4 +1,5 @@
 //! Records from a microphone or line input, lined up with what was heard while it played.
+use crate::monitor::Monitor;
 use crate::renderer::Status;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{BufferSize, StreamConfig};
@@ -91,6 +92,7 @@ pub struct Input {
     take: Arc<Mutex<Option<Take>>>,
     open: Arc<AtomicBool>,
     rate: u32,
+    monitor: Option<Monitor>,
 }
 
 fn guard<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -109,6 +111,9 @@ impl Input {
         let config = StreamConfig { channels: 2, sample_rate: rate, buffer_size: BufferSize::Fixed(BUFFER) };
         let shared = Arc::new(Shared::default());
         let (mut to_worker, mut from_input) = RingBuffer::<Frame>::new(rate as usize * 2);
+        let (mut to_output, monitor) = Monitor::new(rate);
+        let heard_zero = monitor.zero.clone();
+        let mut offered = 0u64;
         now();
         let (s, errors) = (shared.clone(), shared.clone());
         let mut received = 0u64;
@@ -117,7 +122,9 @@ impl Input {
             move |data: &[f32], info: &cpal::InputCallbackInfo| {
                 let time = info.timestamp();
                 let late = time.callback.saturating_duration_since(time.capture).as_nanos() as i64;
-                s.zero.store(now() - late - nanos(received, rate), Relaxed);
+                let captured = now() - late;
+                s.zero.store(captured - nanos(received, rate), Relaxed);
+                heard_zero.store(captured - nanos(offered, rate), Relaxed);
                 let side = s.side.load(Relaxed);
                 let mut peak = [0.0f32; 2];
                 for f in data.as_chunks::<2>().0 {
@@ -125,6 +132,8 @@ impl Input {
                     let f = match side { 1 => [f[0]; 2], 2 => [f[1]; 2], _ => f };
                     peak = [peak[0].max(f[0].abs()), peak[1].max(f[1].abs())];
                     if to_worker.push(f).is_ok() { received += 1 } else { s.lost.store(true, Relaxed) }
+                    // Fills up only while the output is stuck.
+                    offered += to_output.push(f).is_ok() as u64;
                 }
                 for (shared, p) in s.peaks.iter().zip(peak) {
                     shared.fetch_max(p.to_bits(), Relaxed);
@@ -174,7 +183,12 @@ impl Input {
                 std::thread::sleep(Duration::from_millis(10));
             }
         });
-        Ok(Self { _stream: stream, shared, take, open, rate })
+        Ok(Self { _stream: stream, shared, take, open, rate, monitor: Some(monitor) })
+    }
+
+    /// What the output needs to play this input. Can be taken once.
+    pub fn take_monitor(&mut self) -> Option<Monitor> {
+        self.monitor.take()
     }
 
     pub fn set_side(&self, side: Side) {

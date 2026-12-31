@@ -14,7 +14,7 @@ import { waveOf } from './waves'
 const GRIDS: Record<string, number> = { Bar: BAR, '1/2 bar': BAR / 2, Beat: BAR / 4, Step: STEP }
 type Drag = { kind: 'move' | 'resize' | 'point'; clip: Clip; tick: number; lane: number }
 
-export function Song({ project, pattern, bar, input, taking, cycle }: { project: Project; pattern: number; bar: () => number; input: string | null; taking: number | null; cycle: [number, number] | null }) {
+export function Song({ project, pattern, bar, input, taking, cycle, hear }: { project: Project; pattern: number; bar: () => number; input: string | null; taking: number | null; cycle: [number, number] | null; hear: number | null }) {
   const { lanes, clips } = project.song
   const { tempo } = project
   const view = useRef<HTMLDivElement>(null)
@@ -388,7 +388,7 @@ export function Song({ project, pattern, bar, input, taking, cycle }: { project:
         }))}><Icon name="plus" />Automation</Menu>
         <button className={cycle ? 'loop on' : 'loop'} aria-pressed={!!cycle} disabled={taking !== null} onClick={toggleLoop}
           title="Repeats part of the song. Drag along the bar numbers to choose which. Recording over a loop keeps every pass as a take.">Loop</button>
-        <RecordBar input={input} taking={taking !== null} />
+        <RecordBar input={input} taking={taking !== null} hear={hear} tracks={project.mixer.tracks} />
       </div>
       {/* Always present, so selecting a clip cannot shift the timeline during a drag. */}
       <div className="clipTools">

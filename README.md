@@ -10,7 +10,8 @@ Ctrl+K finds any action by name.
 Audio recording into the song, with a count-in and automatic delay correction.
 Loop recording that keeps every pass as a take, and choosing the best parts of each.
 A crash loses at most the last moments of a recording in progress.
-**Next:** hearing yourself through the app.
+Hearing yourself while recording, plain or through any mixer track.
+**Next:** a choice of sound devices, and packages to install.
 
 ## Build and run
 

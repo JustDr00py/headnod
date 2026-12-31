@@ -7,7 +7,7 @@ mod record;
 mod song;
 mod synth;
 
-pub use command::{Command, EditError};
+pub use command::{CHANNEL_GAIN, Command, EditError};
 pub use effect::{Effect, EffectKind, MAX_PARAMS, Param};
 pub use history::History;
 pub use project::*;

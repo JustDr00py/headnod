@@ -1,6 +1,7 @@
+use crate::monitor::Monitor;
 use crate::plan::{BLOCK, Plan, pitch_ratio};
-use dsp::{Frame, Sample, SynthVoice};
-use model::{BAR, Id, PPQ, Synth};
+use dsp::{Frame, Sample, SynthVoice, pan_gains};
+use model::{BAR, CHANNEL_GAIN, Id, PPQ, Synth};
 use rtrb::{Consumer, Producer, PushError, RingBuffer};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering::Relaxed};
@@ -28,6 +29,14 @@ enum Message {
     Preview(Source, u8),
     NoteOn { channel: Id, pitch: u8, velocity: f32 },
     NoteOff { channel: Id, pitch: u8 },
+    Input(Option<Box<Monitor>>),
+    Hear(Option<Id>),
+}
+
+/// What the control thread frees.
+enum Garbage {
+    Plan { _plan: Box<Plan> },
+    Input { _input: Box<Monitor> },
 }
 
 /// What the UI reads while audio runs.
@@ -42,6 +51,8 @@ pub struct Status {
     pub(crate) heard: AtomicI64,
     /// One more than the frame at which the current take began to play, or 0 before that.
     take: AtomicU64,
+    /// Nanoseconds between a sound at the open input and hearing it, or 0 if it is not heard.
+    delay: AtomicI64,
 }
 
 impl Status {
@@ -53,6 +64,10 @@ impl Status {
     }
     pub(crate) fn take_start(&self) -> Option<u64> {
         self.take.load(Relaxed).checked_sub(1)
+    }
+    /// Seconds between a sound at the open input and hearing it back.
+    pub fn delay(&self) -> Option<f64> {
+        Some(self.delay.load(Relaxed) as f64 / 1e9).filter(|d| *d > 0.0)
     }
     /// Highest output level per side since the last call.
     pub fn take_peaks(&self) -> Frame {
@@ -70,7 +85,7 @@ impl Status {
 /// The control-thread side.
 pub struct Controller {
     messages: Producer<Message>,
-    garbage: Consumer<Box<Plan>>,
+    garbage: Consumer<Garbage>,
     pub status: Arc<Status>,
 }
 
@@ -113,6 +128,14 @@ impl Controller {
     /// Starts a note on a channel, held until `note_off`.
     pub fn note_on(&mut self, channel: Id, pitch: u8, velocity: f32) -> Result<(), Stalled> {
         self.send(Message::NoteOn { channel, pitch, velocity })
+    }
+    /// Changes the input that can be heard.
+    pub fn set_input(&mut self, monitor: Option<Monitor>) -> Result<(), Stalled> {
+        self.send(Message::Input(monitor.map(Box::new)))
+    }
+    /// Plays the input through a mixer track, or through none if `track` is 0.
+    pub fn hear(&mut self, track: Option<Id>) -> Result<(), Stalled> {
+        self.send(Message::Hear(track))
     }
     pub fn note_off(&mut self, channel: Id, pitch: u8) -> Result<(), Stalled> {
         self.send(Message::NoteOff { channel, pitch })
@@ -158,7 +181,7 @@ pub struct Renderer {
     voices: [Option<Voice>; VOICES],
     preview: Vec<Frame>,
     messages: Consumer<Message>,
-    garbage: Producer<Box<Plan>>,
+    garbage: Producer<Garbage>,
     status: Arc<Status>,
     playing: bool,
     position: f64,
@@ -183,6 +206,12 @@ pub struct Renderer {
     /// The stretch that repeats, and whether playback is in it or on its way there.
     cycle: Option<(f64, f64)>,
     looping: bool,
+    /// The open input, the track it is wanted on, and room for a block of it.
+    input: Option<Box<Monitor>>,
+    hear: Option<Id>,
+    heard: Vec<Frame>,
+    /// Frames still to render in this callback.
+    due: usize,
 }
 
 /// The metronome's sound. It is added after the master volume, so it is heard but never exported.
@@ -243,6 +272,10 @@ pub fn new(rate: u32) -> (Controller, Renderer) {
         click: Click { due: [None; 4], age: 1.0, pitch: 0.0 },
         cycle: None,
         looping: false,
+        input: None,
+        hear: None,
+        heard: vec![[0.0; 2]; BLOCK],
+        due: 0,
     };
     (Controller { messages, garbage: garbage_rx, status }, renderer)
 }
@@ -271,6 +304,7 @@ impl Renderer {
                 let left = ((end - self.position) * self.rate / plan.speed - 1e-4).ceil();
                 n = n.min((left as usize).max(1));
             }
+            self.due = out.len() - at;
             self.block(&mut out[at..at + n]);
             at += n;
             self.rendered += n as u64;
@@ -347,7 +381,7 @@ impl Renderer {
                     if self.playing && !old.clips.is_empty() {
                         self.retiring = Some((old, self.position, 1.0));
                     } else {
-                        let _ = self.garbage.push(old);
+                        let _ = self.garbage.push(Garbage::Plan { _plan: old });
                     }
                 }
                 if self.playing && self.position >= plan.length && !self.endless && !self.looping {
@@ -366,6 +400,12 @@ impl Renderer {
                 self.start_playing();
             }
             Message::Metronome(on) => self.metronome = on,
+            Message::Hear(track) => self.hear = track,
+            Message::Input(monitor) => {
+                if let Some(old) = std::mem::replace(&mut self.input, monitor) {
+                    let _ = self.garbage.push(Garbage::Input { _input: old });
+                }
+            }
             Message::Loop(cycle) => {
                 self.cycle = cycle;
                 self.looping = cycle.is_some_and(|c| self.position < c.1);
@@ -417,7 +457,7 @@ impl Renderer {
     /// Hands a faded plan back to the control thread, which frees it.
     fn discard(&mut self) {
         if let Some((plan, ..)) = self.retiring.take() {
-            let _ = self.garbage.push(plan);
+            let _ = self.garbage.push(Garbage::Plan { _plan: plan });
         }
     }
 
@@ -496,6 +536,7 @@ impl Renderer {
             at += n;
         }
         self.mix_leaving(frames);
+        self.mix_input(frames);
 
         out.copy_from_slice(&self.preview[..frames]);
         if let Some(plan) = &mut self.plan {
@@ -524,6 +565,22 @@ impl Renderer {
             }
         }
         self.click.mix(out, self.rate as f32);
+    }
+
+    /// Adds the open input to its track, as loud as a recording of it would be.
+    fn mix_input(&mut self, frames: usize) {
+        let track = self.input.as_mut().and_then(|m| m.read(&mut self.heard[..frames], self.due, self.hear));
+        let played = self.status.heard.load(Relaxed) + ((self.rendered + frames as u64) as f64 / self.rate * 1e9) as i64;
+        let captured = self.input.as_ref().and_then(|m| m.captured());
+        self.status.delay.store(captured.map_or(0, |c| (played - c).max(1)), Relaxed);
+        let Some(track) = track else { return };
+        let bus = self.plan.as_mut().and_then(|p| p.buses.iter_mut().skip(1).find(|b| b.id == track));
+        let to = bus.map_or(&mut self.preview, |b| &mut b.buffer);
+        let gain = pan_gains(CHANNEL_GAIN, 0.0);
+        for (o, x) in to.iter_mut().zip(&self.heard[..frames]) {
+            o[0] += x[0] * gain[0];
+            o[1] += x[1] * gain[1];
+        }
     }
 
     /// Plays events due now, then moves the transport to the next event, loop point or `limit`.

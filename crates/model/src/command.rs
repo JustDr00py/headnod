@@ -52,10 +52,11 @@ pub enum Command {
     /// Sets one sequencer step, or clears it when `velocity` is `None`.
     SetStep { pattern: Id, channel: Id, step: u32, velocity: Option<f32> },
     AddClip { lane: usize, pattern: Id, start: u32, length: u32 },
-    /// Puts audio on the timeline with its own mixer track, which clips of the same audio share.
-    AddAudio { name: String, sample: SampleRef, seconds: f64, fit: Option<u32>, lane: Option<usize>, start: u32, length: u32 },
+    /// Puts audio on the timeline with its own mixer track, which clips of the same audio share, or on
+    /// `track` if that exists.
+    AddAudio { name: String, sample: SampleRef, seconds: f64, fit: Option<u32>, lane: Option<usize>, start: u32, length: u32, #[serde(default)] track: Option<Id> },
     /// Puts a loop recording on the first lane with room, playing one of its takes.
-    AddTakes { name: String, sample: SampleRef, seconds: f64, take_seconds: f64, count: u32, take: u32, start: u32, length: u32 },
+    AddTakes { name: String, sample: SampleRef, seconds: f64, take_seconds: f64, count: u32, take: u32, start: u32, length: u32, #[serde(default)] track: Option<Id> },
     /// Uses one take of a loop recording between two ticks of the song.
     UseTake { clip: Id, take: u32, from: u32, to: u32 },
     /// Adds a flat line at the control's current value.
@@ -75,6 +76,8 @@ pub enum Command {
     SetNotes { pattern: Id, channel: Id, notes: Vec<Note> },
 }
 
+/// The volume of a new channel.
+pub const CHANNEL_GAIN: f32 = 0.8;
 const MAX_EFFECTS: usize = 16;
 const MAX_SHARED: usize = 8;
 
@@ -134,7 +137,7 @@ impl Project {
         let (id, track) = (self.new_id(), self.new_id());
         self.mixer.tracks.push(Track { id: track, name: name.into(), gain: 1.0, pan: 0.0, muted: false, solo: false, ..Track::default() });
         self.channels.push(Channel {
-            id, name: name.into(), sample, synth, gain: 0.8, pan: 0.0, muted: false, timeline: false, track: Some(track),
+            id, name: name.into(), sample, synth, gain: CHANNEL_GAIN, pan: 0.0, muted: false, timeline: false, track: Some(track),
         });
         id
     }
@@ -321,17 +324,17 @@ impl Project {
             AddClip { lane, pattern, start, length } => {
                 self.place(Some(*lane), *start, *length, Content::Pattern(*pattern))?;
             }
-            AddAudio { name, sample, seconds, fit, lane, start, length } => {
+            AddAudio { name, sample, seconds, fit, lane, start, length, track } => {
                 // The channel is made before the clip can be checked, so work on a copy.
                 let mut next = self.clone();
-                let channel = next.timeline_channel(name, sample);
+                let channel = next.timeline_channel(name, sample, *track);
                 let audio = Audio { channel, seconds: *seconds, offset: 0.0, fit: *fit, takes: None };
                 next.place(*lane, *start, *length, Content::Audio(audio))?;
                 *self = next;
             }
-            AddTakes { name, sample, seconds, take_seconds, count, take, start, length } => {
+            AddTakes { name, sample, seconds, take_seconds, count, take, start, length, track } => {
                 let mut next = self.clone();
-                let channel = next.timeline_channel(name, sample);
+                let channel = next.timeline_channel(name, sample, *track);
                 let takes = Takes { seconds: *take_seconds, count: *count, parts: vec![Part { from: 0.0, take: *take }] };
                 let audio = Audio { channel, seconds: *seconds, offset: 0.0, fit: None, takes: Some(takes) };
                 next.place(None, *start, *length, Content::Audio(audio))?;

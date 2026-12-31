@@ -121,6 +121,11 @@ async fn set_input(s: Shared<'_>, id: Option<String>) -> Reply<View> {
 }
 
 #[tauri::command]
+fn set_hear(s: Shared, track: Option<Id>) -> Reply<View> {
+    lock(&s).set_hear(track)
+}
+
+#[tauri::command]
 fn set_side(s: Shared, side: &str) {
     if let Some((_, input)) = &lock(&s).input {
         input.set_side(match side { "left" => Side::Left, "right" => Side::Right, _ => Side::Both });
@@ -188,6 +193,8 @@ struct Transport {
     /// Level of the open audio input.
     input: Option<[f32; 2]>,
     input_failed: bool,
+    /// Milliseconds until the input is heard back.
+    delay: Option<f64>,
 }
 
 #[tauri::command]
@@ -203,6 +210,7 @@ fn transport(s: Shared) -> Option<Transport> {
         dropouts: o.health.xruns.load(std::sync::atomic::Ordering::Relaxed),
         input: s.input.as_ref().map(|(_, i)| i.take_peaks()),
         input_failed: s.input.as_ref().is_some_and(|(_, i)| i.failed()),
+        delay: c.status.delay().map(|d| d * 1e3),
     })
 }
 
@@ -536,7 +544,7 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
-            view, edit, end_gesture, undo, redo, select_pattern, play, stop, set_song, edit_pattern, seek, record, inputs, set_input, set_side, record_audio, set_loop, set_metronome, set_tidy, focus_channel,
+            view, edit, end_gesture, undo, redo, select_pattern, play, stop, set_song, edit_pattern, seek, record, inputs, set_input, set_hear, set_side, record_audio, set_loop, set_metronome, set_tidy, focus_channel,
             release_keys, key, transport, preview_channel, browse,
             pick_sample_folder, preview_file, add_file, add_audio, waveform, effects, export, new_project, open_project, save_project, versions, save_version, restore_version,
             unsaved, recover, forget_unsaved, bench_done

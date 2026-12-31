@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
 
-export interface Transport { position: number; playing: boolean; song: boolean; peaks: [number, number]; tracks: number[]; dropouts: number; input: [number, number] | null; inputFailed: boolean }
+export interface Transport { position: number; playing: boolean; song: boolean; peaks: [number, number]; tracks: number[]; dropouts: number; input: [number, number] | null; inputFailed: boolean; delay: number | null }
 
 const listeners = new Set<(t: Transport) => void>()
 let running = false

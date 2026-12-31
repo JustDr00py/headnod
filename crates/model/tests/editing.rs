@@ -132,7 +132,7 @@ fn copies_get_their_own_names() {
 
 fn audio(start: u32, length: u32, fit: Option<u32>) -> Command {
     let sample = SampleRef { hash: "a".into(), name: "Loop".into() };
-    Command::AddAudio { name: "Loop".into(), sample, seconds: 4.0, fit, lane: None, start, length }
+    Command::AddAudio { name: "Loop".into(), sample, seconds: 4.0, fit, lane: None, start, length, track: None }
 }
 
 fn sound(c: &Clip) -> Audio {
@@ -281,7 +281,7 @@ fn takes() -> Project {
     let mut p = Project::default();
     let sample = SampleRef { hash: "t".into(), name: "Recording 1".into() };
     p.apply(&Command::AddTakes {
-        name: "Recording 1".into(), sample, seconds: 10.0, take_seconds: 4.0, count: 3, take: 1, start: BAR, length: 2 * BAR,
+        name: "Recording 1".into(), sample, seconds: 10.0, take_seconds: 4.0, count: 3, take: 1, start: BAR, length: 2 * BAR, track: None,
     }).unwrap();
     p
 }
@@ -361,4 +361,24 @@ fn broken_takes_are_refused_and_good_ones_survive_saving() {
     ] {
         assert!(change(&|a| f(a.takes.as_mut().unwrap())).is_err());
     }
+}
+
+#[test]
+fn recordings_can_share_a_track() {
+    let mut p = Project::default();
+    let add = |p: &mut Project, hash: &str, track| {
+        let sample = SampleRef { hash: hash.into(), name: hash.into() };
+        p.apply(&Command::AddAudio { name: hash.into(), sample, seconds: 2.0, fit: None, lane: None, start: 0, length: BAR, track }).unwrap();
+    };
+    add(&mut p, "a", None);
+    let track = p.mixer.tracks[0].id;
+    add(&mut p, "b", Some(track));
+    // One that is gone is as good as none.
+    add(&mut p, "c", Some(999));
+    assert_eq!(p.mixer.tracks.len(), 2);
+    assert_eq!(p.channels.iter().map(|c| c.track == Some(track)).collect::<Vec<_>>(), [true, true, false]);
+    p.apply(&Command::RemoveClip { clip: p.song.clips[0].id }).unwrap();
+    assert_eq!(p.mixer.tracks[0].id, track, "still used by the second");
+    p.apply(&Command::RemoveClip { clip: p.song.clips[0].id }).unwrap();
+    assert!(p.track(track).is_none());
 }

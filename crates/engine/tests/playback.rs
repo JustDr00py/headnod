@@ -234,7 +234,7 @@ fn track_meters_follow_their_own_track() {
 fn audio(start: u32, length: u32, seconds: f64, fit: Option<u32>) -> Project {
     let mut p = Project::default();
     let sample = SampleRef { hash: "x".into(), name: "x".into() };
-    p.apply(&AddAudio { name: "Loop".into(), sample, seconds, fit, lane: None, start, length }).unwrap();
+    p.apply(&AddAudio { name: "Loop".into(), sample, seconds, fit, lane: None, start, length, track: None }).unwrap();
     p.apply(&SetChannelGain { channel: p.channels[0].id, gain: 1.0 }).unwrap();
     p.apply(&SetMasterGain { gain: 1.0 }).unwrap();
     p
@@ -683,7 +683,7 @@ fn parts_of_takes_join_without_a_dip_or_a_click() {
     let s = Arc::new(Sample { rate: RATE, frames: (0..288_000).map(|i| [levels[i / 96_000]; 2]).collect() });
     let mut p = Project::default();
     let sample = SampleRef { hash: "x".into(), name: "x".into() };
-    p.apply(&AddTakes { name: "x".into(), sample, seconds: 6.0, take_seconds: 2.0, count: 3, take: 1, start: 0, length: BAR }).unwrap();
+    p.apply(&AddTakes { name: "x".into(), sample, seconds: 6.0, take_seconds: 2.0, count: 3, take: 1, start: 0, length: BAR, track: None }).unwrap();
     p.apply(&SetChannelGain { channel: p.channels[0].id, gain: 1.0 }).unwrap();
     p.apply(&SetMasterGain { gain: 1.0 }).unwrap();
     let clip = p.song.clips[0].id;
@@ -698,4 +698,34 @@ fn parts_of_takes_join_without_a_dip_or_a_click() {
     // While one take gives way to the next, the level stays between the two.
     assert!(out[23_000..25_000].iter().all(|f| f[0] > 0.599), "dips");
     assert!(out[47_000..49_000].iter().all(|f| f[0] > 0.599), "dips");
+}
+
+#[test]
+fn an_input_is_heard_through_its_track() {
+    let mut p = clicks(&[]);
+    let track = p.mixer.tracks[0].id;
+    p.apply(&SetTrackGain { track, gain: 0.5 }).unwrap();
+    let (mut c, mut r) = new(RATE);
+    c.set_plan(plan(&p, &sample(1))).unwrap();
+    let (mut mic, monitor) = engine::Monitor::new(RATE);
+    c.set_input(Some(monitor)).unwrap();
+    let mut listen = |c: &mut engine::Controller, track| {
+        c.hear(track).unwrap();
+        let mut out = vec![[0.0; 2]; 256];
+        for _ in 0..8 {
+            (0..256).for_each(|_| mic.push([0.5; 2]).unwrap());
+            assert_no_alloc(|| r.process(&mut out));
+        }
+        (out[255][0], c.status.take_track_peaks(1)[0], c.status.delay().is_some())
+    };
+    assert_eq!(listen(&mut c, None), (0.0, 0.0, false));
+    // As loud as a recording: a new channel's volume, times the track's.
+    let (out, peak, delay) = listen(&mut c, Some(track));
+    assert!((out - 0.5 * CHANNEL_GAIN * 0.5).abs() < 1e-3 && (peak - out).abs() < 1e-3 && delay, "{out} {peak}");
+    let (out, ..) = listen(&mut c, Some(0));
+    assert!((out - 0.5 * CHANNEL_GAIN).abs() < 1e-3, "{out}");
+    // A deleted track does not silence it.
+    assert!(listen(&mut c, Some(999)).0 > 0.3);
+    c.set_input(None).unwrap();
+    assert_eq!(listen(&mut c, Some(0)).0, 0.0);
 }

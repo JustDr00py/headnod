@@ -48,6 +48,8 @@ pub struct Session {
     /// The open audio input and its id, which is empty for the default one.
     pub input: Option<(String, Input)>,
     taking: Option<Taking>,
+    /// The mixer track that the input is heard through, or 0 for none. `None` if it is not heard.
+    hear: Option<Id>,
     /// The part of the song that repeats, in ticks.
     cycle: Option<(u32, u32)>,
     metronome: bool,
@@ -76,6 +78,7 @@ pub struct View {
     taking: Option<u32>,
     cycle: Option<(u32, u32)>,
     input: Option<String>,
+    hear: Option<Id>,
     metronome: bool,
     tidy: bool,
     keyboards: Vec<String>,
@@ -137,7 +140,7 @@ impl Session {
         };
         let mut s = Self {
             history: History::default(), output, path: None, audio_error, bank: Bank::default(), pattern: 1,
-            song: false, focus: None, held: HashMap::new(), recording: false, input: None, taking: None, cycle: None, metronome: false,
+            song: false, focus: None, held: HashMap::new(), recording: false, input: None, taking: None, hear: None, cycle: None, metronome: false,
             tidy: true, keyboards: vec![],
             saved: Project::default(), unsaved: vec![], unprotected: None, not_opened: None, revision: 0,
         };
@@ -176,6 +179,7 @@ impl Session {
             taking: self.taking.as_ref().map(|t| t.start),
             cycle: self.cycle,
             input: self.input.as_ref().map(|i| i.0.clone()),
+            hear: self.hear,
             metronome: self.metronome,
             tidy: self.tidy,
             keyboards: self.keyboards.clone(),
@@ -200,6 +204,8 @@ impl Session {
         if self.focus.is_none_or(|id| p.channel(id).is_none()) {
             self.focus = p.channels.iter().find(|c| c.synth.is_some()).or(p.channels.iter().find(|c| !c.timeline)).map(|c| c.id);
         }
+        // The engine does the same when a track is gone.
+        self.hear = self.hear.map(|t| if p.track(t).is_some_and(|t| !t.shared) { t } else { 0 });
         let scene = if self.song { Scene::Song } else { Scene::Pattern(self.pattern) };
         if let (Some(plan), Some((c, _))) = (Plan::compile(p, scene, |h| self.bank.get(h)), &mut self.output) {
             c.set_plan(plan).map_err(|e| e.to_string())?;
@@ -354,6 +360,24 @@ impl Session {
     pub fn set_input(&mut self, input: Option<(String, Input)>) -> Result<View, String> {
         self.not_taking()?;
         self.input = input;
+        let monitor = self.input.as_mut().and_then(|(_, i)| i.take_monitor());
+        if let Ok(a) = self.audio() {
+            a.set_input(monitor).map_err(|e| e.to_string())?;
+        }
+        // Never carried over, because the new input may be next to a speaker.
+        self.set_hear(None)
+    }
+
+    /// Plays the input back through a mixer track, or through none if `track` is 0.
+    pub fn set_hear(&mut self, track: Option<Id>) -> Result<View, String> {
+        if track.is_some() && self.input.as_ref().is_some_and(|(id, _)| id.ends_with(".monitor")) {
+            return Err("This computer is already playing that sound. Playing it again would build up into a howl.".into());
+        }
+        self.hear = track.filter(|_| self.input.is_some());
+        let hear = self.hear;
+        if let Ok(a) = self.audio() {
+            a.hear(hear).map_err(|e| e.to_string())?;
+        }
         Ok(self.view())
     }
 
@@ -405,14 +429,16 @@ impl Session {
     fn place_recording(&mut self, sample: dsp::Sample, start: u32, pass: Option<(u32, f64)>) -> Result<View, String> {
         let takes = self.history.project().channels.iter().filter_map(|c| c.name.strip_prefix("Recording ")?.parse::<u32>().ok());
         let name = format!("Recording {}", takes.max().unwrap_or(0) + 1);
+        // Where it was heard, so that it sounds the same.
+        let track = self.hear.filter(|t| *t != 0);
         match pass {
             Some((length, take_seconds)) => {
                 let seconds = sample.frames.len() as f64 / sample.rate as f64;
                 let (take, count) = count_takes(seconds, take_seconds, 60.0 / self.history.project().tempo);
                 let sample = self.bank.add(&name, sample);
-                self.edit(Command::AddTakes { name, sample, seconds, take_seconds, count, take, start, length }, false)
+                self.edit(Command::AddTakes { name, sample, seconds, take_seconds, count, take, start, length, track }, false)
             }
-            None => self.place_audio(name, sample, false, None, start),
+            None => self.place_audio(name, sample, false, None, start, track),
         }
     }
 
@@ -457,17 +483,17 @@ impl Session {
         if sample.frames.is_empty() {
             return Err("That file has no sound in it.".into());
         }
-        self.place_audio(file_name(path), sample, true, lane, start)
+        self.place_audio(file_name(path), sample, true, lane, start, None)
     }
 
-    fn place_audio(&mut self, name: String, sample: dsp::Sample, may_fit: bool, lane: Option<usize>, start: u32) -> Result<View, String> {
+    fn place_audio(&mut self, name: String, sample: dsp::Sample, may_fit: bool, lane: Option<usize>, start: u32, track: Option<Id>) -> Result<View, String> {
         let seconds = sample.frames.len() as f64 / sample.rate.max(1) as f64;
         let tempo = self.history.project().tempo;
         let fit = guess_fit(seconds, tempo).filter(|_| may_fit);
         let steps = (seconds * tempo / 60.0 * PPQ as f64 / STEP as f64).ceil().max(1.0) as u32;
         let length = fit.unwrap_or(steps.saturating_mul(STEP)).min(MAX_SONG.saturating_sub(start));
         let sample = self.bank.add(&name, sample);
-        self.edit(Command::AddAudio { name, sample, seconds, fit, lane, start, length }, false)
+        self.edit(Command::AddAudio { name, sample, seconds, fit, lane, start, length, track }, false)
     }
 
     /// Copies what an export needs.

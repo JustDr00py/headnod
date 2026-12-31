@@ -1,6 +1,6 @@
 """Drives the real app through WebKitWebDriver: painting, velocity, undo, playback, patterns, crash recovery.
 
-Usage: python3 -I app/e2e/smoke.py [steps.png] [roll.png] [synth.png] [song.png] [audio.png] [effects.png] [recover.png] [versions.png] [palette.png] [shared.png] [record.png] [takes.png]
+Usage: python3 -I app/e2e/smoke.py [steps.png] [roll.png] [synth.png] [song.png] [audio.png] [effects.png] [recover.png] [versions.png] [palette.png] [shared.png] [record.png] [takes.png] [hear.png]
 (build the app first, and the cli package for its demo project; plays silently)
 """
 import base64, json, math, os, signal, struct, subprocess, shutil, sys, tempfile, time, urllib.request, wave
@@ -13,6 +13,10 @@ data = tempfile.mkdtemp(prefix="smoke-data-")
 # speakers nor the microphone are used.
 sink = f"smoke{os.getpid()}"
 module = subprocess.run(["pactl", "load-module", "module-null-sink", f"sink_name={sink}"], capture_output=True, text=True, check=True).stdout.strip()
+# A microphone that only hears what this test plays into it.
+voice = f"voice{os.getpid()}"
+voice_module = subprocess.run(["pactl", "load-module", "module-null-sink", "media.class=Audio/Source/Virtual", f"sink_name={voice}", "channel_map=front-left,front-right"], capture_output=True, text=True, check=True).stdout.strip()
+players = []
 driver = subprocess.Popen(["WebKitWebDriver", f"--port={PORT}"], env={**os.environ, "OPENSTUDIO_DATA": data, "PIPEWIRE_NODE": sink, "TAURI_AUTOMATION": "true", "TAURI_WEBVIEW_AUTOMATION": "true"})
 session = None
 folder = None
@@ -535,6 +539,74 @@ try:
     time.sleep(0.3)
     js(delete)
     time.sleep(0.5)
+    # Hearing yourself. The microphone hears a click every quarter of a second.
+    find("show song")
+    invoke("set_input", {"id": f"pulseaudio:{sink}.monitor"})
+    check("sound that is already playing cannot be played again", "howl" in str(invoke("set_hear", {"track": 0})), True)
+    js("const s=document.querySelector('[aria-label=\"Audio input\"]');s.dispatchEvent(new Event('pointerdown',{bubbles:true}))")
+    time.sleep(0.8)
+    pick = "const s=document.querySelector(arguments[0]);s.value=[...s.options].find(o=>o.value.includes(arguments[1])||o.textContent===arguments[1]).value;s.dispatchEvent(new Event('change',{bubbles:true}))"
+    js(pick, '[aria-label="Audio input"]', voice)
+    time.sleep(1)
+    invoke("set_side", {"side": "both"})
+    with wave.open(f"{folder}/clicks.wav", "wb") as w:
+        w.setparams((2, 2, 48000, 0, "NONE", ""))
+        w.writeframes(b"".join(struct.pack("<hh", *[int(16000 * math.sin(i % 12000 * 0.3) * math.exp(-(i % 12000) / 200))] * 2) for i in range(48000 * 40)))
+    players.append(subprocess.Popen(["pw-play", "-P", f"{{ node.name={voice}-play node.autoconnect=false }}", f"{folder}/clicks.wav"]))
+    time.sleep(0.7)
+    link = lambda a, b: subprocess.run(["pw-link", a, b], check=True)
+    link(f"{voice}-play:output_FL", f"{voice}:input_FL")
+    link(f"{voice}-play:output_FR", f"{voice}:input_FR")
+    edit = lambda **c: invoke("edit", {"command": c, "gesture": False})
+    edit(type="setMasterGain", gain=0.8)
+    tracks = lambda: song()["mixer"]["tracks"]
+    at = next(i for i, t in enumerate(tracks()) if t["name"] == "Bass")
+    loudest = lambda: max(invoke("transport")["tracks"][at] for _ in range(40))
+    time.sleep(0.5)
+    check("the input is not heard unless asked for", [invoke("view")["hear"], loudest() < 1e-4], [None, True])
+    edit(type="addEffect", track=tracks()[at]["id"], kind="reverb")
+    js(pick, '[aria-label="Hear myself"]', "Bass")
+    time.sleep(3)
+    check("it is heard through the chosen track", [invoke("view")["hear"], loudest() > 0.01], [tracks()[at]["id"], True])
+    if len(sys.argv) > 13:
+        Path(sys.argv[13]).write_bytes(base64.b64decode(call("GET", f"/session/{session}/screenshot")))
+    js(pick, '[aria-label="Hear myself"]', "Plain")
+    time.sleep(1)
+    check("it advises headphones", "headphones" in js("return document.querySelector('.info')?.textContent ?? ''"), True)
+    js("[...document.querySelectorAll('.info button')].forEach(b=>b.click())")
+    # One recorder hears what goes into the microphone on its left and the app on its right.
+    players.append(subprocess.Popen(["pw-record", "-P", f"{{ node.name={voice}-both node.autoconnect=false }}", "--format", "f32", "--rate", "48000", f"{folder}/both.raw"]))
+    time.sleep(0.7)
+    link(f"{voice}-play:output_FL", f"{voice}-both:input_FL")
+    link(f"{sink}:monitor_FL", f"{voice}-both:input_FR")
+    time.sleep(3)
+    shown = invoke("transport")["delay"]
+    players[-1].send_signal(signal.SIGINT)
+    players[-1].wait()
+    both = Path(f"{folder}/both.raw").read_bytes()
+    both = both[both.find(b"data") + 8:] if both[:4] == b"RIFF" else both
+    both = [f for f in struct.iter_unpack("<ff", both[:len(both) // 8 * 8])]
+    starts = lambda side: [i for i in range(100, len(both)) if abs(both[i][side]) > 0.03 and all(abs(both[j][side]) < 0.03 for j in range(max(0, i - 3000), i))]
+    said, heard = starts(0)[1:-2], starts(1)
+    late = [next(h for h in heard if h >= s) - s for s in said]
+    late = [round(x / 48, 1) for x in late]
+    print("     heard", late, "ms late; the app says", round(shown, 1))
+    check("the delay is short and steady", max(late) < 40 and max(late) - min(late) < 3, True)
+    # Counts one more buffer than the recorder does, because that has yet to leave the sound card.
+    check("the delay shown is right to within a buffer", -1 < shown - late[-1] < 6.5, True)
+    # A recording made while hearing it through a track goes on that track, without its effects.
+    js(pick, '[aria-label="Hear myself"]', "Bass")
+    count = len(tracks())
+    find("bar 31")
+    invoke("record_audio", {"countIn": False, "nudge": 0})
+    time.sleep(2.5)
+    invoke("stop")
+    new = song()["channels"][-1]
+    check("a recording goes on the track it was heard through", [new["track"], len(tracks())], [tracks()[at]["id"], count])
+    shape = invoke("waveform", {"hash": new["sample"]["hash"]})
+    check("the recording has none of the reverb", sum(x < 0.002 for x in shape) / len(shape) > 0.6, True)
+    invoke("set_input", {"id": None})
+    check("closing the input stops it", [invoke("view")["hear"], invoke("transport")["delay"]], [None, None])
     check("no error is shown at the end", js("return document.querySelectorAll('.error').length"), 0)
 finally:
     if session:
@@ -543,7 +615,11 @@ finally:
         except Exception as e:
             print("could not close the session:", e)
     driver.terminate()
+    for p in players:
+        p.kill()
+        p.wait()
     subprocess.run(["pactl", "unload-module", module])
+    subprocess.run(["pactl", "unload-module", voice_module])
     if folder:
         shutil.rmtree(folder)
     shutil.rmtree(data, ignore_errors=True)

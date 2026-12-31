@@ -307,7 +307,7 @@ impl Project {
     }
 
     /// The timeline channel that plays a sample, made if this is its first clip.
-    pub(crate) fn timeline_channel(&mut self, name: &str, sample: &SampleRef) -> Id {
+    pub(crate) fn timeline_channel(&mut self, name: &str, sample: &SampleRef, track: Option<Id>) -> Id {
         let same = |c: &&crate::Channel| c.timeline && c.sample.as_ref().is_some_and(|s| s.hash == sample.hash);
         if let Some(c) = self.channels.iter().find(same) {
             return c.id;
@@ -315,6 +315,11 @@ impl Project {
         let id = self.add_channel(name, Some(sample.clone()), None);
         if let Some(c) = self.channels.iter_mut().find(|c| c.id == id) {
             c.timeline = true;
+            if let Some(shared) = track.filter(|t| self.mixer.tracks.iter().any(|m| m.id == *t && !m.shared)) {
+                // Its own track is not needed.
+                let own = c.track.replace(shared);
+                self.mixer.tracks.retain(|t| Some(t.id) != own);
+            }
         }
         id
     }

@@ -251,3 +251,5 @@ input.shift { width: 58px; padding: 5px 6px; }
 .takeWaves { position: relative; flex: 1; min-width: 0; overflow: hidden; }
 .takeWaves canvas { display: block; touch-action: none; cursor: text; }
 .takeLine { position: absolute; top: 0; left: 0; width: 2px; background: var(--coral); opacity: 0; pointer-events: none; }
+select.hear { width: 110px; text-overflow: ellipsis; }
+.delay { min-width: 100px; color: var(--soft); font-variant-numeric: tabular-nums; }
