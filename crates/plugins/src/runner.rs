@@ -78,6 +78,10 @@ pub fn run() -> ! {
             continue;
         }
         let Ok((request, bytes)) = receive::<Request>(&mut socket) else { break };
+        // What the plugin asked for meanwhile, such as another delay, is part of the answer.
+        if let Some(p) = &mut plugin {
+            p.look_after();
+        }
         let mut out = vec![];
         let answer = answer(&mut plugin, &memory, request, &bytes, &mut out).unwrap_or_else(Answer::Refused);
         if send(&mut socket, &answer, &out).is_err() {

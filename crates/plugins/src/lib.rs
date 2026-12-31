@@ -328,6 +328,11 @@ impl Marks {
         self.0.window.load(Relaxed) != 0
     }
 
+    /// Frames that the plugin delays sound by. It may change at any time.
+    pub fn latency(&self) -> u32 {
+        self.0.latency.load(Relaxed)
+    }
+
     /// Grows when the user changes something there, such as a setting or a preset.
     pub fn touched(&self) -> u32 {
         self.0.touched.load(Relaxed)

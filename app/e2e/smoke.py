@@ -947,6 +947,11 @@ try:
     click("Undo")
     click("Open again")
     check("it can be opened again", [until(troubles, {}), js("return document.querySelectorAll('.error').length")], [{}, 0])
+    # Fault 5 makes it ten milliseconds late.
+    js("const s=document.querySelector('.plugged select');s.value='5';s.dispatchEvent(new Event('change',{bubbles:true}))")
+    check("a late plugin says what it adds", until(lambda: "Adds 10.0 ms" in words_in(".plugged header")), True)
+    check("and the rest plays on with it", [until(lambda: abs(loudness() - loud) < 0.02), troubles()], [True, {}])
+    click("Undo")
     invoke("stop")
     check("each plugin has its own process", hosts() - before, 3)
     js("document.querySelector('[aria-label=\"Remove Test tone\"]').click()")

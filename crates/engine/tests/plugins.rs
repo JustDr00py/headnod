@@ -2,7 +2,7 @@
 use assert_no_alloc::{AllocDisabler, assert_no_alloc};
 use dsp::{Sample, Sounds};
 use engine::{Controller, Plan, Rack, Renderer, Scene, Trouble, render_offline};
-use model::{BAR, Clip, Command, Content, Note, Point, Project, STEP, Target};
+use model::{BAR, Clip, Command, Content, EffectKind, Note, Point, Project, STEP, Target};
 use plugins::Catalogue;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -23,6 +23,8 @@ const TESTS: &[Test] = &[
     ("effects follow their settings, automation and bypass", effects_follow_their_settings),
     ("live playback takes new settings and never allocates", live_playback_takes_new_settings),
     ("changes in a window reach the project and can be undone", windows_change_the_project),
+    ("everything waits for plugins that are late", everything_waits_for_late_plugins),
+    ("the playhead and the metronome wait as well", the_playhead_waits),
     ("a crash is noticed and the plugin can be opened again", a_crash_is_noticed),
     ("an export says which plugin does not work", exports_say_what_is_wrong),
 ];
@@ -45,10 +47,9 @@ fn program() -> PathBuf {
 fn find_plugins() -> Catalogue {
     // Tests are in `deps`, next to `examples`.
     let file = program().ancestors().nth(2).unwrap().join("examples/libtest_plugin.so");
-    if !file.exists() {
-        let built = std::process::Command::new(env!("CARGO")).args(["build", "-p", "plugins", "--example", "test_plugin"]).status().unwrap();
-        assert!(built.success() && file.exists(), "the test plugin was not built at {}", file.display());
-    }
+    // Cargo does not know that these tests need it. An old one would test the wrong thing.
+    let built = std::process::Command::new(env!("CARGO")).args(["build", "-q", "-p", "plugins", "--example", "test_plugin"]).status().unwrap();
+    assert!(built.success() && file.exists(), "the test plugin was not built at {}", file.display());
     // Plugins end in `.clap`, and stay in place while the tests run.
     let folder = file.with_file_name("clap");
     std::fs::create_dir_all(&folder).unwrap();
@@ -264,6 +265,117 @@ fn live_playback_takes_new_settings(catalogue: &Arc<Catalogue>) {
     live.sync(&p);
     assert_eq!(live.listen(3), 0.0);
     assert_eq!(live.rack.units().count(), 0);
+}
+
+/// This makes the test plugin 480 frames late.
+fn late(owner: u64) -> Command {
+    Command::SetPluginValue { owner, setting: 7, value: 5.0 }
+}
+
+fn alike(a: &[f32], b: &[f32], what: &str) {
+    // A late one may end within a block, so the tails need not be equally long.
+    let worst = (0..a.len().max(b.len())).map(|i| (a.get(i).unwrap_or(&0.0) - b.get(i).unwrap_or(&0.0)).abs()).enumerate().fold((0, 0.0f32), |m, x| if x.1 > m.1 { x } else { m });
+    // Gains glide in blocks, which begin elsewhere now. One frame too early or late would be 0.01 or more.
+    assert!(worst.1 < 5e-4, "{what}: {} apart at frame {}", worst.1, worst.0);
+}
+
+/// A song with every way that sound can take: tracks, a send, a compressor that follows another track,
+/// and automation. Returns the two tracks and the shared one.
+fn full_song(p: &mut Project) -> [u64; 3] {
+    let (one, two) = (tone(p), tone(p));
+    let [a, b] = [0, 1].map(|i| p.channels[i].track.unwrap());
+    apply(p, &[Command::AddShared { name: "Room".into(), kind: EffectKind::Delay }]);
+    let room = p.mixer.tracks.last().unwrap().id;
+    apply(p, &[Command::AddEffect { track: Some(b), kind: EffectKind::Compressor }]);
+    let squeeze = p.next_id - 1;
+    apply(p, &[
+        Command::SetNotes { pattern: 1, channel: one, notes: vec![note(0, STEP, 69), note(5 * STEP, 2 * STEP, 60)] },
+        Command::SetNotes { pattern: 1, channel: two, notes: vec![note(0, 12 * STEP, 50)] },
+        Command::SetEffectKey { effect: squeeze, track: Some(a) },
+        Command::SetSend { track: a, to: room, amount: 0.5 },
+        Command::AddClip { lane: 0, pattern: 1, start: 0, length: BAR },
+        Command::AddAutomation { target: Target::TrackGain { track: a }, lane: None, start: 0, length: BAR },
+    ]);
+    let clip = p.song.clips.last().unwrap().clone();
+    let Content::Automation(mut c) = clip.content.clone() else { panic!("{clip:?}") };
+    c.points = vec![Point { tick: 0, value: 0.9 }, Point { tick: BAR, value: 0.1 }];
+    apply(p, &[Command::SetClip { clip: Clip { content: Content::Automation(c), ..clip } }]);
+    [a, b, room]
+}
+
+fn everything_waits_for_late_plugins(catalogue: &Arc<Catalogue>) {
+    let mut p = Project::default();
+    let places = full_song(&mut p);
+    let wanted = render(&p, Scene::Song, catalogue);
+    assert!(peak(&wanted) > 0.1);
+    // One late plugin anywhere changes nothing in an export, and neither do several.
+    let mut all = p.clone();
+    for (name, track) in [("a followed track", Some(places[0])), ("a track with a compressor", Some(places[1])), ("a shared track", Some(places[2])), ("master", None)] {
+        let mut q = p.clone();
+        for p in [&mut q, &mut all] {
+            let owner = effect(p, track, "test.trouble");
+            apply(p, &[late(owner)]);
+        }
+        alike(&render(&q, Scene::Song, catalogue), &wanted, name);
+    }
+    alike(&render(&all, Scene::Song, catalogue), &wanted, "all of them");
+    for i in [0, 1] {
+        for p in [&mut p, &mut all] {
+            let owner = p.channels[i].id;
+            apply(p, &[Command::SetPluginValue { owner, setting: 3, value: 1.0 }]);
+            alike(&render(p, Scene::Song, catalogue), &wanted, "instruments");
+        }
+    }
+}
+
+fn the_playhead_waits(catalogue: &Arc<Catalogue>) {
+    let mut p = Project::default();
+    let channel = tone(&mut p);
+    let track = p.channels[0].track;
+    apply(&mut p, &[Command::SetNotes { pattern: 1, channel, notes: vec![note(0, STEP, 69)] }, Command::SetMasterGain { gain: 1.0 }, Command::SetChannelGain { channel, gain: 1.0 }]);
+    let owner = effect(&mut p, track, "test.trouble");
+    let mut live = Live::new(&p, catalogue);
+    live.control.stop().unwrap();
+    live.listen(1);
+    apply(&mut p, &[late(owner)]);
+    live.sync(&p);
+    // It says so only later, which calls for a new plan.
+    let end = Instant::now() + Duration::from_secs(10);
+    while !live.rack.watch() {
+        assert!(Instant::now() < end, "the delay went unnoticed");
+        live.listen(1);
+    }
+    assert!(live.rack.trouble().is_empty());
+    live.sync(&p);
+    live.listen(60);
+    // At 120 BPM, a frame is 0.04 ticks.
+    let place = |live: &Live| live.control.status.position_ticks();
+    live.control.metronome(true).unwrap();
+    live.control.play().unwrap();
+    let mut out = vec![[0.0; 2]; 480];
+    live.renderer.process(&mut out);
+    // Nothing is heard yet, not even a click, and the playhead waits at the start.
+    assert_eq!((peak(out.as_flattened()), place(&live)), (0.0, 0.0));
+    live.renderer.process(&mut out);
+    assert!(peak(&out.as_flattened()[..20]) > 0.05);
+    assert!((place(&live) - 480.0 * 0.04).abs() < 0.1, "{}", place(&live));
+    // Around the end of the pattern, it shows the end while that is heard.
+    let end = BAR as f64;
+    live.control.seek(end - 480.0 * 0.04).unwrap();
+    live.renderer.process(&mut out);
+    live.renderer.process(&mut out[..240]);
+    assert!((place(&live) - (end - 240.0 * 0.04)).abs() < 0.1, "{}", place(&live));
+    live.renderer.process(&mut out);
+    assert!((place(&live) - 240.0 * 0.04).abs() < 0.1, "{}", place(&live));
+    // Turned off, it delays nothing.
+    apply(&mut p, &[Command::SetEffectOn { effect: owner, on: false }]);
+    live.sync(&p);
+    live.listen(5);
+    live.control.stop().unwrap();
+    live.listen(3);
+    live.control.play().unwrap();
+    live.renderer.process(&mut out);
+    assert!(peak(&out.as_flattened()[..20]) > 0.05);
 }
 
 /// Needs a screen, on which a small window opens for a moment.

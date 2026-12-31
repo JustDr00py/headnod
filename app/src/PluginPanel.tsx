@@ -126,7 +126,7 @@ export function PluginPanel({ project, owner, trouble }: { project: Project; own
     <section className="plugged" aria-label={`${plugin.name} settings`}>
       <header>
         <strong>{pluginOwner(project, owner) === plugin.name ? '' : `${pluginOwner(project, owner)} · `}{plugin.name}</strong>
-        {info && info.delay >= 0.1 && <span className="problem" title="The plugin needs this long to work. Headnod does not make up for it yet.">Plays {info.delay.toFixed(1)} ms late</span>}
+        {info && info.delay >= 0.1 && <span className="hint" title="The plugin needs this long to work, so Headnod holds everything else back to keep it together. Keys and inputs that you play are heard that much later too, unless you turn the plugin off.">Adds {info.delay.toFixed(1)} ms</span>}
         {info && info.settings.length > 12 && <input type="search" aria-label="Find a setting" placeholder="Find a setting" value={search} onChange={(e) => setSearch(e.target.value)} />}
         {window && <button onClick={() => showPlugin(owner)}>Open window</button>}
         <button className="quiet" onClick={() => openPlugin(null)}>Close</button>

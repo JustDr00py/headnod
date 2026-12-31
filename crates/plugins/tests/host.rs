@@ -119,7 +119,10 @@ fn a_plugin_that_fails_only_costs_one_wait() {
     }
     assert_eq!(p.latency(), 480);
     line.send(set(0.0));
+    audio.fill([0.5; 2]);
     assert_eq!(line.process(&mut audio, STOPPED, ENOUGH), Outcome::Done);
+    assert_eq!(audio[9], [0.0; 2]);
+    audio.fill([0.5; 2]);
     // And one that crashes takes nothing with it.
     line.send(set(1.0));
     let start = Instant::now();

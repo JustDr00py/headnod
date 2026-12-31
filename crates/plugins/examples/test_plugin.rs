@@ -21,6 +21,9 @@ struct Plugin {
     other: AtomicU64,
     /// Another start gives this delay.
     late: AtomicBool,
+    /// The sound of that delay.
+    line: Vec<[f32; 2]>,
+    at: usize,
     rate: f64,
     key: Option<(i16, f64)>,
     phase: f64,
@@ -96,9 +99,19 @@ unsafe extern "C" fn process(p: *const clap_plugin, process: *const clap_process
                     Sort::Trouble => input(),
                 };
             }
+            if me.late.load(Relaxed) {
+                for (side, out) in output.iter().enumerate() {
+                    std::ptr::swap((*out).add(i), &mut me.line[me.at][side]);
+                }
+                me.at = (me.at + 1) % me.line.len();
+            }
             if let Some((key, _)) = me.key {
                 me.phase = (me.phase + 440.0 * 2f64.powf((key as f64 - 69.0) / 12.0) / me.rate).fract();
             }
+        }
+        // The other setting makes the tone late.
+        if me.sort == Sort::Tone && me.other.load(Relaxed) == 1f64.to_bits() && !me.late.swap(true, Relaxed) {
+            (*me.host).request_restart.unwrap()(me.host);
         }
         if me.sort == Sort::Trouble {
             match me.value() as i32 {
@@ -265,7 +278,7 @@ unsafe extern "C" fn create(_: *const clap_plugin_factory, host: *const clap_hos
         stop_processing: Some(nothing), reset: Some(nothing), process: Some(process), get_extension: Some(extension), on_main_thread: Some(nothing),
     };
     let start = if sort == Sort::Trouble { 0.0f64 } else { 1.0 };
-    let me = Box::leak(Box::new(Plugin { sort, host, clap, value: AtomicU64::new(start.to_bits()), other: AtomicU64::new(0), late: AtomicBool::new(false), rate: 48_000.0, key: None, phase: 0.0 }));
+    let me = Box::leak(Box::new(Plugin { sort, host, clap, value: AtomicU64::new(start.to_bits()), other: AtomicU64::new(0), late: AtomicBool::new(false), line: vec![[0.0; 2]; 480], at: 0, rate: 48_000.0, key: None, phase: 0.0 }));
     me.clap.plugin_data = (&raw mut *me).cast();
     &me.clap
 }

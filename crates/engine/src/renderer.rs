@@ -242,6 +242,10 @@ pub struct Renderer {
     started: u64,
     /// Chooses between an instrument's sounds. It always begins the same, so exports repeat exactly.
     random: u32,
+    /// Frames since playback last started, stopped or jumped, and where it was just before if it played.
+    /// For a while after that, plugins that delay sound still work on what came before.
+    since: usize,
+    before: Option<f64>,
     /// Where playback last jumped to; audio clips fade in from there.
     entered: f64,
     /// Position and level of audio clips fading out where playback was before a jump.
@@ -322,6 +326,8 @@ pub fn new(rate: u32) -> (Controller, Renderer) {
         cursor: 0,
         started: 0,
         random: 0x9E37_79B9,
+        since: 0,
+        before: None,
         entered: -1.0,
         leaving: None,
         retiring: None,
@@ -386,8 +392,34 @@ impl Renderer {
             // Non-negative floats order the same as their bits.
             shared.fetch_max(p.to_bits(), Relaxed);
         }
-        self.status.position.store(self.position.to_bits(), Relaxed);
+        // What is heard now, rather than what is worked out.
+        let late = self.plan.as_ref().map_or(0, |p| p.late);
+        let start = self.position - self.since as f64 * self.per_frame();
+        let position = if self.playing { self.position_before(late).unwrap_or(start) } else { self.position };
+        self.status.position.store(position.to_bits(), Relaxed);
         self.status.playing.store(self.playing || self.count_in > 0, Relaxed);
+    }
+
+    /// Ticks in a frame.
+    fn per_frame(&self) -> f64 {
+        self.plan.as_ref().map_or(0.0, |p| p.speed / self.rate)
+    }
+
+    /// Where the song was some frames ago, or `None` if it did not play.
+    fn position_before(&self, frames: usize) -> Option<f64> {
+        self.position_before_at(frames, self.per_frame())
+    }
+
+    fn position_before_at(&self, frames: usize, per_frame: f64) -> Option<f64> {
+        let left = frames.saturating_sub(self.since);
+        let from = if left > 0 { self.before } else { self.playing.then_some(self.position) };
+        from.map(|p| p - if left > 0 { left } else { frames } as f64 * per_frame)
+    }
+
+    /// Call before playback starts, stops or jumps.
+    fn leave(&mut self) {
+        self.before = self.playing.then_some(self.position);
+        self.since = 0;
     }
 
     fn frames_per_beat(&self) -> f64 {
@@ -410,12 +442,17 @@ impl Renderer {
 
     fn start_take(&mut self) {
         self.start_playing();
-        self.status.take.store(self.rendered + 1, Relaxed);
+        let late = self.plan.as_ref().map_or(0, |p| p.late);
+        self.status.take.store(self.rendered + late as u64 + 1, Relaxed);
     }
 
     fn start_playing(&mut self) {
+        if !self.playing {
+            self.leave();
+        }
         if let Some(p) = self.plan.as_mut().filter(|p| !self.playing && p.automated()) {
-            p.automate(Some(self.position));
+            // Whatever is late has had silence until now, so it can be where it is going to start.
+            p.automate(|_| Some(self.position));
             p.settle();
         }
         self.playing = true;
@@ -451,6 +488,7 @@ impl Renderer {
                     }
                 }
                 if self.playing && self.position >= plan.length && !self.endless && !self.looping {
+                    self.leave();
                     self.position %= plan.length;
                     self.played = self.position;
                 }
@@ -539,6 +577,7 @@ impl Renderer {
         if self.playing {
             self.leaving = Some((self.position, 1.0));
         }
+        self.leave();
         self.entered = tick;
         self.position = tick;
         self.looping = self.cycle.is_some_and(|c| tick < c.1);
@@ -633,10 +672,16 @@ impl Renderer {
         let playing = self.playing;
         self.preview[..frames].fill([0.0; 2]);
         let glide = 1.0 - (-(frames as f32) / (GLIDE_SECONDS * self.rate as f32)).exp();
-        if let Some(plan) = &mut self.plan {
+        if let Some(mut plan) = self.plan.take() {
             if plan.automated() {
-                plan.automate(self.playing.then_some(self.position));
+                // Nothing before the start was heard, so controls wait there.
+                let first = self.playing.then(|| self.position - self.since as f64 * plan.speed / self.rate).filter(|_| self.before.is_none());
+                let per_frame = plan.speed / self.rate;
+                plan.automate(|late| self.position_before_at(late, per_frame).or(first));
             }
+            self.plan = Some(plan);
+        }
+        if let Some(plan) = &mut self.plan {
             for b in &mut plan.buses {
                 b.buffer[..frames].fill([0.0; 2]);
                 b.prepare(glide);
@@ -669,6 +714,7 @@ impl Renderer {
         if let Some(plan) = &mut self.plan {
             let moment = Moment { playing, tempo: plan.speed * 60.0 / PPQ as f64, beats: start / PPQ as f64 };
             let pace = Pace { moment, most: self.patience.unwrap_or(PATIENCE) };
+            plan.align(frames, self.rate);
             plan.play_plugins(frames, self.rate, pace);
             plan.save_keys(frames);
             for shared in [false, true] {
@@ -698,7 +744,17 @@ impl Renderer {
                 c.gain.now = c.gain.next;
             }
         }
-        self.click.mix(out, self.rate as f32);
+        match self.plan.as_mut().filter(|p| p.after.holds()) {
+            Some(plan) => {
+                let mut clicks = [[0.0; 2]; BLOCK];
+                self.click.mix(&mut clicks[..frames], self.rate as f32);
+                plan.after.process(&mut clicks[..frames], self.rate as f32);
+                for (o, x) in out.iter_mut().zip(&clicks) {
+                    *o = [o[0] + x[0], o[1] + x[1]];
+                }
+            }
+            None => self.click.mix(out, self.rate as f32),
+        }
     }
 
     /// Adds the open input to its track, as loud as a recording of it would be.
@@ -706,7 +762,10 @@ impl Renderer {
         let track = self.input.as_mut().and_then(|m| m.read(&mut self.heard[..frames], self.due, self.hear));
         let played = self.status.heard.load(Relaxed) + ((self.rendered + frames as u64) as f64 / self.rate * 1e9) as i64;
         let captured = self.input.as_ref().and_then(|m| m.captured());
-        self.status.delay.store(captured.map_or(0, |c| (played - c).max(1)), Relaxed);
+        // Through a track, it is as late as everything else.
+        let late = self.plan.as_ref().filter(|p| track.is_some_and(|t| p.buses.iter().skip(1).any(|b| b.id == t))).map_or(0, |p| p.late);
+        let late = (late as f64 / self.rate * 1e9) as i64;
+        self.status.delay.store(captured.map_or(0, |c| (played + late - c).max(1)), Relaxed);
         let Some(track) = track else { return };
         let bus = self.plan.as_mut().and_then(|p| p.buses.iter_mut().skip(1).find(|b| b.id == track));
         let to = bus.map_or(&mut self.preview, |b| &mut b.buffer);
@@ -720,6 +779,7 @@ impl Renderer {
     /// Plays events due now, then moves the transport to the next event, loop point or `limit`.
     fn advance(&mut self, limit: usize) -> usize {
         if !self.playing {
+            self.since = self.since.saturating_add(limit);
             return limit;
         }
         let Some(plan) = &self.plan else { return limit };
@@ -732,6 +792,7 @@ impl Renderer {
             self.jump(start);
             self.position += over;
         } else if self.position + tolerance >= length && !endless {
+            self.leave();
             self.position = (self.position - length).max(0.0);
             self.played = -1.0;
             self.cursor = 0;
@@ -753,6 +814,7 @@ impl Renderer {
         let next = self.plan.as_ref().and_then(|p| p.events.get(self.cursor)).map_or(if endless { f64::INFINITY } else { length }, |e| e.tick);
         let n = (((next - self.position) / per_frame - 1e-4).ceil() as usize).clamp(1, limit);
         self.position += n as f64 * per_frame;
+        self.since = self.since.saturating_add(n);
         n
     }
 
@@ -775,7 +837,12 @@ impl Renderer {
         for (index, b) in plan.buses.iter().enumerate() {
             // The master volume is applied to previews later.
             let gain = if index == 0 { [1.0; 2] } else { std::array::from_fn(|s| b.gain.now[s] * b.direct.now[s]) };
-            for (o, x) in self.preview.iter_mut().zip(&b.buffer[..frames]) {
+            // What is held back has to fade where it is held back.
+            let out = match &mut self.plan {
+                Some(p) if p.late > 0 => &mut p.buses[0].buffer,
+                _ => &mut self.preview,
+            };
+            for (o, x) in out.iter_mut().zip(&b.buffer[..frames]) {
                 o[0] += x[0] * gain[0];
                 o[1] += x[1] * gain[1];
             }
@@ -943,7 +1010,14 @@ pub fn render_offline(plan: Plan, rate: u32, loops: u32) -> Vec<Frame> {
     let _ = control.play();
     let mut out = vec![[0.0; 2]; body];
     renderer.process(&mut out);
+    renderer.leave();
     renderer.playing = false;
+    // Plugins that delay sound make all of it late, which the file should not be.
+    let late = renderer.plan.as_ref().map_or(0, |p| p.late);
+    let mut rest = vec![[0.0; 2]; late];
+    renderer.process(&mut rest);
+    out.drain(..late.min(body));
+    out.extend_from_slice(&rest[late - late.min(body)..]);
     let mut tail = [[0.0; 2]; BLOCK];
     let mut quiet = 0;
     // A tail that never fades is cut off after half a minute.

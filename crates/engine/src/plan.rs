@@ -1,3 +1,4 @@
+use crate::delay::Delay;
 use crate::plugin::{Pace, PlanPlugin, Rack};
 use crate::renderer::Source;
 use crate::spectrum::Tap;
@@ -60,6 +61,10 @@ pub struct Plan {
     automation: Vec<Automated>,
     /// Untouched copies of tracks that compressors follow: the bus, and its latest block.
     keys: Vec<(usize, Vec<Frame>)>,
+    /// Frames between working something out and hearing it, because of plugins that delay sound.
+    pub(crate) late: usize,
+    /// Holds back what is added at the very end, by `late`.
+    pub(crate) after: Delay,
 }
 
 /// Frames between updates of an effect's settings.
@@ -76,10 +81,21 @@ struct PlanEffect {
     on: bool,
     /// Index into `Plan::keys`.
     key: Option<usize>,
+    /// Keeps that one together with the sound here.
+    key_line: Delay,
     plugin: Option<PlanPlugin>,
+    /// The sound without the plugin, as late as the plugin makes it.
+    dry: Delay,
+    /// How late sound arrives here.
+    arrives: usize,
 }
 
 impl PlanEffect {
+    /// One that is off does not delay anything.
+    fn late(&self) -> usize {
+        self.plugin.as_ref().filter(|_| self.on).map_or(0, |p| p.late)
+    }
+
     fn process(&mut self, buffer: &mut [Frame], keys: &[(usize, Vec<Frame>)], rate: f32, step: f32, listen: Option<usize>, pace: Pace) {
         if self.level == 0.0 && !self.on {
             return;
@@ -88,12 +104,19 @@ impl PlanEffect {
             if let Some(p) = &self.plugin {
                 let mut dry = [[0.0; 2]; BLOCK];
                 dry[..buffer.len()].copy_from_slice(buffer);
-                p.process(buffer, pace);
+                self.dry.process(&mut dry[..buffer.len()], rate);
+                p.process(buffer, pace.before(self.arrives, rate as f64));
                 self.blend(buffer, &dry, rate);
             }
             return;
         }
-        let key = self.key.map(|i| &keys[i].1[..buffer.len()]);
+        let mut follow = [[0.0; 2]; BLOCK];
+        let key = self.key.map(|i| {
+            let follow = &mut follow[..buffer.len()];
+            follow.copy_from_slice(&keys[i].1[..buffer.len()]);
+            self.key_line.process(follow, rate);
+            &*follow
+        });
         for (i, chunk) in buffer.chunks_mut(EFFECT_BLOCK).enumerate() {
             let glide = 1.0 - (-(chunk.len() as f32) / (0.01 * rate)).exp();
             for (i, (now, target)) in self.now.iter_mut().zip(self.target).enumerate() {
@@ -166,6 +189,8 @@ struct Automated {
     /// The control's own setting, used before the first clip and while stopped.
     base: f32,
     clips: Vec<(f64, f64, Automation)>,
+    /// How late the sound is that it acts on.
+    late: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -220,6 +245,8 @@ pub(crate) struct PlanChannel {
     plugged: bool,
     /// How often each key of the instrument has played, for sounds that take turns.
     turns: Vec<u32>,
+    /// Keeps a plugin's sound together with the rest of its track.
+    line: Delay,
     pub bus: usize,
     pub gain: Smooth,
 }
@@ -239,6 +266,11 @@ pub(crate) struct Bus {
     pub direct: Smooth,
     /// One for every shared track.
     sends: Vec<PlanSend>,
+    /// Keep the track together with slower ones: what plays on it, what master hears of it, and what
+    /// it sends.
+    input: Delay,
+    output: Delay,
+    sending: Delay,
 }
 
 struct PlanSend {
@@ -249,7 +281,7 @@ struct PlanSend {
 
 impl Bus {
     fn new(id: Id, volume: f32, pan: Option<f32>, on: bool) -> Self {
-        let mut b = Self { id, gain: Smooth::new([0.0; 2]), buffer: vec![[0.0; 2]; BLOCK], volume, pan, on, effects: vec![], shared: false, direct: Smooth::new([1.0; 2]), sends: vec![] };
+        let mut b = Self { id, gain: Smooth::new([0.0; 2]), buffer: vec![[0.0; 2]; BLOCK], volume, pan, on, effects: vec![], shared: false, direct: Smooth::new([1.0; 2]), sends: vec![], input: Delay::default(), output: Delay::default(), sending: Delay::default() };
         b.aim();
         b.gain = Smooth::new(b.gain.target);
         b
@@ -363,6 +395,7 @@ impl Plan {
                 plugin: None,
                 plugged: c.plugin.is_some(),
                 turns: if c.instrument.is_some() { vec![0; 128] } else { vec![] },
+                line: Delay::default(),
                 bus: track.map_or(0, |i| i + 1),
                 gain: Smooth::new(pan_gains(if on { c.gain } else { 0.0 }, c.pan)),
             }
@@ -392,7 +425,7 @@ impl Plan {
             Scene::Pattern(_) => (vec![], vec![]),
         };
         let speed = PPQ as f64 * project.tempo / 60.0;
-        Some(Self { speed, length: length as f64, events, channels, buses, clips, automation, keys })
+        Some(Self { speed, length: length as f64, events, channels, buses, clips, automation, keys, late: 0, after: Delay::default() })
     }
 
     /// Lets the plugins of `project`, from which this was compiled, play. Without this, or before they
@@ -415,7 +448,82 @@ impl Plan {
             }
         }
         self.automation = automation;
+        self.compensate();
         self
+    }
+
+    /// Delays everything by as much as the slowest plugins make necessary, so that it all stays together.
+    fn compensate(&mut self) {
+        // When sound is ready to enter the effects of each track. First, its instruments have to be there.
+        let mut enters = vec![0; self.buses.len()];
+        for c in &self.channels {
+            enters[c.bus] = enters[c.bus].max(c.plugin.as_ref().map_or(0, |p| p.late));
+        }
+        let before = |b: &Bus, i: usize| b.effects[..i].iter().map(PlanEffect::late).sum::<usize>();
+        // A compressor has to wait for the track it follows.
+        let wait = |enters: &mut [usize]| {
+            for _ in 0..self.buses.len() {
+                let old = enters.to_vec();
+                for (bus, b) in self.buses.iter().enumerate() {
+                    for (i, key) in b.effects.iter().enumerate().filter_map(|(i, e)| Some((i, e.key?))) {
+                        enters[bus] = enters[bus].max(enters[self.keys[key].0].saturating_sub(before(b, i)));
+                    }
+                }
+                if old == enters {
+                    break;
+                }
+            }
+        };
+        wait(&mut enters);
+        let leaves = |enters: &[usize], shared: bool| {
+            self.buses.iter().zip(enters).skip(1).filter(|(b, _)| b.shared == shared).map(|(b, at)| at + before(b, b.effects.len())).max().unwrap_or(0)
+        };
+        // Shared tracks wait for all others, and master for everything.
+        let sent = leaves(&enters, false);
+        for (at, _) in enters.iter_mut().zip(&self.buses).skip(1).filter(|(_, b)| b.shared) {
+            *at = sent.max(*at);
+        }
+        wait(&mut enters);
+        let sent = sent.max(leaves(&enters, false));
+        enters[0] = enters[0].max(sent).max(leaves(&enters, true));
+
+        let mut exits = vec![];
+        for (bus, b) in self.buses.iter_mut().enumerate() {
+            let mut at = enters[bus];
+            b.input = Delay::new(at);
+            for e in &mut b.effects {
+                e.arrives = at;
+                e.dry = Delay::new(e.late());
+                // The keys are kept as they enter their own effects.
+                e.key_line = Delay::new(e.key.map_or(0, |k| at.saturating_sub(enters[self.keys[k].0])));
+                at += e.late();
+            }
+            exits.push(at);
+        }
+        let shared = self.buses.iter().position(|b| b.shared).map(|i| enters[i]);
+        for (bus, b) in self.buses.iter_mut().enumerate().skip(1) {
+            b.output = Delay::new(enters[0] - exits[bus]);
+            b.sending = Delay::new(shared.filter(|_| !b.shared).map_or(0, |s| s.saturating_sub(exits[bus])));
+        }
+        for c in &mut self.channels {
+            c.line = Delay::new(enters[c.bus] - c.plugin.as_ref().map_or(0, |p| p.late));
+        }
+        self.late = exits[0];
+        self.after = Delay::new(self.late);
+        for a in &mut self.automation {
+            a.late = match a.control {
+                Control::Volume(i) | Control::Pan(i) | Control::Send(i, _) => exits[i],
+                Control::Effect(bus, i, _) | Control::Plugin(Owner::Effect(bus, i), _) => self.buses[bus].effects[i].arrives,
+                Control::Synth(..) | Control::Plugin(Owner::Channel(_), _) => 0,
+            };
+        }
+    }
+
+    /// Holds back what tracks play until their plugin instruments catch up.
+    pub(crate) fn align(&mut self, frames: usize, rate: f64) {
+        for b in &mut self.buses {
+            b.input.process(&mut b.buffer[..frames], rate as f32);
+        }
     }
 
     fn plugin(&mut self, owner: Owner) -> Option<&mut PlanPlugin> {
@@ -431,10 +539,12 @@ impl Plan {
 
     /// Adds the plugin instruments, which have got their notes, to their tracks.
     pub(crate) fn play_plugins(&mut self, frames: usize, rate: f64, pace: Pace) {
-        for c in &self.channels {
+        for c in &mut self.channels {
             let Some(p) = &c.plugin else { continue };
             let mut sound = [[0.0; 2]; BLOCK];
-            if p.play(&mut sound[..frames], pace, rate) {
+            let plays = p.play(&mut sound[..frames], pace, rate);
+            c.line.process(&mut sound[..frames], rate as f32);
+            if plays || c.line.holds() {
                 for (i, (o, x)) in self.buses[c.bus].buffer.iter_mut().zip(&sound[..frames]).enumerate() {
                     let g = c.gain.at(i as f32 / frames as f32);
                     o[0] += x[0] * g[0];
@@ -448,13 +558,13 @@ impl Plan {
         !self.automation.is_empty()
     }
 
-    /// Moves automated controls to where they belong at a song position, or back to their own
-    /// settings when `None`.
-    pub(crate) fn automate(&mut self, tick: Option<f64>) {
+    /// Moves automated controls to where they belong. `tick` gives the song position some frames ago, or
+    /// `None` if nothing played then, which moves them back to their own settings.
+    pub(crate) fn automate(&mut self, tick: impl Fn(usize) -> Option<f64>) {
         // Put back below. Moving a list allocates nothing.
         let automation = std::mem::take(&mut self.automation);
         for a in &automation {
-            let v = tick.map_or(a.base, |t| a.value(t));
+            let v = tick(a.late).map_or(a.base, |t| a.value(t));
             match a.control {
                 Control::Volume(i) => self.buses[i].volume = v,
                 Control::Pan(i) => self.buses[i].pan = Some(v),
@@ -506,16 +616,24 @@ impl Plan {
         let sends = std::mem::take(&mut self.buses[bus].sends);
         let (gain, direct) = (self.buses[bus].gain, self.buses[bus].direct);
         let mut peak = 0.0f32;
-        for (i, (x, m)) in buffer[..frames].iter_mut().zip(&mut self.buses[0].buffer).enumerate() {
-            let t = i as f32 / frames as f32;
-            let (g, d) = (gain.at(t), direct.at(t));
+        for (i, x) in buffer[..frames].iter_mut().enumerate() {
+            let g = gain.at(i as f32 / frames as f32);
             *x = [x[0] * g[0], x[1] * g[1]];
-            m[0] += x[0] * d[0];
-            m[1] += x[1] * d[1];
             peak = peak.max(x[0].abs()).max(x[1].abs());
         }
+        let mut sound = [[0.0; 2]; BLOCK];
+        let sound = &mut sound[..frames];
+        sound.copy_from_slice(&buffer[..frames]);
+        self.buses[bus].output.process(sound, rate as f32);
+        for (i, (x, m)) in sound.iter().zip(&mut self.buses[0].buffer).enumerate() {
+            let d = direct.at(i as f32 / frames as f32);
+            m[0] += x[0] * d[0];
+            m[1] += x[1] * d[1];
+        }
+        sound.copy_from_slice(&buffer[..frames]);
+        self.buses[bus].sending.process(sound, rate as f32);
         for s in sends.iter().filter(|s| s.gain.now[0].max(s.gain.next[0]) > 1e-6) {
-            for (i, (x, o)) in buffer[..frames].iter().zip(&mut self.buses[s.to].buffer).enumerate() {
+            for (i, (x, o)) in sound.iter().zip(&mut self.buses[s.to].buffer).enumerate() {
                 let g = s.gain.at(i as f32 / frames as f32);
                 o[0] += x[0] * g[0];
                 o[1] += x[1] * g[1];
@@ -559,15 +677,21 @@ impl Plan {
                 }
             }
         }
+        self.after.inherit(&mut old.after);
         // Echoes and tails carry on through an edit. Swapping leaves the unused state to be freed with `old`.
         for e in self.buses.iter_mut().flat_map(|b| &mut b.effects) {
             if let Some(o) = old.buses.iter_mut().flat_map(|b| &mut b.effects).find(|o| (o.id, o.kind) == (e.id, e.kind)) {
                 std::mem::swap(&mut e.unit, &mut o.unit);
                 (e.now, e.level) = (o.now, o.level);
+                e.dry.inherit(&mut o.dry);
+                e.key_line.inherit(&mut o.key_line);
             }
         }
         for b in &mut self.buses {
-            if let Some(o) = old.buses.iter().find(|o| o.id == b.id) {
+            if let Some(o) = old.buses.iter_mut().find(|o| o.id == b.id) {
+                b.input.inherit(&mut o.input);
+                b.output.inherit(&mut o.output);
+                b.sending.inherit(&mut o.sending);
                 b.gain.now = o.gain.now;
                 b.direct.now = o.direct.now;
                 for s in &mut b.sends {
@@ -578,6 +702,7 @@ impl Plan {
         for c in &mut self.channels {
             if let Some(o) = old.channels.iter_mut().find(|o| o.id == c.id) {
                 c.gain.now = o.gain.now;
+                c.line.inherit(&mut o.line);
                 if c.turns.len() == o.turns.len() {
                     std::mem::swap(&mut c.turns, &mut o.turns);
                 }
@@ -599,7 +724,7 @@ fn plan_effect(project: &Project, e: &Effect, keys: &mut Vec<(usize, Vec<Frame>)
         })
     });
     let level = if e.on { 1.0 } else { 0.0 };
-    PlanEffect { id: e.id, kind: e.kind, unit: EffectUnit::new(e.kind), now: target, target, level, on: e.on, key, plugin: None }
+    PlanEffect { id: e.id, kind: e.kind, unit: EffectUnit::new(e.kind), now: target, target, level, on: e.on, key, key_line: Delay::default(), plugin: None, dry: Delay::default(), arrives: 0 }
 }
 
 /// Ticks may be this far apart and still count as the same.
@@ -677,7 +802,7 @@ fn automation(project: &Project, channels: &[PlanChannel], buses: &[Bus], lane_o
         let clip = (c.start as f64, c.length as f64, a.clone());
         match out.iter_mut().find(|o| o.target == a.target) {
             Some(o) => o.clips.push(clip),
-            None => out.push(Automated { target: a.target.clone(), control, base, clips: vec![clip] }),
+            None => out.push(Automated { target: a.target.clone(), control, base, clips: vec![clip], late: 0 }),
         }
     }
     for a in &mut out {

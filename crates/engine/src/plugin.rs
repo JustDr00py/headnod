@@ -1,4 +1,5 @@
 //! Keeps the plugins of a project running, and plays them.
+use crate::delay::MOST;
 use crate::device::priority;
 use dsp::{Frame, Sounds};
 use model::{Command, Content, Id, Project, Target};
@@ -128,6 +129,8 @@ impl Live {
 pub(crate) struct PlanPlugin {
     pub unit: Arc<Unit>,
     pub values: Vec<f64>,
+    /// Frames that it delays sound by.
+    pub late: usize,
 }
 
 /// When a block plays, and how long its plugins may take.
@@ -137,9 +140,17 @@ pub(crate) struct Pace {
     pub most: Duration,
 }
 
+impl Pace {
+    /// For sound that was made some frames ago.
+    pub fn before(self, frames: usize, rate: f64) -> Self {
+        let beats = self.moment.beats - frames as f64 / rate * self.moment.tempo / 60.0;
+        Self { moment: Moment { beats, ..self.moment }, ..self }
+    }
+}
+
 impl PlanPlugin {
-    fn new(unit: Arc<Unit>, plugin: &model::Plugin) -> Self {
-        Self { values: unit.values(plugin), unit }
+    fn new(ready: &Ready, plugin: &model::Plugin) -> Self {
+        Self { values: ready.unit.values(plugin), unit: ready.unit.clone(), late: (ready.marks.latency() as usize).min(MOST) }
     }
 
     pub fn process(&self, buffer: &mut [Frame], pace: Pace) {
@@ -196,6 +207,8 @@ struct Ready {
     window: bool,
     raised: u32,
     busy: Option<(u32, Instant)>,
+    /// How much it delayed sound by when last looked at.
+    late: u32,
     /// The hash of the state that it has, as in the project.
     state: Option<String>,
     /// Whether it is getting another one.
@@ -217,7 +230,7 @@ struct Earlier {
 impl Ready {
     fn new(plugin: Plugin, unit: Arc<Unit>, state: Option<String>) -> Self {
         let (marks, window) = (plugin.marks(), plugin.info.window);
-        Self { window, plugin: Arc::new(Mutex::new(plugin)), unit, marks, raised: 0, busy: None, state, loading: false, handled: 0, seen: 0, earlier: vec![] }
+        Self { window, late: marks.latency(), plugin: Arc::new(Mutex::new(plugin)), unit, marks, raised: 0, busy: None, state, loading: false, handled: 0, seen: 0, earlier: vec![] }
     }
 
     /// Remembers that the project's words for the plugin mean this state.
@@ -495,14 +508,15 @@ impl Rack {
         true
     }
 
-    /// Looks after the plugins, about every second. Returns whether one has stopped working since
-    /// last time.
+    /// Looks after the plugins, about every second. Returns whether one has stopped working or
+    /// changed its delay since last time, which needs a new plan.
     pub fn watch(&mut self) -> bool {
         self.leaving.retain(|u| Arc::strong_count(u) > 1);
-        let mut crashed = false;
+        let mut changed = false;
         for slot in self.slots.values_mut() {
             let Stage::Ready(ready) = &mut slot.stage else { continue };
-            let Ready { plugin, unit, raised, busy, .. } = &mut **ready;
+            let Ready { plugin, unit, raised, busy, marks, late, .. } = &mut **ready;
+            changed |= std::mem::replace(late, marks.latency()) != marks.latency();
             // One that is busy answering a question can be looked at next time.
             let Ok(mut p) = plugin.try_lock() else { continue };
             *busy = p.busy().map(|b| busy.filter(|(old, _)| *old == b).unwrap_or((b, Instant::now())));
@@ -521,9 +535,9 @@ impl Rack {
             let plugin = plugin.clone();
             std::thread::spawn(move || drop(plugin));
             slot.stage = Stage::Not(Trouble::Failed(if hung { "it stopped responding" } else { "it crashed" }.into()));
-            crashed = true;
+            changed = true;
         }
-        crashed
+        changed
     }
 
     /// Ends a plugin. The next `sync` opens it again if it is still wanted.
@@ -650,7 +664,7 @@ impl Rack {
 
     pub(crate) fn plan(&self, owner: Id, plugin: &model::Plugin) -> Option<PlanPlugin> {
         match &self.slots.get(&owner)?.stage {
-            Stage::Ready(r) => Some(PlanPlugin::new(r.unit.clone(), plugin)),
+            Stage::Ready(r) => Some(PlanPlugin::new(r, plugin)),
             Stage::Not(_) => None,
         }
     }
