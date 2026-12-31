@@ -2,12 +2,13 @@
 mod export;
 mod session;
 
+use engine::device;
 use engine::midi::{self, MidiNote};
 use engine::record::{self, Input, Side};
 use model::{Command, EffectKind, Id, Param};
 use project::{Recovery, Version};
 use serde::Serialize;
-use session::{Found, Session, View};
+use session::{Found, Session, Sound, View};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
@@ -19,6 +20,8 @@ const APP_NAME: &str = "OpenStudio";
 const AUTOSAVE: Duration = Duration::from_secs(2);
 /// Where unsaved work is stored. Empty in benchmarks and while closing. Lock it before the session.
 type Keeper = Mutex<Option<Recovery>>;
+/// Where the sound settings are kept. Empty in benchmarks.
+struct SoundFile(Option<PathBuf>);
 type Shared<'a> = State<'a, Mutex<Session>>;
 type Reply<T> = Result<T, String>;
 
@@ -95,24 +98,67 @@ fn record(s: Shared, on: bool) -> Reply<View> {
 }
 
 #[derive(Serialize)]
-struct InputName {
+struct DeviceName {
     id: String,
     name: String,
 }
 
 #[tauri::command]
-async fn inputs() -> Vec<InputName> {
-    record::inputs().into_iter().map(|i| InputName { id: i.id, name: i.name }).collect()
+async fn inputs() -> Vec<DeviceName> {
+    record::inputs().into_iter().map(|i| DeviceName { id: i.id, name: i.name }).collect()
+}
+
+#[tauri::command]
+async fn outputs() -> Vec<DeviceName> {
+    device::outputs().into_iter().map(|o| DeviceName { id: o.id, name: o.name }).collect()
+}
+
+/// Changes the output or buffer size, or goes back to the old ones if that fails. Playback stops.
+#[tauri::command]
+async fn set_sound(s: Shared<'_>, file: State<'_, SoundFile>, output: Option<String>, buffer: u32) -> Reply<View> {
+    let (mut paused, old, silent) = {
+        let mut s = lock(&s);
+        (s.close_sound()?, s.sound.clone(), s.silent)
+    };
+    // Opened without the lock, because the sound system may take a while to answer.
+    let new = Sound { output, buffer };
+    let (opened, sound, problem) = match new.open(silent) {
+        Ok(o) => (Some(o), new, None),
+        Err(e) => (old.open(silent).ok(), old, Some(format!("That did not work, so nothing was changed: {e}."))),
+    };
+    let rate = opened.as_ref().map_or(48_000, |(_, o)| o.rate);
+    let input = paused.input.take().map(|(id, side)| (open_input(&id, rate, sound.buffer), id, side));
+    let mut s = lock(&s);
+    let mut view = s.use_sound(opened, sound, &paused)?;
+    if let Some((input, id, side)) = input {
+        let input = input?;
+        input.set_side(side);
+        view = s.set_input(Some((id, input)))?;
+    }
+    if let Some(problem) = problem {
+        return Err(problem);
+    }
+    if let Some(path) = &file.0 {
+        s.sound.save(path).map_err(|e| format!("The sound was changed, but this could not be remembered for next time: {e}"))?;
+    }
+    Ok(view)
+}
+
+fn open_input(id: &str, rate: u32, buffer: u32) -> Reply<Input> {
+    Input::open(Some(id).filter(|i| !i.is_empty()), rate, buffer).map_err(|e| format!("The input could not be opened: {e}"))
 }
 
 /// Opens an audio input, or closes it when `id` is missing. An empty id is the default input.
 #[tauri::command]
 async fn set_input(s: Shared<'_>, id: Option<String>) -> Reply<View> {
-    let rate = lock(&s).rate();
+    let (rate, buffer) = {
+        let s = lock(&s);
+        (s.rate(), s.sound.buffer)
+    };
     // Opened before locking, because the sound system may take a while to answer.
     let input = match id {
         Some(id) => {
-            let input = Input::open(Some(id.as_str()).filter(|i| !i.is_empty()), rate).map_err(|e| format!("The input could not be opened: {e}"))?;
+            let input = open_input(&id, rate, buffer)?;
             Some((id, input))
         }
         None => None,
@@ -477,15 +523,16 @@ fn main() {
     let result = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(move |app| {
-            let mut session = Session::new(bench, bench || demo)?;
+            // Tests use their own folder, to stay away from the user's work and settings.
+            let test_data = std::env::var_os("OPENSTUDIO_DATA").map(PathBuf::from);
+            let data = if bench { None } else { Some(test_data.clone().map_or_else(|| app.path().app_data_dir(), Ok)?) };
+            let sound_file = data.as_ref().map(|d| d.join("sound.json"));
+            let mut session = Session::new(bench, bench || demo, sound_file.as_deref().map(Sound::load).unwrap_or_default())?;
             if let Some(path) = std::env::args_os().skip(1).find(|a| !a.to_string_lossy().starts_with('-')) {
                 session.open_first(path.into());
             }
-            // Tests use their own folder, to stay away from the user's work and settings.
-            let test_data = std::env::var_os("OPENSTUDIO_DATA").map(PathBuf::from);
             let mut recovery = None;
-            if !bench {
-                let data = test_data.clone().map_or_else(|| app.path().app_data_dir(), Ok)?;
+            if let Some(data) = data {
                 match Recovery::start(&data.join("recovery")) {
                     Ok((r, found)) => {
                         session.set_unsaved(found);
@@ -495,6 +542,7 @@ fn main() {
                 }
             }
             app.manage(Mutex::new(session));
+            app.manage(SoundFile(sound_file));
             app.manage(Keeper::new(recovery));
             let saver = app.handle().clone();
             std::thread::spawn(move || {
@@ -544,7 +592,7 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
-            view, edit, end_gesture, undo, redo, select_pattern, play, stop, set_song, edit_pattern, seek, record, inputs, set_input, set_hear, set_side, record_audio, set_loop, set_metronome, set_tidy, focus_channel,
+            view, edit, end_gesture, undo, redo, select_pattern, play, stop, set_song, edit_pattern, seek, record, inputs, outputs, set_sound, set_input, set_hear, set_side, record_audio, set_loop, set_metronome, set_tidy, focus_channel,
             release_keys, key, transport, preview_channel, browse,
             pick_sample_folder, preview_file, add_file, add_audio, waveform, effects, export, new_project, open_project, save_project, versions, save_version, restore_version,
             unsaved, recover, forget_unsaved, bench_done

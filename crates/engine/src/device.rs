@@ -1,5 +1,5 @@
 //! Connects a `Renderer` to the system's audio output.
-use crate::record::now;
+use crate::record::{self, now};
 use crate::renderer::{Controller, new};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{BufferSize, ErrorKind, StreamConfig};
@@ -34,9 +34,48 @@ fn host() -> cpal::Host {
     cpal::default_host()
 }
 
-/// Opens the default output in stereo. `volume` scales the final signal; 0 is a silent test.
-pub fn open(buffer: u32, volume: f32) -> Result<(Controller, Output), Box<dyn std::error::Error>> {
-    let device = host().default_output_device().ok_or("no audio output device found")?;
+/// Marks an output that is reached through PipeWire. Its name there follows.
+const PIPEWIRE: &str = "pipewire:";
+
+pub struct OutputInfo {
+    pub id: String,
+    pub name: String,
+}
+
+fn find(host: &cpal::Host, name: &str) -> Option<cpal::Device> {
+    host.output_devices().ok()?.find(|d| d.id().is_ok_and(|i| i.id() == name))
+}
+
+/// Everything that sound can be sent to.
+///
+/// With PipeWire, sound goes through its ALSA layer, which has the least delay and reports dropouts.
+/// That layer cannot list the outputs, but the PulseAudio one can.
+pub fn outputs() -> Vec<OutputInfo> {
+    let alsa = host();
+    let pipewire = find(&alsa, "pipewire").is_some();
+    let info = |d: cpal::Device| {
+        let id = d.id().ok()?;
+        let id = if pipewire { format!("{PIPEWIRE}{}", id.id()) } else { id.to_string() };
+        Some(OutputInfo { id, name: d.description().ok()?.name().to_string() })
+    };
+    let host = if pipewire { record::host() } else { alsa };
+    host.output_devices().map_or(vec![], |all| all.filter_map(info).collect())
+}
+
+/// Opens an output in stereo, by the id from [`outputs`], or the system's default one. `volume` scales
+/// the final signal; 0 is a silent test.
+pub fn open(id: Option<&str>, buffer: u32, volume: f32) -> Result<(Controller, Output), Box<dyn std::error::Error>> {
+    let host = host();
+    let node = id.and_then(|i| i.strip_prefix(PIPEWIRE));
+    let device = match (id, node) {
+        // Otherwise the sound would go to the default output instead.
+        (Some(id), Some(_)) if !outputs().iter().any(|o| o.id == id) => None,
+        (_, Some(_)) => find(&host, "pipewire"),
+        (Some(id), None) => host.device_by_id(&id.parse()?),
+        (None, None) => host.default_output_device(),
+    };
+    let device = device.ok_or("that output is not connected")?;
+    let _route = node.map(route::to).transpose()?;
     let rate = device.default_output_config()?.sample_rate();
     let config = StreamConfig { channels: 2, sample_rate: rate, buffer_size: BufferSize::Fixed(buffer) };
     let (controller, mut renderer) = new(rate);
@@ -91,6 +130,59 @@ pub fn open(buffer: u32, volume: f32) -> Result<(Controller, Output), Box<dyn st
         h.low_priority.store(true, Relaxed);
     });
     Ok((controller, Output { _stream: stream, rate, health }))
+}
+
+/// Tells PipeWire's ALSA layer which output to use. It takes that from ALSA's configuration, so this
+/// changes the copy in memory while a stream is opened, and puts it back afterwards.
+#[cfg(target_os = "linux")]
+mod route {
+    use std::ffi::{CStr, CString, c_int};
+    use std::sync::{Mutex, MutexGuard};
+
+    static LOCK: Mutex<()> = Mutex::new(());
+    const SETTING: &CStr = c"defaults.pipewire.node";
+    const ANY: &CStr = c"-1";
+
+    pub struct Route(#[allow(dead_code)] MutexGuard<'static, ()>);
+
+    pub fn to(node: &str) -> Result<Route, Box<dyn std::error::Error>> {
+        let node = CString::new(node)?;
+        let guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if set(&node) < 0 {
+            return Err("the output could not be chosen".into());
+        }
+        Ok(Route(guard))
+    }
+
+    impl Drop for Route {
+        fn drop(&mut self) {
+            set(ANY);
+        }
+    }
+
+    fn set(node: &CStr) -> c_int {
+        let (mut top, mut entry) = (std::ptr::null_mut(), std::ptr::null_mut());
+        // SAFETY: the pointers are only used after the call that fills them succeeded, `top` is held
+        // until `snd_config_unref`, and ALSA copies the string.
+        unsafe {
+            let mut result = alsa_sys::snd_config_update_ref(&mut top);
+            if result >= 0 {
+                result = alsa_sys::snd_config_search(top, SETTING.as_ptr(), &mut entry);
+                if result >= 0 {
+                    result = alsa_sys::snd_config_set_string(entry, node.as_ptr());
+                }
+                alsa_sys::snd_config_unref(top);
+            }
+            result
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+mod route {
+    pub fn to(_: &str) -> Result<(), Box<dyn std::error::Error>> {
+        Err("this output is not available on this system".into())
+    }
 }
 
 /// Raises the audio thread's priority through RealtimeKit.

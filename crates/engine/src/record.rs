@@ -13,7 +13,6 @@ use std::time::{Duration, Instant};
 const MAX_SECONDS: usize = 30 * 60;
 /// Timing measurements to take the middle one of.
 const MEASURES: usize = 100;
-const BUFFER: u32 = 256;
 
 /// Nanoseconds on a clock that the input and output threads share.
 pub(crate) fn now() -> i64 {
@@ -31,7 +30,7 @@ pub struct InputInfo {
 }
 
 /// PulseAudio, which PipeWire also speaks, can open any input. ALSA only reaches the default one.
-fn host() -> cpal::Host {
+pub(crate) fn host() -> cpal::Host {
     #[cfg(target_os = "linux")]
     if let Ok(h) = cpal::host_from_id(cpal::HostId::PulseAudio) {
         return h;
@@ -101,14 +100,14 @@ fn guard<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl Input {
     /// Opens an input by the id from [`inputs`], or the system's default one.
-    pub fn open(id: Option<&str>, rate: u32) -> Result<Self, Box<dyn std::error::Error>> {
+    pub fn open(id: Option<&str>, rate: u32, buffer: u32) -> Result<Self, Box<dyn std::error::Error>> {
         let host = host();
         let device = match id {
             Some(id) => host.device_by_id(&id.parse()?),
             None => host.default_input_device(),
         };
         let device = device.ok_or("That input is not connected.")?;
-        let config = StreamConfig { channels: 2, sample_rate: rate, buffer_size: BufferSize::Fixed(BUFFER) };
+        let config = StreamConfig { channels: 2, sample_rate: rate, buffer_size: BufferSize::Fixed(buffer) };
         let shared = Arc::new(Shared::default());
         let (mut to_worker, mut from_input) = RingBuffer::<Frame>::new(rate as usize * 2);
         let (mut to_output, monitor) = Monitor::new(rate);
@@ -193,6 +192,10 @@ impl Input {
 
     pub fn set_side(&self, side: Side) {
         self.shared.side.store(side as u8, Relaxed);
+    }
+
+    pub fn side(&self) -> Side {
+        match self.shared.side.load(Relaxed) { 1 => Side::Left, 2 => Side::Right, _ => Side::Both }
     }
 
     /// Highest level per side since the last call.

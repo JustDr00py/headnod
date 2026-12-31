@@ -61,6 +61,8 @@ impl Monitor {
         }
         if self.to.is_none() {
             self.running = false;
+            // Turning it off and on finds the shortest wait again.
+            self.cushion = CUSHION;
             self.skip(self.input.slots());
             return None;
         }

@@ -1,8 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
-import { call, type Track, update, useStore, type View } from './store'
+import { call, type DeviceInfo, type Track, update, useStore, type View } from './store'
 import { onTransport } from './transport'
 
-interface InputInfo { id: string; name: string }
 interface Settings { countIn: boolean; nudge: number; side: string }
 
 function settings(): Settings {
@@ -29,11 +28,11 @@ export function recordPressed(view: View) {
 
 /** Chooses what to record, and shows how loud it is. */
 export function RecordBar({ input, taking, hear, tracks }: { input: string | null; taking: boolean; hear: number | null; tracks: Track[] }) {
-  const [inputs, setInputs] = useState<InputInfo[]>([])
+  const [inputs, setInputs] = useState<DeviceInfo[]>([])
   const [saved, setSaved] = useState(settings)
   const bar = useRef<HTMLDivElement>(null)
   const delay = useRef<HTMLSpanElement>(null)
-  const list = async () => setInputs((await call<InputInfo[]>('inputs')) ?? [])
+  const list = async () => setInputs((await call<DeviceInfo[]>('inputs')) ?? [])
   useEffect(() => void list(), [])
   useEffect(() => {
     if (input === null) return
@@ -75,7 +74,7 @@ export function RecordBar({ input, taking, hear, tracks }: { input: string | nul
     if (value !== 'off' && hear === null) useStore.setState({ info: 'You can hear yourself now. Wear headphones: through speakers, the microphone picks itself up and howls.' })
     await update('set_hear', { track: value === 'off' ? null : Number(value) })
   }
-  const own = (i: InputInfo) => i.id.endsWith('.monitor')
+  const own = (i: DeviceInfo) => i.id.endsWith('.monitor')
   return <>
     <label title="The app only listens while an input is chosen. Use headphones, so the microphone does not pick up the beat.">Record from
       <select className="input" aria-label="Audio input" disabled={taking} value={input ?? 'off'} onPointerDown={list} onChange={(e) => choose(e.target.value)}>

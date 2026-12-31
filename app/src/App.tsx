@@ -11,6 +11,7 @@ import { PRESETS } from './presets'
 import { Roll } from './Roll'
 import { recordPressed } from './RecordBar'
 import { Recover, Versions } from './Safety'
+import { SoundSettings } from './SoundSettings'
 import { Sequencer } from './Sequencer'
 import { BAR } from './song'
 import { Song } from './Song'
@@ -102,14 +103,14 @@ function Transport({ view }: { view: View }) {
     <button className={recording ? 'record on' : 'record'} aria-label="Record" aria-pressed={recording} title={view.song ? 'Record audio into the song' : 'Record what you play into this pattern'}
       onClick={() => recordPressed(view)}><Icon name="record" /></button>
     <div className="readout wide" title="Bar, beat and step"><span ref={position}>1.1.1</span><small>BAR</small></div>
-    <span ref={dropouts} className="warn" title="Audio dropouts since the app opened" />
+    <span ref={dropouts} className="warn" title="Audio dropouts. A larger buffer in Sound settings helps." />
   </>
 }
 
 export function App() {
   const { view, error, typing, panels, automate, info, effects } = useStore()
   const [notes, setNotes] = useState(false)
-  const [dialog, setDialog] = useState<'recover' | 'versions' | null>(null)
+  const [dialog, setDialog] = useState<'recover' | 'versions' | 'sound' | null>(null)
   const [unsaved, setUnsaved] = useState<Unsaved[]>([])
   const [palette, setPalette] = useState<Action[] | null>(null)
   const openPalette = useRef(() => {})
@@ -176,6 +177,7 @@ export function App() {
     ...(unsaved.length ? [{ name: 'Recover unsaved work…', run: () => setDialog('recover') }] : []),
     { name: 'Export song as WAV…', run: () => exportAudio(false) },
     { name: 'Export each track as WAV…', run: () => exportAudio(true) },
+    { name: 'Sound settings…', run: () => setDialog('sound') },
     { name: 'Open the demo', run: () => create(true) },
   ]
   openPalette.current = () => setPalette(allActions(view, { menu, playing, toggle, show, openNotes, addSynth, showAutomation }))
@@ -240,6 +242,7 @@ export function App() {
       </div>}
       {dialog === 'recover' && unsaved.length > 0 && <Recover unsaved={unsaved} onClose={() => setDialog(null)} />}
       {dialog === 'versions' && <Versions view={view} onClose={() => setDialog(null)} />}
+      {dialog === 'sound' && <SoundSettings view={view} toggle={toggle} onClose={() => setDialog(null)} />}
       {palette && <Palette actions={palette} extra={withNumber} onClose={() => setPalette(null)} />}
       <footer className="status">
         <button className={panels.browser ? 'on' : ''} aria-pressed={panels.browser} onClick={() => togglePanel('browser')}><Icon name="folder" />Sounds</button>

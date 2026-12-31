@@ -8,8 +8,9 @@ use std::time::Duration;
 const USAGE: &str = "usage:
   cli demo <project-folder>             create a demo beat
   cli render <project-folder> <out.wav> render the song, or the first pattern four times
-  cli check-audio [seconds]             silently test playback at a 256-frame buffer
-  cli check-recording <input> [seconds] measure how well a recording of the output lines up";
+  cli check-audio [seconds] [buffer] [output] list outputs, and silently test playback
+  cli check-recording <input> [seconds] measure how well a recording of the output lines up
+  cli check-delay <input> <buffer> [output] play an input back for five seconds";
 
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -38,8 +39,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
         ["check-audio", ref rest @ ..] => {
             let seconds = rest.first().map_or(Ok(10), |s| s.parse())?;
+            let buffer = rest.get(1).map_or(Ok(256), |s| s.parse())?;
+            for o in device::outputs() {
+                println!("output {}: {}", o.id, o.name);
+            }
             let p = project::demo(&mut bank)?;
-            let (mut control, output) = device::open(256, 0.0)?;
+            let (mut control, output) = device::open(rest.get(2).copied(), buffer, 0.0)?;
             control.set_plan(Plan::compile(&p, Scene::Pattern(1), |h| bank.get(h)).ok_or("no pattern")?)?;
             control.play()?;
             std::thread::sleep(Duration::from_secs(seconds));
@@ -61,10 +66,10 @@ fn main() -> Result<(), Box<dyn Error>> {
             let id = engine::record::inputs().into_iter().find(|i| i.id.ends_with(input)).ok_or("no such input")?.id;
             let mut p = model::Project::default();
             p.apply(&model::Command::SetTempo { bpm: 120.0 })?;
-            let (mut control, output) = device::open(256, 1.0)?;
+            let (mut control, output) = device::open(None, 256, 1.0)?;
             control.set_plan(Plan::compile(&p, Scene::Song, |_| None).ok_or("no plan")?)?;
             control.metronome(true)?;
-            let input = engine::record::Input::open(Some(&id), output.rate)?;
+            let input = engine::record::Input::open(Some(&id), output.rate, 256)?;
             for run in 1..=3 {
                 input.start(control.status.clone());
                 control.record(0.0, 4)?;
@@ -81,6 +86,20 @@ fn main() -> Result<(), Box<dyn Error>> {
                 println!("take {run}: {:.2} s, lost sound: {}, clicks late by {} ms", take.frames.len() as f64 / take.rate as f64, input.lost(), late.join(" "));
                 std::thread::sleep(Duration::from_millis(300));
             }
+        }
+        ["check-delay", input, buffer, ref rest @ ..] => {
+            let id = engine::record::inputs().into_iter().find(|i| i.id.ends_with(input)).ok_or("no such input")?.id;
+            let (mut control, output) = device::open(rest.first().copied(), buffer.parse()?, 1.0)?;
+            let mut input = engine::record::Input::open(Some(&id), output.rate, buffer.parse()?)?;
+            control.set_input(input.take_monitor())?;
+            control.hear(Some(0))?;
+            let shown: Vec<String> = (0..10).map(|_| {
+                std::thread::sleep(Duration::from_millis(500));
+                format!("{:.1}", control.status.delay().unwrap_or(0.0) * 1e3)
+            }).collect();
+            let h = &output.health;
+            println!("shown {} ms, {} callbacks of up to {} frames, {} xruns, worst load {}%", shown.join(" "),
+                h.callbacks.load(Relaxed), h.largest_buffer.load(Relaxed), h.xruns.load(Relaxed), h.worst_load.load(Relaxed));
         }
         _ => return Err(USAGE.into()),
     }

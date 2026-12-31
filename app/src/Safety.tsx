@@ -8,7 +8,7 @@ const length = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)
 const summary = (p: Project) =>
   `${Math.round(p.tempo)} BPM · ${count(p.channels.length, 'sound')} · ${count(p.patterns.length, 'pattern')} · ${count(p.song.clips.length, 'song clip')}`
 
-function Dialog({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+export function Dialog({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null)
   useEffect(() => {
     ref.current?.showModal()

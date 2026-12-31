@@ -32,8 +32,9 @@ export interface Track { shared: boolean; sends: Record<string, number>; effects
 export interface Project { name: string; tempo: number; swing: number; channels: Channel[]; patterns: Pattern[]; song: { lanes: { name: string; muted: boolean }[]; clips: Clip[] }; mixer: { effects: Effect[]; master_gain: number; tracks: Track[] } }
 export interface View {
   project: Project; pattern: number; song: boolean; focus: number | null; recording: boolean; /** Where the audio being recorded starts. */ taking: number | null; /** The part of the song that repeats, in ticks. */ cycle: [number, number] | null; /** The open audio input; empty for the default one. */ input: string | null; /** The track the input is heard through, 0 for none, null if not heard. */ hear: number | null; metronome: boolean; tidy: boolean; keyboards: string[]; canUndo: boolean; canRedo: boolean; dirty: boolean
-  path: string | null; missing: string[]; audioError: string | null; warning: string | null; unsaved: number; revision: number
+  /** A missing output is the system's default one. */ sound: { output: string | null; buffer: number }; path: string | null; missing: string[]; audioError: string | null; warning: string | null; unsaved: number; revision: number
 }
+export interface DeviceInfo { id: string; name: string }
 /** Work left by a crash. */
 export interface Unsaved { id: number; time: number; path: string | null; project: Project; /** Seconds of a recording that was in progress. */ recording: number | null }
 export interface Version { id: string; time: number; name: string | null; project: Project }

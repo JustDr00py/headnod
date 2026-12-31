@@ -1,15 +1,56 @@
 use engine::device::{self, Output};
-use engine::record::{Input, skip_frames};
+use engine::record::{Input, Side, skip_frames};
 use engine::{Controller, Plan, Scene};
 use model::{BAR, Command, History, Id, MAX_SONG, MAX_TAKES, Note, PPQ, Project, STEP, recorded_length, recorded_start};
 use project::{Bank, Recording, Unsaved, Version};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
-const BUFFER: u32 = 256;
+/// Frames of sound worked out at a time. Fewer means less delay, and less time to finish them.
+const BUFFERS: std::ops::RangeInclusive<u32> = 32..=4096;
+
+/// The sound settings, which are kept between runs.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Sound {
+    /// The output's id, or `None` for whichever one the system uses.
+    pub output: Option<String>,
+    pub buffer: u32,
+}
+
+impl Default for Sound {
+    fn default() -> Self {
+        Self { output: None, buffer: 256 }
+    }
+}
+
+impl Sound {
+    /// Settings that cannot be read are as good as none.
+    pub fn load(path: &Path) -> Self {
+        let sound = std::fs::read(path).ok().and_then(|t| serde_json::from_slice::<Self>(&t).ok()).unwrap_or_default();
+        Self { buffer: sound.buffer.clamp(*BUFFERS.start(), *BUFFERS.end()), ..sound }
+    }
+
+    pub fn save(&self, path: &Path) -> std::io::Result<()> {
+        if let Some(folder) = path.parent() {
+            std::fs::create_dir_all(folder)?;
+        }
+        std::fs::write(path, serde_json::to_vec_pretty(self)?)
+    }
+
+    pub fn open(&self, silent: bool) -> Result<(Controller, Output), String> {
+        device::open(self.output.as_deref(), self.buffer, if silent { 0.0 } else { 1.0 }).map_err(|e| e.to_string())
+    }
+}
+
+/// What to put back once the sound is open again.
+pub struct Paused {
+    position: f64,
+    pub input: Option<(String, Side)>,
+}
 
 /// A key being held down.
 struct Held {
@@ -35,6 +76,9 @@ struct Taking {
 pub struct Session {
     pub history: History,
     pub output: Option<(Controller, Output)>,
+    pub sound: Sound,
+    /// Benchmarks make no sound.
+    pub silent: bool,
     pub path: Option<PathBuf>,
     audio_error: Option<String>,
     bank: Bank,
@@ -85,6 +129,7 @@ pub struct View {
     can_undo: bool,
     can_redo: bool,
     dirty: bool,
+    sound: Sound,
     path: Option<PathBuf>,
     missing: Vec<String>,
     audio_error: Option<String>,
@@ -132,14 +177,19 @@ fn file_name(path: &Path) -> String {
 }
 
 impl Session {
-    pub fn new(silent: bool, demo: bool) -> Result<Self, String> {
+    pub fn new(silent: bool, demo: bool, sound: Sound) -> Result<Self, String> {
         // Without a sound card the app still opens, so projects can be viewed and edited.
-        let (output, audio_error) = match device::open(BUFFER, if silent { 0.0 } else { 1.0 }) {
+        let (output, audio_error) = match sound.open(silent) {
             Ok(o) => (Some(o), None),
+            // The choice is kept for when it is plugged in again.
+            Err(e) if sound.output.is_some() => match (Sound { output: None, ..sound.clone() }).open(silent) {
+                Ok(o) => (Some(o), Some(format!("The chosen sound output could not be used, so sound goes to the system's default one: {e}."))),
+                Err(e) => (None, Some(format!("No sound: {e}"))),
+            },
             Err(e) => (None, Some(format!("No sound: {e}"))),
         };
         let mut s = Self {
-            history: History::default(), output, path: None, audio_error, bank: Bank::default(), pattern: 1,
+            history: History::default(), output, sound, silent, path: None, audio_error, bank: Bank::default(), pattern: 1,
             song: false, focus: None, held: HashMap::new(), recording: false, input: None, taking: None, hear: None, cycle: None, metronome: false,
             tidy: true, keyboards: vec![],
             saved: Project::default(), unsaved: vec![], unprotected: None, not_opened: None, revision: 0,
@@ -186,6 +236,7 @@ impl Session {
             can_undo: self.history.can_undo(),
             can_redo: self.history.can_redo(),
             dirty: self.changed(),
+            sound: self.sound.clone(),
             path: self.path.clone(),
             missing,
             audio_error: self.audio_error.clone(),
@@ -350,6 +401,31 @@ impl Session {
             Some(taking) => self.finish_take(taking),
             None => Ok(self.view()),
         }
+    }
+
+    /// Closes the sound so that it can be opened with other settings.
+    pub fn close_sound(&mut self) -> Result<Paused, String> {
+        self.not_taking()?;
+        self.release_keys()?;
+        self.recording = false;
+        let position = self.output.as_ref().map_or(0.0, |(c, _)| c.status.position_ticks());
+        self.output = None;
+        self.hear = None;
+        Ok(Paused { position, input: self.input.take().map(|(id, i)| (id, i.side())) })
+    }
+
+    /// Continues with newly opened sound, stopped where it was before.
+    pub fn use_sound(&mut self, output: Option<(Controller, Output)>, sound: Sound, paused: &Paused) -> Result<View, String> {
+        self.audio_error = output.is_none().then(|| "No sound: the output could not be opened. Choose another in Sound settings.".into());
+        self.output = output;
+        self.sound = sound;
+        self.refresh()?;
+        self.send_loop()?;
+        if self.output.is_some() {
+            self.set_metronome(self.metronome)?;
+        }
+        self.seek(paused.position)?;
+        Ok(self.view())
     }
 
     /// The rate that recordings should have, to match playback.
@@ -632,6 +708,21 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sound_settings_survive_a_restart_and_damage() {
+        let folder = std::env::temp_dir().join(format!("sound-settings-{}", std::process::id()));
+        let file = folder.join("sound.json");
+        assert_eq!(Sound::load(&file), Sound::default());
+        let sound = Sound { output: Some("pipewire:headphones".into()), buffer: 64 };
+        sound.save(&file).unwrap();
+        assert_eq!(Sound::load(&file), sound);
+        for (text, expected) in [("{\"buffer\": 0}", 32), ("{\"buffer\": 99999999}", 4096), ("{\"buf", 256), ("{}", 256)] {
+            std::fs::write(&file, text).unwrap();
+            assert_eq!(Sound::load(&file), Sound { output: None, buffer: expected }, "{text}");
+        }
+        std::fs::remove_dir_all(folder).unwrap();
+    }
 
     #[test]
     fn passes_are_counted_as_takes() {

@@ -1,6 +1,6 @@
 """Drives the real app through WebKitWebDriver: painting, velocity, undo, playback, patterns, crash recovery.
 
-Usage: python3 -I app/e2e/smoke.py [steps.png] [roll.png] [synth.png] [song.png] [audio.png] [effects.png] [recover.png] [versions.png] [palette.png] [shared.png] [record.png] [takes.png] [hear.png]
+Usage: python3 -I app/e2e/smoke.py [steps.png] [roll.png] [synth.png] [song.png] [audio.png] [effects.png] [recover.png] [versions.png] [palette.png] [shared.png] [record.png] [takes.png] [hear.png] [sound.png]
 (build the app first, and the cli package for its demo project; plays silently)
 """
 import base64, json, math, os, signal, struct, subprocess, shutil, sys, tempfile, time, urllib.request, wave
@@ -15,9 +15,12 @@ sink = f"smoke{os.getpid()}"
 module = subprocess.run(["pactl", "load-module", "module-null-sink", f"sink_name={sink}"], capture_output=True, text=True, check=True).stdout.strip()
 # A microphone that only hears what this test plays into it.
 voice = f"voice{os.getpid()}"
+extra = []
 voice_module = subprocess.run(["pactl", "load-module", "module-null-sink", "media.class=Audio/Source/Virtual", f"sink_name={voice}", "channel_map=front-left,front-right"], capture_output=True, text=True, check=True).stdout.strip()
+# The app's own settings send its sound there. This has to be written before it starts.
+Path(data, "sound.json").write_text(json.dumps({"output": f"pipewire:{sink}", "buffer": 256}))
 players = []
-driver = subprocess.Popen(["WebKitWebDriver", f"--port={PORT}"], env={**os.environ, "OPENSTUDIO_DATA": data, "PIPEWIRE_NODE": sink, "TAURI_AUTOMATION": "true", "TAURI_WEBVIEW_AUTOMATION": "true"})
+driver = subprocess.Popen(["WebKitWebDriver", f"--port={PORT}"], env={**os.environ, "OPENSTUDIO_DATA": data, "TAURI_AUTOMATION": "true", "TAURI_WEBVIEW_AUTOMATION": "true"})
 session = None
 folder = None
 
@@ -35,6 +38,9 @@ def start(*args):
     global session
     session = call("POST", "/session", {"capabilities": {"alwaysMatch": {"webkitgtk:browserOptions": {"binary": str(ROOT / "target/release/openstudio"), "args": list(args)}}}})["sessionId"]
     time.sleep(2)
+    got = invoke("view")
+    if got["sound"]["output"] != f"pipewire:{sink}" or got["audioError"]:
+        raise RuntimeError(f"the app is not using the test's output: {got['sound']} {got['audioError']}")
 
 
 def crash():
@@ -607,6 +613,50 @@ try:
     check("the recording has none of the reverb", sum(x < 0.002 for x in shape) / len(shape) > 0.6, True)
     invoke("set_input", {"id": None})
     check("closing the input stops it", [invoke("view")["hear"], invoke("transport")["delay"]], [None, None])
+    # Sound settings. A second virtual output stands in for a pair of headphones.
+    other = f"other{os.getpid()}"
+    extra.append(subprocess.run(["pactl", "load-module", "module-null-sink", f"sink_name={other}"], capture_output=True, text=True, check=True).stdout.strip())
+    time.sleep(0.7)
+    def playing_to():
+        """The test outputs that the app is connected to."""
+        found, port = set(), ""
+        for line in subprocess.run(["pw-link", "-l"], capture_output=True, text=True).stdout.splitlines():
+            if not line.startswith(" "):
+                port = line
+            elif "alsa_playback.openstudio:" in line and port.split(":")[0] in (sink, other):
+                found.add(port.split(":")[0])
+        return found
+    invoke("set_input", {"id": f"pulseaudio:{voice}"})
+    invoke("set_side", {"side": "left"})
+    invoke("set_metronome", {"on": True})
+    invoke("set_loop", {"range": [3840, 7680]})
+    invoke("set_song", {"song": True})
+    click("Project menu")
+    click("Sound settings")
+    time.sleep(1)
+    check("sound starts at the output from the settings file", playing_to(), {sink})
+    js(pick, '[aria-label="Sound output"]', other)
+    time.sleep(2)
+    check("sound moves to the chosen output", playing_to(), {other})
+    js(pick, '[aria-label="Buffer size"]', "128")
+    time.sleep(2)
+    now = invoke("view")
+    check("the rest carries over", [now["sound"], now["input"], now["hear"], now["metronome"], now["cycle"], now["audioError"]],
+          [{"output": f"pipewire:{other}", "buffer": 128}, f"pulseaudio:{voice}", None, True, [3840, 7680], None])
+    if len(sys.argv) > 14:
+        Path(sys.argv[14]).write_bytes(base64.b64decode(call("GET", f"/session/{session}/screenshot")))
+    click("Play to test")
+    time.sleep(1.5)
+    moving = invoke("transport")
+    check("it plays in the loop with the new settings", [moving["playing"], 3840 <= moving["position"] < 7680, moving["dropouts"]], [True, True, 0])
+    invoke("stop")
+    wrong = invoke("set_sound", {"output": "pipewire:nothing", "buffer": 128})
+    check("an output that is gone changes nothing", ["nothing was changed" in str(wrong), invoke("view")["sound"]["output"], playing_to()], [True, f"pipewire:{other}", {other}])
+    check("settings are remembered", json.loads(Path(data, "sound.json").read_text()), {"output": f"pipewire:{other}", "buffer": 128})
+    invoke("set_sound", {"output": f"pipewire:{sink}", "buffer": 256})
+    check("and can be changed back", playing_to(), {sink})
+    invoke("set_input", {"id": None})
+    click("Done")
     check("no error is shown at the end", js("return document.querySelectorAll('.error').length"), 0)
 finally:
     if session:
@@ -619,7 +669,8 @@ finally:
         p.kill()
         p.wait()
     subprocess.run(["pactl", "unload-module", module])
-    subprocess.run(["pactl", "unload-module", voice_module])
+    for m in [voice_module, *extra]:
+        subprocess.run(["pactl", "unload-module", m])
     if folder:
         shutil.rmtree(folder)
     shutil.rmtree(data, ignore_errors=True)

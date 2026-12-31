@@ -253,3 +253,9 @@ input.shift { width: 58px; padding: 5px 6px; }
 .takeLine { position: absolute; top: 0; left: 0; width: 2px; background: var(--coral); opacity: 0; pointer-events: none; }
 select.hear { width: 110px; text-overflow: ellipsis; }
 .delay { min-width: 100px; color: var(--soft); font-variant-numeric: tabular-nums; }
+
+/* Sound settings */
+.setting { display: grid; grid-template-columns: 70px minmax(0, 1fr); align-items: center; gap: 10px; }
+.setting select { width: 100%; text-overflow: ellipsis; }
+.health { display: flex; align-items: center; gap: 12px; }
+dialog p.problem { color: var(--coral); }
