@@ -320,6 +320,12 @@ fn export_to(job: &export::Job, path: PathBuf, stems: bool) -> Reply<export::Rep
 
 /// Asks before losing unsaved work. True means it is fine to continue.
 fn may_discard(app: &AppHandle) -> bool {
+    if lock(&app.state()).taking() {
+        // Keeps the recording, so that it is there if the user goes back to the project. If there was
+        // nothing in it, there is nothing to tell.
+        let _ = lock(&app.state()).stop();
+        let _ = app.emit("changed", ());
+    }
     let dirty = lock(&app.state()).dirty();
     !dirty
         || app.dialog().message("This project has unsaved changes.").title(APP_NAME)
@@ -384,11 +390,20 @@ fn autosave(app: &AppHandle) -> bool {
     let mut keeper = keeper.lock().unwrap_or_else(|e| e.into_inner());
     let Some(recovery) = keeper.as_mut() else { return false };
     // The session is only locked while copying, so slow disks do not stall the interface.
-    let work = lock(&app.state()).unsaved_changes();
+    let (work, recording) = {
+        let state = app.state();
+        let s = lock(&state);
+        (s.unsaved_changes(), s.recording(|id| recovery.recorded(id)))
+    };
     let result = match &work {
         Some((project, path, bank)) => recovery.keep(project, path.as_deref(), bank),
         None => recovery.clear(),
     };
+    // Second, because a recording that just ended is part of the project now.
+    let result = result.and_then(|()| match &recording {
+        Some((id, about, frames)) => recovery.keep_recording(*id, about, frames),
+        None => recovery.end_recording(),
+    });
     let problem = result.err().map(|e| format!("Save soon: unsaved changes would be lost in a crash. {e}"));
     let old = std::mem::replace(&mut lock(&app.state()).unprotected, problem.clone());
     if old != problem {

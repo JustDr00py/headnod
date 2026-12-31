@@ -1,8 +1,8 @@
 use engine::device::{self, Output};
-use engine::record::Input;
+use engine::record::{Input, skip_frames};
 use engine::{Controller, Plan, Scene};
 use model::{BAR, Command, History, Id, MAX_SONG, MAX_TAKES, Note, PPQ, Project, STEP, recorded_length, recorded_start};
-use project::{Bank, Unsaved, Version};
+use project::{Bank, Recording, Unsaved, Version};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -23,6 +23,8 @@ struct Held {
 
 /// Audio being recorded.
 struct Taking {
+    /// Different for each recording of this run.
+    id: u64,
     start: u32,
     /// The user's timing correction in seconds.
     nudge: f64,
@@ -95,6 +97,8 @@ pub struct Found {
     time: u64,
     path: Option<PathBuf>,
     project: Project,
+    /// Seconds of a recording that was in progress.
+    recording: Option<f64>,
 }
 
 /// Ticks that a sample was most likely played for, if a small change of speed makes it fit whole bars.
@@ -103,6 +107,11 @@ fn guess_fit(seconds: f64, tempo: f64) -> Option<u32> {
     let nearest = bars.log2().round().exp2();
     // Up to about two semitones either way.
     ((1.0..=32.0).contains(&nearest) && (0.88..=1.14).contains(&(bars / nearest))).then_some(nearest as u32 * BAR)
+}
+
+/// Shorter recordings are slips of the mouse.
+fn long_enough(s: &dsp::Sample) -> bool {
+    s.frames.len() as u32 > s.rate / 20
 }
 
 /// The take to play at first, which is the last whole one, and how many there are. A last pass that
@@ -370,22 +379,30 @@ impl Session {
         self.audio()?.record(start as f64, if count_in { BAR / PPQ } else { 0 }).map_err(|e| e.to_string())?;
         let beat = 60.0 / self.history.project().tempo;
         let pass = self.cycle.map(|(a, b)| (b - a, (b - a) as f64 / PPQ as f64 * beat));
-        self.taking = Some(Taking { start, nudge: if nudge.is_finite() { nudge.clamp(-0.5, 0.5) } else { 0.0 }, pass });
+        self.taking = Some(Taking { id: self.revision, start, nudge: if nudge.is_finite() { nudge.clamp(-0.5, 0.5) } else { 0.0 }, pass });
         Ok(self.view())
     }
 
     /// Puts a finished recording on the first lane with room.
-    fn finish_take(&mut self, Taking { start, nudge, pass }: Taking) -> Result<View, String> {
+    fn finish_take(&mut self, Taking { start, nudge, pass, .. }: Taking) -> Result<View, String> {
         // Back to where it began, ready to be heard.
         self.seek(start as f64)?;
         let rate = self.rate();
         let Some((_, input)) = &self.input else { return Ok(self.view()) };
         let lost = input.lost();
         // Stopped during the count-in, or at once.
-        let Some(sample) = input.finish(rate, nudge).filter(|s| s.frames.len() as u32 > s.rate / 20) else { return Ok(self.view()) };
+        let Some(sample) = input.finish(rate, nudge).filter(long_enough) else { return Ok(self.view()) };
         if sample.frames.iter().flatten().all(|x| x.abs() < 1e-4) {
             return Err("The recording was silent, so it was not added. Check the input, and that it is not muted.".into());
         }
+        self.place_recording(sample, start, pass)?;
+        if lost {
+            return Err("The recording was added, but the computer was too busy and part of the sound may be missing.".into());
+        }
+        Ok(self.view())
+    }
+
+    fn place_recording(&mut self, sample: dsp::Sample, start: u32, pass: Option<(u32, f64)>) -> Result<View, String> {
         let takes = self.history.project().channels.iter().filter_map(|c| c.name.strip_prefix("Recording ")?.parse::<u32>().ok());
         let name = format!("Recording {}", takes.max().unwrap_or(0) + 1);
         match pass {
@@ -393,16 +410,23 @@ impl Session {
                 let seconds = sample.frames.len() as f64 / sample.rate as f64;
                 let (take, count) = count_takes(seconds, take_seconds, 60.0 / self.history.project().tempo);
                 let sample = self.bank.add(&name, sample);
-                self.edit(Command::AddTakes { name, sample, seconds, take_seconds, count, take, start, length }, false)?;
+                self.edit(Command::AddTakes { name, sample, seconds, take_seconds, count, take, start, length }, false)
             }
-            None => {
-                self.place_audio(name, sample, false, None, start)?;
-            }
+            None => self.place_audio(name, sample, false, None, start),
         }
-        if lost {
-            return Err("The recording was added, but the computer was too busy and part of the sound may be missing.".into());
-        }
-        Ok(self.view())
+    }
+
+    /// Whether audio is being recorded.
+    pub fn taking(&self) -> bool {
+        self.taking.is_some()
+    }
+
+    /// Copies what an unfinished recording has gained since `stored` was last asked, which says how
+    /// many frames of a recording are already stored.
+    pub fn recording(&self, stored: impl Fn(u64) -> usize) -> Option<(u64, Recording, Vec<dsp::Frame>)> {
+        let (t, (_, input)) = (self.taking.as_ref()?, self.input.as_ref()?);
+        let (frames, skip) = input.copy(stored(t.id), self.rate(), t.nudge)?;
+        Some((t.id, Recording { rate: input.rate(), skip, start: t.start, pass: t.pass }, frames))
     }
 
     pub fn preview_channel(&mut self, channel: Id, pitch: u8) -> Result<(), String> {
@@ -541,7 +565,7 @@ impl Session {
     }
 
     pub fn unsaved(&self) -> Vec<Found> {
-        let found = |(id, u): &(u32, Unsaved)| Found { id: *id, time: u.time, path: u.path.clone(), project: u.project.clone() };
+        let found = |(id, u): &(u32, Unsaved)| Found { id: *id, time: u.time, path: u.path.clone(), project: u.project.clone(), recording: u.recorded_seconds() };
         self.unsaved.iter().map(found).collect()
     }
 
@@ -561,12 +585,21 @@ impl Session {
         let (saved, path) = saved.map_or((Project::default(), None), |(s, p)| (s, Some(p)));
         self.replace(work.project.clone(), path)?;
         self.saved = saved;
+        let work = &self.unsaved[at].1;
+        if let Some(r) = work.recording.clone() {
+            let failed = |e: String| format!("The project is back, but not the recording that was in progress. {e}");
+            let frames = skip_frames(work.sound().map_err(|e| failed(e.to_string()))?, r.skip);
+            let sample = dsp::Sample { rate: r.rate, frames };
+            if long_enough(&sample) {
+                self.place_recording(sample, r.start, r.pass).map_err(failed)?;
+            }
+        }
         self.take_unsaved(id)
     }
 
     /// Copies what is needed to store unsaved changes, if there are any.
     pub fn unsaved_changes(&self) -> Option<(Project, Option<PathBuf>, Bank)> {
-        self.changed().then(|| (self.history.project().clone(), self.path.clone(), self.bank.clone()))
+        self.dirty().then(|| (self.history.project().clone(), self.path.clone(), self.bank.clone()))
     }
 }
 

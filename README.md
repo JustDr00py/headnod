@@ -9,7 +9,8 @@ song or each track, undo, save and open. Unsaved work survives a crash, and ever
 Ctrl+K finds any action by name.
 Audio recording into the song, with a count-in and automatic delay correction.
 Loop recording that keeps every pass as a take, and choosing the best parts of each.
-**Next:** hearing yourself through the app, and keeping an unfinished recording after a crash.
+A crash loses at most the last moments of a recording in progress.
+**Next:** hearing yourself through the app.
 
 ## Build and run
 

@@ -506,6 +506,35 @@ try:
     start(beat)
     check("the recording was saved with the project", [invoke("view")["missing"], len([c for c in song()["song"]["clips"] if c.get("audio")]), takes()], [[], 2, [[0, 1], [0.5, 0], [1, 2]]])
     check("work that was saved is not offered after a crash", dialog(), None)
+    # A crash in the middle of a recording, in an otherwise saved project.
+    invoke("set_input", {"id": f"pulseaudio:{sink}.monitor"})
+    find("bar 21")
+    invoke("set_metronome", {"on": True})
+    dropouts = invoke("transport")["dropouts"]
+    invoke("record_audio", {"countIn": False, "nudge": 0})
+    time.sleep(7)
+    check("storing it does not disturb playback", invoke("transport")["dropouts"] - dropouts, 0)
+    crash()
+    start()
+    check("the recording in progress is offered", "With the recording in progress, 0:0" in js("return document.querySelector('dialog')?.textContent ?? ''"), True)
+    js("[...document.querySelectorAll('dialog button')].find(b=>b.textContent==='Recover').click()")
+    time.sleep(1.5)
+    clips = [c for c in song()["song"]["clips"] if c["start"] == 20 * 3840]
+    check("it is back where it was recorded", [len(clips), invoke("view")["path"], invoke("view")["dirty"]], [1, beat, True])
+    sound = clips[0]["audio"]
+    check("at most the last moments are missing", 4.5 < sound["seconds"] < 7.5, True)
+    print("     recovered", round(sound["seconds"], 1), "of about 7 seconds")
+    shape = invoke("waveform", {"hash": next(c for c in song()["channels"] if c["id"] == sound["channel"])["sample"]["hash"]})
+    first = next(i for i, x in enumerate(shape) if x > 0.05) / len(shape) * sound["seconds"]
+    check("and it still lines up with the beat", first < 0.005, True)
+    crash()
+    start(beat)
+    check("recovered recordings are protected like any work", dialog(), "Unsaved work was found")
+    check("and are part of the project now", [u["recording"] for u in invoke("unsaved")], [None])
+    js(delete)
+    time.sleep(0.3)
+    js(delete)
+    time.sleep(0.5)
     check("no error is shown at the end", js("return document.querySelectorAll('.error').length"), 0)
 finally:
     if session:

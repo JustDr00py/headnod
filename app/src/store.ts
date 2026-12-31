@@ -35,7 +35,7 @@ export interface View {
   path: string | null; missing: string[]; audioError: string | null; warning: string | null; unsaved: number; revision: number
 }
 /** Work left by a crash. */
-export interface Unsaved { id: number; time: number; path: string | null; project: Project }
+export interface Unsaved { id: number; time: number; path: string | null; project: Project; /** Seconds of a recording that was in progress. */ recording: number | null }
 export interface Version { id: string; time: number; name: string | null; project: Project }
 export interface Listing { path: string; parent: string | null; folders: string[]; files: string[] }
 

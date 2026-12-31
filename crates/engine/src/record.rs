@@ -73,6 +73,17 @@ struct Take {
     heard: Vec<i64>,
 }
 
+impl Take {
+    /// How many frames come before the start of the take, less than zero if some are missing. `None`
+    /// until playback has started.
+    fn skip(&self, rate: u32, output_rate: u32, nudge: f64) -> Option<i64> {
+        let start = self.output.take_start()?;
+        let heard = middle(&self.heard)? + nanos(start, output_rate);
+        let after = (heard - middle(&self.captured)?) as f64 / 1e9 - nudge;
+        Some((after * rate as f64).round() as i64 - self.first as i64)
+    }
+}
+
 /// An open input. It is only listened to while this exists.
 pub struct Input {
     _stream: cpal::Stream,
@@ -199,12 +210,22 @@ impl Input {
     /// Ends the take. The result begins with the sound made when frame `start` of the output was
     /// heard, moved later by `nudge` seconds. `None` if playback never got that far.
     pub fn finish(&self, output_rate: u32, nudge: f64) -> Option<Sample> {
-        let mut take = guard(&self.take).take()?;
-        let start = take.output.take_start()?;
-        let heard = middle(&mut take.heard)? + nanos(start, output_rate);
-        let after = (heard - middle(&mut take.captured)?) as f64 / 1e9 - nudge;
-        let skip = (after * self.rate as f64).round() as i64 - take.first as i64;
+        let take = guard(&self.take).take()?;
+        let skip = take.skip(self.rate, output_rate, nudge)?;
         Some(Sample { rate: self.rate, frames: skip_frames(take.frames, skip) })
+    }
+
+    /// Copies what the unfinished take has gained since its frame `from`, to store it. Also returns
+    /// what [`skip_frames`] needs to line up the whole.
+    pub fn copy(&self, from: usize, output_rate: u32, nudge: f64) -> Option<(Vec<Frame>, i64)> {
+        let take = guard(&self.take);
+        let take = take.as_ref()?;
+        let skip = take.skip(self.rate, output_rate, nudge)?;
+        Some((take.frames.get(from..)?.to_vec(), skip))
+    }
+
+    pub fn rate(&self) -> u32 {
+        self.rate
     }
 }
 
@@ -214,13 +235,14 @@ impl Drop for Input {
     }
 }
 
-fn middle(all: &mut [i64]) -> Option<i64> {
+fn middle(all: &[i64]) -> Option<i64> {
+    let mut all = all.to_vec();
     all.sort_unstable();
     all.get(all.len() / 2).copied()
 }
 
 /// Drops the first frames, or adds silence in front if `skip` is negative.
-fn skip_frames(mut frames: Vec<Frame>, skip: i64) -> Vec<Frame> {
+pub fn skip_frames(mut frames: Vec<Frame>, skip: i64) -> Vec<Frame> {
     let n = skip.unsigned_abs() as usize;
     if skip >= 0 {
         frames.drain(..n.min(frames.len()));
@@ -244,7 +266,7 @@ mod tests {
 
     #[test]
     fn one_odd_measurement_does_not_matter() {
-        assert_eq!(middle(&mut [5, 1_000_000, 4]), Some(5));
-        assert_eq!(middle(&mut []), None);
+        assert_eq!(middle(&[5, 1_000_000, 4]), Some(5));
+        assert_eq!(middle(&[]), None);
     }
 }

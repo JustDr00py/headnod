@@ -136,3 +136,43 @@ fn versions_return_the_project_as_it_was() {
     assert!(fresh.get(&first.channels[0].sample.as_ref().unwrap().hash).is_some());
     assert!(matches!(load_version(dir.path(), "../project", &mut fresh), Err(Error::BadReference)));
 }
+
+#[test]
+fn a_recording_in_progress_survives_a_crash() {
+    let root = tempfile::tempdir().unwrap();
+    let mut bank = Bank::default();
+    let p = kit_project(&mut bank);
+    let about = |skip| Recording { rate: 1000, skip, start: 3840, pass: Some((7680, 4.0)) };
+    let sound = |from: usize, to: usize| (from..to).map(|i| [i as f32, -(i as f32)]).collect::<Vec<_>>();
+    let (mut run, _) = Recovery::start(root.path()).unwrap();
+    run.keep(&p, None, &bank).unwrap();
+    // One that ended, which the next one replaces even if nobody said that it had ended.
+    run.keep_recording(1, &about(0), &sound(0, 900)).unwrap();
+    assert_eq!((run.recorded(1), run.recorded(2)), (900, 0));
+    run.keep_recording(2, &about(5), &sound(0, 300)).unwrap();
+    // The timing gets more exact as the recording goes on.
+    run.keep_recording(2, &about(100), &sound(300, 600)).unwrap();
+    drop(run);
+    // The crash cut the last frame in half.
+    let file = std::fs::read_dir(root.path()).unwrap().flatten().map(|e| e.path().join("recording.raw")).find(|p| p.exists()).unwrap();
+    let bytes = std::fs::read(&file).unwrap();
+    std::fs::write(&file, &bytes[..bytes.len() - 3]).unwrap();
+    let (_run, mut found) = Recovery::start(root.path()).unwrap();
+    let work = found.remove(0);
+    assert_eq!((work.recording.clone(), work.recorded_seconds()), (Some(about(100)), Some(0.499)));
+    assert_eq!(work.sound().unwrap(), sound(0, 599));
+}
+
+#[test]
+fn a_finished_recording_is_not_offered_again() {
+    let root = tempfile::tempdir().unwrap();
+    let mut bank = Bank::default();
+    let p = kit_project(&mut bank);
+    let (mut run, _) = Recovery::start(root.path()).unwrap();
+    run.keep(&p, None, &bank).unwrap();
+    run.keep_recording(1, &Recording { rate: 1000, skip: 0, start: 0, pass: None }, &[[0.5; 2]; 100]).unwrap();
+    run.end_recording().unwrap();
+    drop(run);
+    let (_run, found) = Recovery::start(root.path()).unwrap();
+    assert_eq!((found.len(), found[0].recording.is_none()), (1, true));
+}

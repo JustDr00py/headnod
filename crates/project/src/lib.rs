@@ -3,7 +3,7 @@ mod demo;
 mod safety;
 
 pub use demo::{demo, starter};
-pub use safety::{Recovery, Unsaved, Version, add_version, load_version, versions};
+pub use safety::{Recording, Recovery, Unsaved, Version, add_version, load_version, versions};
 
 use dsp::Sample;
 use model::{FORMAT_VERSION, Project, SampleRef};

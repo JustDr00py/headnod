@@ -3,6 +3,7 @@ import { call, type Project, type Unsaved, update, type Version, type View } fro
 
 const when = (time: number) => new Date(time).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
 const count = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
+const length = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`
 /** Enough about a project to recognize it. */
 const summary = (p: Project) =>
   `${Math.round(p.tempo)} BPM · ${count(p.channels.length, 'sound')} · ${count(p.patterns.length, 'pattern')} · ${count(p.song.clips.length, 'song clip')}`
@@ -30,7 +31,7 @@ export function Recover({ unsaved, onClose }: { unsaved: Unsaved[]; onClose: () 
       <ul>
         {unsaved.map((u) => (
           <li key={u.id}>
-            <div><b>{u.path?.split('/').pop() ?? `${u.project.name} (never saved)`}</b><span>{when(u.time)}</span><span>{summary(u.project)}</span></div>
+            <div><b>{u.path?.split('/').pop() ?? `${u.project.name} (never saved)`}</b><span>{when(u.time)}</span><span>{summary(u.project)}</span>{u.recording !== null && <span>With the recording in progress, {length(u.recording)} long</span>}</div>
             <button className="quiet" onBlur={() => setSure(null)} onClick={() => (sure === u.id ? update('forget_unsaved', { id: u.id }) : setSure(u.id))}>
               {sure === u.id ? 'Delete for good?' : 'Delete'}
             </button>

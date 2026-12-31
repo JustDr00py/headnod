@@ -1,13 +1,17 @@
 //! Copies that protect work: unsaved changes kept for after a crash, and earlier saved versions.
 use crate::{Bank, Error, parse, read_samples, write_atomic, write_samples};
+use dsp::Frame;
 use model::Project;
 use serde::{Deserialize, Serialize};
-use std::fs::{self, File};
-use std::io::Write;
+use std::fs::{self, File, OpenOptions};
+use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const UNSAVED: &str = "unsaved.json";
+/// The recording in progress: where it belongs, and its sound as little-endian f32 stereo.
+const RECORDING: &str = "recording.json";
+const SOUND: &str = "recording.raw";
 /// Unnamed versions that are always kept. Older ones are thinned to the last of each day.
 const RECENT: usize = 30;
 const DAY: u64 = 86_400_000;
@@ -27,6 +31,18 @@ struct Stored {
     name: Option<String>,
     path: Option<PathBuf>,
     project: serde_json::Value,
+}
+
+/// What is needed to put an unfinished recording where it belongs.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Recording {
+    pub rate: u32,
+    /// Frames of its sound to leave out at the start, or to add as silence if less than zero.
+    pub skip: i64,
+    /// Tick of the song where it starts.
+    pub start: u32,
+    /// Length of the loop it was made over, in ticks and seconds.
+    pub pass: Option<(u32, f64)>,
 }
 
 /// Milliseconds since 1970.
@@ -49,6 +65,8 @@ pub struct Recovery {
     dir: PathBuf,
     _lock: File,
     kept: Option<(Project, Option<PathBuf>)>,
+    /// The number of the recording being stored, and how many of its frames are.
+    recorded: Option<(u64, usize)>,
 }
 
 /// Unsaved work left by a run that did not end properly.
@@ -60,6 +78,8 @@ pub struct Unsaved {
     /// The project folder it belongs to, if it was ever saved.
     pub path: Option<PathBuf>,
     pub project: Project,
+    /// The recording that was in progress.
+    pub recording: Option<Recording>,
 }
 
 fn lock(dir: &Path) -> Result<Option<File>, Error> {
@@ -91,7 +111,10 @@ impl Recovery {
             }
             // Work that cannot be read stays where it is: a newer version of the app may manage.
             match read(&dir.join(UNSAVED)).and_then(|s| Ok((parse(s.project)?, s.time, s.path))) {
-                Ok((project, time, path)) => found.push(Unsaved { dir, _lock: lock, time, path, project }),
+                Ok((project, time, path)) => {
+                    let recording = fs::read(dir.join(RECORDING)).ok().and_then(|r| serde_json::from_slice(&r).ok());
+                    found.push(Unsaved { dir, _lock: lock, time, path, project, recording });
+                }
                 Err(e) => eprintln!("could not read the unsaved work in {}: {e}", dir.display()),
             }
         }
@@ -103,7 +126,7 @@ impl Recovery {
         let dir = root.join(id.to_string());
         fs::create_dir(&dir)?;
         let lock = lock(&dir)?.ok_or_else(|| std::io::Error::other("the recovery folder is in use"))?;
-        Ok((Self { dir, _lock: lock, kept: None }, found))
+        Ok((Self { dir, _lock: lock, kept: None, recorded: None }, found))
     }
 
     /// Stores unsaved work, unless this is what was stored last time.
@@ -127,6 +150,47 @@ impl Recovery {
         Ok(())
     }
 
+    /// How many frames of a recording are stored.
+    pub fn recorded(&self, id: u64) -> usize {
+        self.recorded.filter(|r| r.0 == id).map_or(0, |r| r.1)
+    }
+
+    /// Adds to the stored copy of a recording in progress, after the frames that [`Self::recorded`]
+    /// counts. The project it belongs to must have been kept first.
+    pub fn keep_recording(&mut self, id: u64, recording: &Recording, frames: &[Frame]) -> Result<(), Error> {
+        let done = self.recorded(id);
+        if done == 0 {
+            // Never leave the details of one recording beside the sound of another.
+            self.end_recording()?;
+        }
+        let mut file = OpenOptions::new().create(true).write(true).truncate(false).open(self.dir.join(SOUND))?;
+        self.recorded = Some((id, done));
+        // An earlier attempt may have stopped halfway.
+        let at = (done * size_of::<Frame>()) as u64;
+        file.set_len(at)?;
+        file.seek(SeekFrom::Start(at))?;
+        file.write_all(&frames.as_flattened().iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<_>>())?;
+        file.sync_data()?;
+        let json = serde_json::to_vec(recording)?;
+        write_atomic(&self.dir.join(RECORDING), |f| Ok(f.write_all(&json)?))?;
+        self.recorded = Some((id, done + frames.len()));
+        Ok(())
+    }
+
+    /// Call when no recording is in progress, after keeping the project that the last one is now in.
+    pub fn end_recording(&mut self) -> Result<(), Error> {
+        if self.recorded.is_some() {
+            for name in [RECORDING, SOUND] {
+                match fs::remove_file(self.dir.join(name)) {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+                    _ => {}
+                }
+            }
+            self.recorded = None;
+        }
+        Ok(())
+    }
+
     /// Call when the app closes normally.
     pub fn finish(self) -> Result<(), Error> {
         Ok(fs::remove_dir_all(&self.dir)?)
@@ -137,6 +201,18 @@ impl Unsaved {
     /// Adds the work's audio to `bank`.
     pub fn load(&self, bank: &mut Bank) -> Result<(), Error> {
         read_samples(&self.dir, &self.project, bank).map(drop)
+    }
+    /// The sound of the recording that was in progress.
+    pub fn sound(&self) -> Result<Vec<Frame>, Error> {
+        let bytes = fs::read(self.dir.join(SOUND))?;
+        let value = |b: &[u8; 4]| Some(f32::from_le_bytes(*b)).filter(|x| x.is_finite()).unwrap_or(0.0);
+        Ok(bytes.as_chunks::<8>().0.iter().map(|f| [value(&[f[0], f[1], f[2], f[3]]), value(&[f[4], f[5], f[6], f[7]])]).collect())
+    }
+    /// Roughly how long that recording is.
+    pub fn recorded_seconds(&self) -> Option<f64> {
+        let r = self.recording.as_ref()?;
+        let frames = fs::metadata(self.dir.join(SOUND)).ok()?.len() as i64 / size_of::<Frame>() as i64 - r.skip;
+        (frames > 0 && r.rate > 0).then(|| frames as f64 / r.rate as f64)
     }
     /// Deletes the work for good.
     pub fn delete(self) -> Result<(), Error> {
