@@ -13,6 +13,7 @@ import { LayerPanel } from './LayerPanel'
 import { computerKeys, setTyping } from './keys'
 import { Mixer } from './Mixer'
 import { NameField } from './NameField'
+import { PadPanel } from './PadPanel'
 import { Palette } from './Palette'
 import { type Action, numbered } from './palette'
 import { PRESETS } from './presets'
@@ -223,6 +224,13 @@ export function App() {
     if (!isAutomated(target)) await edit({ type: 'addAutomation', target, lane: null, start: songBar(), length: 4 * BAR })
     await show('Song')
   }
+  /** Shows the pads, or hides them if they are showing. */
+  const showPads = () => {
+    if (!panels.pads || tab === 'Beat') togglePanel('pads')
+    // The computer keyboard then plays the pads.
+    if (!panels.pads) setTyping(false)
+    if (tab !== 'Beat') void show('Beat')
+  }
   const visit = (place: Place) => {
     if (place === 'library') useStore.setState({ library: true })
     else if (place === 'sound' || place === 'versions') setDialog(place)
@@ -243,7 +251,7 @@ export function App() {
     { name: 'Guide', keys: 'F1', run: () => { if (!panels.guide) togglePanel('guide') } },
     { name: 'Open the demo', run: () => create(true) },
   ]
-  openPalette.current = () => setPalette(allActions(view, { menu, playing, toggle, show, openNotes, addSynth, showAutomation }))
+  openPalette.current = () => setPalette(allActions(view, { menu, playing, toggle, show, openNotes, addSynth, showAutomation, showPads }))
 
   return (
     <div className={`app${panels.browser ? ' withBrowser' : ''}${panels.guide ? ' withGuide' : ''}`}>
@@ -290,7 +298,10 @@ export function App() {
         {tab === 'Song' && <Song project={project} pattern={pattern.id} bar={songBar} input={view.input} taking={view.taking} punch={view.punch} cycle={view.cycle} hear={view.hear} onOpenPattern={openPattern} />}
         {tab === 'Notes' && <Roll key={`${focused!.id}:${pattern.id}`} channels={beats} channel={focused!} pattern={pattern} onChannel={openNotes} onClose={() => setNotes(false)} />}
         {tab === 'Beat' && <>
-          <Sequencer channels={beats} pattern={pattern} focus={view.focus} onOpenNotes={openNotes} onAddSynth={() => addSynth('Round bass')} />
+          <div className="beat">
+            <Sequencer channels={beats} pattern={pattern} focus={view.focus} onOpenNotes={openNotes} onAddSynth={() => addSynth('Round bass')} />
+            {panels.pads && <PadPanel channels={beats} pads={view.pads} keyboards={view.keyboards} />}
+          </div>
           {focused?.instrument && <InstrumentPanel channel={focused.id} instrument={focused.instrument} />}
           {focused?.plugin && <PluginStrip owner={focused.id} plugin={focused.plugin} />}
           {focused?.sample && !focused.synth && !focused.timeline && <LayerPanel channel={focused} />}
@@ -316,6 +327,7 @@ export function App() {
       <footer className="status">
         <button className={panels.browser ? 'on' : ''} aria-pressed={panels.browser} onClick={() => togglePanel('browser')}><Icon name="folder" />Sounds</button>
         <button className={panels.mixer ? 'on' : ''} aria-pressed={panels.mixer} onClick={() => togglePanel('mixer')}><Icon name="mixer" />Mixer</button>
+        <button className={panels.pads && tab === 'Beat' ? 'on' : ''} aria-pressed={panels.pads && tab === 'Beat'} title="Play the rows of the beat like a drum machine" onClick={showPads}><Icon name="pads" />Pads</button>
         <button className={typing ? 'on' : ''} aria-pressed={typing} aria-label="Play with keyboard" onClick={() => setTyping(!typing)}
           title="Z to M and Q to U play notes, with black keys on the row above. Press [ or ] to change octave."><Icon name="keys" />Keyboard{typing && focused ? `: ${focused.name}` : ''}</button>
         <label title="Move recorded notes onto the nearest step"><input type="checkbox" checked={view.tidy} onChange={(e) => update('set_tidy', { tidy: e.target.checked })} />Tidy timing</label>

@@ -122,6 +122,24 @@ main { grid-row: 3; grid-column: main; min-width: 0; min-height: 0; display: fle
 /* Only if the window became narrow while both were open. */
 @media (max-width: 1050px) { .app.withBrowser.withGuide { --right: 0px; } .app.withBrowser.withGuide .mixer { grid-column: 1 / -1; } .app.withBrowser .guide { grid-column: 1 / -1; justify-self: end; z-index: 8; width: 300px; box-shadow: -12px 0 40px #0008; } }
 
+/* Pads */
+.beat { flex: 1; min-height: 0; display: flex; gap: 12px; }
+.beat .sequencer { min-width: 0; align-self: stretch; }
+.pads { flex: none; width: 288px; align-self: flex-start; max-height: 100%; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; padding: 8px 10px 10px; background: var(--panel); border-radius: 8px; font-size: 12px; }
+.pads header, .pads footer { display: flex; align-items: center; gap: 8px; }
+.pads header strong { flex: 1; }
+.pads footer p { flex: 1; margin: 0; white-space: normal; }
+.padGrid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+.pad { position: relative; height: 58px; padding: 5px 6px; display: flex; flex-direction: column; align-items: flex-start; justify-content: space-between; overflow: hidden; background: var(--raised); border-radius: 7px; box-shadow: inset 0 3px var(--tint); font-size: 11px; touch-action: none; }
+.pad span { max-width: 100%; max-height: 2.4em; overflow: hidden; white-space: normal; overflow-wrap: anywhere; text-align: left; line-height: 1.2; }
+.pad kbd { margin: 3px 0 0; }
+.pad i { position: absolute; inset: 0; background: var(--tint); opacity: 0; pointer-events: none; }
+.pad.muted { box-shadow: inset 0 3px var(--line); color: var(--soft); }
+.pad.empty { background: var(--well); box-shadow: none; opacity: .6; }
+.pad.wanted { outline: 2px solid var(--cream); outline-offset: -2px; opacity: 1; }
+.pad.target { outline: 2px solid var(--mint); outline-offset: -2px; opacity: 1; }
+@media (max-width: 1050px) { .beat { flex-direction: column; } .pads { width: auto; align-self: stretch; max-height: 70%; } .pad { height: 36px; flex-direction: row; justify-content: flex-start; align-items: center; gap: 8px; } .pad kbd { margin: 0; } }
+
 /* Beat */
 .sequencer { flex: 1; min-height: 0; overflow-y: auto; display: flex; align-items: flex-start; gap: 8px; }
 .names { flex: none; width: 196px; }

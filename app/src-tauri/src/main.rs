@@ -4,7 +4,7 @@ mod session;
 
 use ::library::{Library, OWN, Own, Pack, Progress};
 use engine::device;
-use engine::midi::{self, MidiNote};
+use engine::midi;
 use engine::record::{self, Input, Side};
 use model::{Command, EffectKind, Id, Param};
 use project::{Recovery, Version};
@@ -217,23 +217,41 @@ fn release_keys(s: Shared) -> Reply<View> {
     lock(&s).release_keys()
 }
 
-/// Plays a key from any keyboard, and tells the UI if that recorded a note.
-fn play_key(app: &AppHandle, note: MidiNote) -> Reply<()> {
-    let recorded = {
-        let state = app.state();
-        let mut s = lock(&state);
-        match note {
-            MidiNote::On { pitch, velocity } => s.note_on(pitch, velocity).map(|()| false),
-            MidiNote::Off { pitch } => s.note_off(pitch),
-        }?
-    };
-    if recorded { app.emit("changed", ()).map_err(text) } else { Ok(()) }
+/// Plays something live, and tells the UI if that changed the project.
+fn play_live(app: &AppHandle, act: impl FnOnce(&mut Session) -> Reply<bool>) -> Reply<()> {
+    let changed = act(&mut lock(&app.state()))?;
+    if changed { app.emit("changed", ()).map_err(text) } else { Ok(()) }
 }
 
 #[tauri::command]
 fn key(app: AppHandle, pitch: u8, down: bool) -> Reply<()> {
-    let pitch = pitch.min(127);
-    play_key(&app, if down { MidiNote::On { pitch, velocity: 0.8 } } else { MidiNote::Off { pitch } })
+    play_live(&app, |s| s.type_key(pitch.min(127), down))
+}
+
+/// Hits the pad of a channel, or lets go of it if there is no velocity.
+#[tauri::command]
+fn pad(app: AppHandle, channel: Id, velocity: Option<f32>) -> Reply<()> {
+    play_live(&app, |s| s.hit_pad(channel, velocity))
+}
+
+#[tauri::command]
+fn show_pads(s: Shared, open: bool, bank: usize) -> Reply<View> {
+    lock(&s).show_pads(open, bank)
+}
+
+#[tauri::command]
+fn learn_pads(s: Shared) -> View {
+    lock(&s).learn_pads()
+}
+
+#[tauri::command]
+fn finish_pads(s: Shared, keep: bool) -> Reply<View> {
+    lock(&s).finish_pads(keep)
+}
+
+#[tauri::command]
+fn forget_pads(s: Shared) -> Reply<View> {
+    lock(&s).set_pads(vec![])
 }
 
 #[derive(Serialize)]
@@ -250,11 +268,17 @@ struct Transport {
     input_failed: bool,
     /// Milliseconds until the input is heard back.
     delay: Option<f64>,
+    /// Channels played live since the last call.
+    struck: Vec<Id>,
 }
 
 #[tauri::command]
-fn transport(s: Shared) -> Option<Transport> {
-    let s = lock(&s);
+fn transport(app: AppHandle, s: Shared) -> Option<Transport> {
+    if let Err(e) = play_live(&app, |s| s.settle(false)) {
+        eprintln!("a recorded note was lost: {e}");
+    }
+    let mut s = lock(&s);
+    let struck = s.take_struck();
     let (c, o) = s.output.as_ref()?;
     Some(Transport {
         position: c.status.position_ticks(),
@@ -266,6 +290,7 @@ fn transport(s: Shared) -> Option<Transport> {
         input: s.input.as_ref().map(|(_, i)| i.take_peaks()),
         input_failed: s.input.as_ref().is_some_and(|(_, i)| i.failed()),
         delay: c.status.delay().map(|d| d * 1e3),
+        struck,
     })
 }
 
@@ -994,6 +1019,7 @@ fn main() {
             let usual = || app.path().data_dir().map(|d| d.join("headnod"));
             let data = if bench { None } else { Some(test_data.map_or_else(usual, Ok)?) };
             let window_data = data.as_ref().map(|d| d.join("window"));
+            let pad_file = data.as_ref().map(|d| d.join("pads.json"));
             let sound_file = data.as_ref().map(|d| d.join("sound.json"));
             let library = data.as_ref().map(|d| d.join("library"));
             app.manage(Plugins { file: data.as_ref().map(|d| d.join("plugins.json")), looking: Mutex::default() });
@@ -1003,6 +1029,7 @@ fn main() {
             }
             app.manage(Shelf { library: library.map(Library::new), jobs: Mutex::default(), failed: Mutex::default(), adding: Mutex::default() });
             let (mut session, arrivals) = Session::new(bench, bench || demo, sound_file.as_deref().map(Sound::load).unwrap_or_default())?;
+            session.load_pads(pad_file);
             if let Some(path) = std::env::args_os().skip(1).find(|a| !a.to_string_lossy().starts_with('-')) {
                 session.open_first(path.into());
             }
@@ -1057,7 +1084,7 @@ fn main() {
             midi::listen(
                 APP_NAME,
                 move |note| {
-                    if let Err(e) = play_key(&keys, note) {
+                    if let Err(e) = play_live(&keys, |s| s.midi(note)) {
                         eprintln!("MIDI note was not played: {e}");
                     }
                 },
@@ -1089,7 +1116,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             view, edit, end_gesture, undo, redo, select_pattern, play, stop, set_song, edit_pattern, seek, record, inputs, outputs, set_sound, set_input, set_hear, set_side, record_audio, punch_in, set_loop, set_metronome, set_tidy, focus_channel,
-            release_keys, key, transport, preview_channel, browse, library, install_pack, cancel_pack, remove_pack, own_sounds, add_own, pick_own, cancel_own, remove_own,
+            release_keys, key, pad, show_pads, learn_pads, finish_pads, forget_pads, transport, preview_channel, browse, library, install_pack, cancel_pack, remove_pack, own_sounds, add_own, pick_own, cancel_own, remove_own,
             pick_sample_folder, preview_file, add_file, replace_sound, instrument_info, add_layer, add_audio, waveform, effects, eq_curve, spectrum, plugins, find_plugins, plugin_info, plugin_text, show_plugin, restart_plugin, export, new_project, open_project, save_project, versions, save_version, restore_version,
             unsaved, recover, forget_unsaved, bench_done
         ])

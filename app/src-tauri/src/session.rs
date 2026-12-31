@@ -1,15 +1,16 @@
 use dsp::instrument::Instrument;
 use engine::device::{self, Output};
+use engine::midi::MidiNote;
 use engine::record::{Input, Side, skip_frames};
 use engine::{Arrival, Look, Controller, Plan, Rack, Scene, Seen, Trouble};
-use model::{Audio, BAR, Command, Content, History, Id, MAX_SONG, MAX_TAKES, Note, PPQ, Part, Project, STEP, Takes, recorded_length, recorded_start};
+use model::{Audio, BAR, Command, Content, History, Id, MAX_SONG, MAX_TAKES, Note, PPQ, Part, Project, STEP, Takes, recorded_length, recorded_start, until_heard};
 use project::{Bank, Recording, Unsaved, Version};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Frames of sound worked out at a time. Fewer means less delay, and less time to finish them.
 const BUFFERS: std::ops::RangeInclusive<u32> = 32..=4096;
@@ -54,9 +55,67 @@ pub struct Paused {
     pub input: Option<(String, Side)>,
 }
 
+/// Pads on screen, and the most that a controller can be set up for.
+pub const PADS: usize = 16;
+/// The note that most controllers send for their first pad.
+const FIRST_PAD: u8 = 36;
+
+/// What can hold a note down.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Key {
+    /// A pitch, from the computer keyboard.
+    Typed(u8),
+    /// A MIDI channel and note.
+    Midi(u8, u8),
+    /// The pad of this channel.
+    Pad(Id),
+}
+
+/// Drum pads. Each plays one row of the beat.
+#[derive(Default)]
+struct Pads {
+    open: bool,
+    /// Which rows they play, in steps of `PADS`.
+    bank: usize,
+    /// The MIDI channel and note of each pad on the user's controller, if it was set up.
+    keys: Vec<(u8, u8)>,
+    /// Those hit so far while setting it up.
+    learning: Option<Vec<(u8, u8)>>,
+    file: Option<PathBuf>,
+}
+
+impl Pads {
+    /// The pad that a MIDI note belongs to.
+    fn place(&self, key: (u8, u8)) -> Option<usize> {
+        if !self.keys.is_empty() {
+            return self.keys.iter().position(|k| *k == key);
+        }
+        let at = key.1.checked_sub(FIRST_PAD)? as usize;
+        (self.open && at < PADS).then_some(at)
+    }
+}
+
+/// How a controller is set up.
+#[derive(Serialize)]
+struct PadSetup {
+    /// Pads it is set up for, or 0 if it was not set up.
+    known: usize,
+    /// Pads hit so far while setting it up.
+    learning: Option<usize>,
+}
+
+/// A recorded note that has not sounded by itself yet.
+struct Waiting {
+    until: Instant,
+    pattern: Id,
+    channel: Id,
+    note: Note,
+}
+
 /// A key being held down.
 struct Held {
     channel: Id,
+    pitch: u8,
     pattern: Id,
     velocity: f32,
     since: Instant,
@@ -96,7 +155,11 @@ pub struct Session {
     pub song: bool,
     /// The channel that keyboards play.
     focus: Option<Id>,
-    held: HashMap<u8, Held>,
+    held: HashMap<Key, Held>,
+    waiting: Vec<Waiting>,
+    pads: Pads,
+    /// Channels played since the interface last asked.
+    struck: Vec<Id>,
     recording: bool,
     /// The open audio input and its id, which is empty for the default one.
     pub input: Option<(String, Input)>,
@@ -137,6 +200,7 @@ pub struct View {
     metronome: bool,
     tidy: bool,
     keyboards: Vec<String>,
+    pads: PadSetup,
     can_undo: bool,
     can_redo: bool,
     dirty: bool,
@@ -260,7 +324,7 @@ impl Session {
         };
         let mut s = Self {
             history: History::default(), output, sound, silent, path: None, audio_error, bank: Bank::default(), rack, heard: HashSet::new(), pattern: 1,
-            song: false, focus: None, held: HashMap::new(), recording: false, input: None, taking: None, hear: None, cycle: None, metronome: false,
+            song: false, focus: None, held: HashMap::new(), waiting: vec![], pads: Pads::default(), struck: vec![], recording: false, input: None, taking: None, hear: None, cycle: None, metronome: false,
             tidy: true, keyboards: vec![],
             saved: Project::default(), unsaved: vec![], unprotected: None, not_opened: None, revision: 0,
         };
@@ -307,6 +371,7 @@ impl Session {
             metronome: self.metronome,
             tidy: self.tidy,
             keyboards: self.keyboards.clone(),
+            pads: PadSetup { known: self.pads.keys.len(), learning: self.pads.learning.as_ref().map(Vec::len) },
             can_undo: self.history.can_undo(),
             can_redo: self.history.can_redo(),
             dirty: self.changed(),
@@ -477,47 +542,160 @@ impl Session {
         self.view()
     }
 
-    pub fn note_on(&mut self, pitch: u8, velocity: f32) -> Result<(), String> {
-        let Some(channel) = self.focus else { return Ok(()) };
-        // A second keyboard may press a key that is already down.
-        self.note_off(pitch)?;
+    /// Plays the selected sound from the computer keyboard. Returns whether the project changed, as all of these do.
+    pub fn type_key(&mut self, pitch: u8, down: bool) -> Result<bool, String> {
+        match self.focus {
+            Some(channel) if down => self.press(Key::Typed(pitch), channel, pitch, 0.8),
+            _ => self.let_go(Key::Typed(pitch)),
+        }
+    }
+
+    /// Hits the pad of a channel, or lets go of it.
+    pub fn hit_pad(&mut self, channel: Id, velocity: Option<f32>) -> Result<bool, String> {
+        match (velocity, self.history.project().channel(channel)) {
+            (Some(v), Some(c)) => {
+                let pitch = c.step_pitch();
+                self.press(Key::Pad(channel), channel, pitch, v.clamp(0.0, 1.0))
+            }
+            _ => self.let_go(Key::Pad(channel)),
+        }
+    }
+
+    pub fn midi(&mut self, MidiNote { channel, pitch, velocity }: MidiNote) -> Result<bool, String> {
+        let key = Key::Midi(channel, pitch);
+        let Some(velocity) = velocity else { return self.let_go(key) };
+        let mut learned = false;
+        let pad = if let Some(hit) = &mut self.pads.learning {
+            learned = !hit.contains(&(channel, pitch));
+            if learned {
+                hit.push((channel, pitch));
+            }
+            let at = hit.iter().position(|k| *k == (channel, pitch));
+            if hit.len() == PADS {
+                self.finish_pads(true)?;
+            }
+            at
+        } else {
+            self.pads.place((channel, pitch)).map(|p| p + self.pads.bank * PADS)
+        };
+        let row = pad.and_then(|p| self.history.project().channels.iter().filter(|c| !c.timeline).nth(p)).map(|c| (c.id, c.step_pitch()));
+        let changed = match (row, self.focus) {
+            (Some((id, pitch)), _) => self.press(key, id, pitch, velocity)?,
+            // Keys that only might be pads still play the selected sound where there is no row.
+            (None, Some(id)) if !learned && (pad.is_none() || self.pads.keys.is_empty()) => self.press(key, id, pitch, velocity)?,
+            _ => false,
+        };
+        Ok(changed || learned)
+    }
+
+    /// Tells which rows the pads on screen play, if they are there.
+    pub fn show_pads(&mut self, open: bool, bank: usize) -> Result<View, String> {
+        (self.pads.open, self.pads.bank) = (open, bank);
+        if !open {
+            self.pads.learning = None;
+        }
+        self.release_keys()
+    }
+
+    pub fn load_pads(&mut self, file: Option<PathBuf>) {
+        let known = file.as_ref().and_then(|f| std::fs::read(f).ok()).and_then(|t| serde_json::from_slice::<Vec<(u8, u8)>>(&t).ok());
+        self.pads.keys = known.unwrap_or_default().into_iter().take(PADS).collect();
+        self.pads.file = file;
+    }
+
+    /// The next notes from a controller tell which pads it has.
+    pub fn learn_pads(&mut self) -> View {
+        self.pads.learning = Some(vec![]);
+        self.view()
+    }
+
+    /// Ends setting up a controller, keeping what was hit or leaving it as it was.
+    pub fn finish_pads(&mut self, keep: bool) -> Result<View, String> {
+        match self.pads.learning.take().filter(|_| keep) {
+            Some(keys) => self.set_pads(keys),
+            None => Ok(self.view()),
+        }
+    }
+
+    /// No keys means the notes that most controllers send.
+    pub fn set_pads(&mut self, keys: Vec<(u8, u8)>) -> Result<View, String> {
+        self.pads.keys = keys;
+        if let Some(file) = &self.pads.file {
+            let text = serde_json::to_vec(&self.pads.keys).map_err(|e| e.to_string())?;
+            std::fs::write(file, text).map_err(|e| format!("The controller works now, but its set-up could not be kept: {e}"))?;
+        }
+        Ok(self.view())
+    }
+
+    /// Channels played since the last call.
+    pub fn take_struck(&mut self) -> Vec<Id> {
+        std::mem::take(&mut self.struck)
+    }
+
+    fn press(&mut self, key: Key, channel: Id, pitch: u8, velocity: f32) -> Result<bool, String> {
+        // Something else may already hold this note.
+        let same = self.held.iter().filter(|(k, h)| **k == key || (h.channel, h.pitch) == (channel, pitch)).map(|(k, _)| *k).collect::<Vec<_>>();
+        let mut changed = false;
+        for k in same {
+            changed |= self.let_go(k)?;
+        }
         self.audio()?.note_on(channel, pitch, velocity).map_err(|e| e.to_string())?;
+        if !self.struck.contains(&channel) {
+            self.struck.push(channel);
+        }
         let playing = self.output.as_ref().map(|(c, _)| c.status.clone()).filter(|s| self.recording && s.playing());
         let position = playing.map(|s| s.position_ticks());
-        self.held.insert(pitch, Held { channel, pattern: self.pattern, velocity, since: Instant::now(), position });
-        Ok(())
+        self.held.insert(key, Held { channel, pitch, pattern: self.pattern, velocity, since: Instant::now(), position });
+        Ok(changed)
     }
 
     /// Returns whether this added a recorded note.
-    pub fn note_off(&mut self, pitch: u8) -> Result<bool, String> {
-        let Some(held) = self.held.remove(&pitch) else { return Ok(false) };
-        self.audio()?.note_off(held.channel, pitch).map_err(|e| e.to_string())?;
+    fn let_go(&mut self, key: Key) -> Result<bool, String> {
+        let Some(held) = self.held.remove(&key) else { return Ok(false) };
+        self.audio()?.note_off(held.channel, held.pitch).map_err(|e| e.to_string())?;
         let project = self.history.project();
         let (Some(position), Some(pattern)) = (held.position, project.pattern(held.pattern)) else { return Ok(false) };
-        // Undoing or deleting the channel mid-note leaves nowhere to put it.
-        if project.channel(held.channel).is_none() {
-            return Ok(false);
-        }
         let (limit, snap) = (pattern.steps * STEP, self.tidy.then_some(STEP));
-        let ticks = held.since.elapsed().as_secs_f64() * project.tempo / 60.0 * PPQ as f64;
+        let speed = project.tempo / 60.0 * PPQ as f64;
+        let ticks = held.since.elapsed().as_secs_f64() * speed;
         let note = Note {
             start: recorded_start(position, project.swing, snap, limit),
             length: recorded_length(ticks, snap, limit),
-            pitch,
+            pitch: held.pitch,
             velocity: held.velocity,
         };
-        let mut notes = pattern.notes.get(&held.channel).cloned().unwrap_or_default();
-        notes.retain(|n| (n.start, n.pitch) != (note.start, note.pitch));
-        notes.push(note);
-        // As one gesture, a whole take is undone at once.
-        self.edit(Command::SetNotes { pattern: held.pattern, channel: held.channel, notes }, true)?;
-        Ok(true)
+        let wait = until_heard(position, note.start, project.swing, limit);
+        // A little longer, because sound is worked out ahead of time in blocks.
+        let until = if wait > 0.0 { held.since + Duration::from_secs_f64(wait / speed + 0.05) } else { held.since };
+        self.waiting.push(Waiting { until, pattern: held.pattern, channel: held.channel, note });
+        self.settle(false)
+    }
+
+    /// Adds recorded notes to the project once they have sounded, or all of them now.
+    pub fn settle(&mut self, all: bool) -> Result<bool, String> {
+        let now = Instant::now();
+        let (ready, waiting) = std::mem::take(&mut self.waiting).into_iter().partition::<Vec<_>, _>(|w| all || w.until <= now);
+        self.waiting = waiting;
+        let mut changed = false;
+        for Waiting { pattern, channel, note, .. } in ready {
+            let project = self.history.project();
+            // Undoing or deleting the channel meanwhile leaves nowhere to put it.
+            let (Some(p), Some(_)) = (project.pattern(pattern), project.channel(channel)) else { continue };
+            let mut notes = p.notes.get(&channel).cloned().unwrap_or_default();
+            notes.retain(|n| (n.start, n.pitch) != (note.start, note.pitch));
+            notes.push(note);
+            // As one gesture, a whole take is undone at once.
+            self.edit(Command::SetNotes { pattern, channel, notes }, true)?;
+            changed = true;
+        }
+        Ok(changed)
     }
 
     pub fn release_keys(&mut self) -> Result<View, String> {
-        for pitch in self.held.keys().copied().collect::<Vec<_>>() {
-            self.note_off(pitch)?;
+        for key in self.held.keys().copied().collect::<Vec<_>>() {
+            self.let_go(key)?;
         }
+        self.settle(true)?;
         Ok(self.view())
     }
 
@@ -887,6 +1065,7 @@ impl Session {
 
     fn replace(&mut self, project: Project, path: Option<PathBuf>) -> Result<View, String> {
         self.held.clear();
+        self.waiting.clear();
         self.recording = false;
         if self.taking.take().is_some()
             && let Some((_, input)) = &self.input

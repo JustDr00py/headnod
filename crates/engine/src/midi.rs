@@ -5,20 +5,24 @@ use std::sync::Arc;
 use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum MidiNote {
-    On { pitch: u8, velocity: f32 },
-    Off { pitch: u8 },
+pub struct MidiNote {
+    /// 0 to 15. Controllers often use one for their keys and another for their pads.
+    pub channel: u8,
+    pub pitch: u8,
+    /// `None` when the key is let go.
+    pub velocity: Option<f32>,
 }
 
-/// Reads note messages on any MIDI channel and ignores everything else.
+/// Reads note messages and ignores everything else.
 pub fn parse(bytes: &[u8]) -> Option<MidiNote> {
     let &[status, pitch, velocity] = bytes else { return None };
-    match status & 0xF0 {
+    let velocity = match status & 0xF0 {
         // By convention, a note-on with no velocity is a note-off.
-        0x90 if velocity > 0 => Some(MidiNote::On { pitch: pitch & 127, velocity: (velocity & 127) as f32 / 127.0 }),
-        0x80 | 0x90 => Some(MidiNote::Off { pitch: pitch & 127 }),
-        _ => None,
-    }
+        0x90 if velocity > 0 => Some((velocity & 127) as f32 / 127.0),
+        0x80 | 0x90 => None,
+        _ => return None,
+    };
+    Some(MidiNote { channel: status & 0x0F, pitch: pitch & 127, velocity })
 }
 
 /// Starts listening in the background. `changed` receives the keyboard names when they change.
@@ -72,9 +76,9 @@ mod tests {
 
     #[test]
     fn only_notes_are_read() {
-        assert_eq!(parse(&[0x93, 60, 127]), Some(MidiNote::On { pitch: 60, velocity: 1.0 }));
-        assert_eq!(parse(&[0x90, 60, 0]), Some(MidiNote::Off { pitch: 60 }));
-        assert_eq!(parse(&[0x80, 60, 64]), Some(MidiNote::Off { pitch: 60 }));
+        assert_eq!(parse(&[0x93, 60, 127]), Some(MidiNote { channel: 3, pitch: 60, velocity: Some(1.0) }));
+        assert_eq!(parse(&[0x90, 60, 0]), Some(MidiNote { channel: 0, pitch: 60, velocity: None }));
+        assert_eq!(parse(&[0x80, 60, 64]), Some(MidiNote { channel: 0, pitch: 60, velocity: None }));
         assert_eq!(parse(&[0xB0, 1, 64]), None);
         assert_eq!(parse(&[0xF8]), None);
     }
@@ -94,7 +98,7 @@ mod tests {
         keys.send(&[0x90, 64, 127]).unwrap();
         keys.send(&[0x80, 64, 0]).unwrap();
         let next = || notes.recv_timeout(Duration::from_secs(2)).unwrap();
-        assert_eq!([next(), next()], [MidiNote::On { pitch: 64, velocity: 1.0 }, MidiNote::Off { pitch: 64 }]);
+        assert_eq!([next(), next()], [MidiNote { channel: 0, pitch: 64, velocity: Some(1.0) }, MidiNote { channel: 0, pitch: 64, velocity: None }]);
         keys.close();
         while names.recv_timeout(Duration::from_secs(5)).unwrap().iter().any(|n| n.contains("Virtual keys")) {}
     }

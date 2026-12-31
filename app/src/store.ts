@@ -44,7 +44,7 @@ export interface EffectSpec { kind: string; label: string; params: Param[] }
 export interface Track { shared: boolean; sends: Record<string, number>; effects: Effect[]; id: number; name: string; gain: number; pan: number; muted: boolean; solo: boolean }
 export interface Project { name: string; tempo: number; swing: number; channels: Channel[]; patterns: Pattern[]; song: { lanes: { name: string; muted: boolean }[]; clips: Clip[] }; mixer: { effects: Effect[]; master_gain: number; tracks: Track[] } }
 export interface View {
-  project: Project; pattern: number; song: boolean; focus: number | null; recording: boolean; /** Where the audio being recorded starts. */ taking: number | null; /** The part of a clip being recorded again. */ punch: [number, number] | null; /** The part of the song that repeats, in ticks. */ cycle: [number, number] | null; /** The open audio input; empty for the default one. */ input: string | null; /** The track the input is heard through, 0 for none, null if not heard. */ hear: number | null; metronome: boolean; tidy: boolean; keyboards: string[]; canUndo: boolean; canRedo: boolean; dirty: boolean
+  project: Project; pattern: number; song: boolean; focus: number | null; recording: boolean; /** Where the audio being recorded starts. */ taking: number | null; /** The part of a clip being recorded again. */ punch: [number, number] | null; /** The part of the song that repeats, in ticks. */ cycle: [number, number] | null; /** The open audio input; empty for the default one. */ input: string | null; /** The track the input is heard through, 0 for none, null if not heard. */ hear: number | null; metronome: boolean; tidy: boolean; keyboards: string[]; /** How many pads a controller was set up for, and how many were hit so far while that happens. */ pads: { known: number; learning: number | null }; canUndo: boolean; canRedo: boolean; dirty: boolean
   /** A missing output is the system's default one. */ sound: { output: string | null; buffer: number }; path: string | null; missing: string[]; /** Those that have a window of their own. */ windows: number[]; /** Those that are not playing, by the channel or effect that uses them. */ plugins: Record<string, Trouble>; audioError: string | null; warning: string | null; unsaved: number; revision: number
 }
 export interface DeviceInfo { id: string; name: string }
@@ -115,7 +115,7 @@ export type Command =
   | { type: 'setStep'; pattern: number; channel: number; step: number; velocity: number | null }
   | { type: 'setNotes'; pattern: number; channel: number; notes: Note[] }
 
-export interface Panels { browser: boolean; mixer: boolean; synth: boolean; layers: boolean; guide: boolean }
+export interface Panels { browser: boolean; mixer: boolean; synth: boolean; layers: boolean; guide: boolean; pads: boolean }
 
 /** The panel layout from last time. */
 function saved(): Partial<Panels> {
@@ -146,8 +146,8 @@ export function togglePanel(name: keyof Panels) {
 /** What can be renamed where it is shown. */
 export type Named = 'pattern' | 'channel' | 'track'
 
-export const useStore = create<{ /** The EQ whose graph is open. */ eq: number | null; /** What has its name typed right now, such as pattern1. */ renaming: `${Named}${number}` | null; /** The channel or effect whose plugin settings are open. */ plugin: number | null; /** What is on this computer. */ plugins: PluginKind[]; /** Whether the Sound Library is open. */ library: boolean; /** A place that the sound browser should go to. */ goTo: string | null; view: View | null; error: string | null; typing: boolean; effects: EffectSpec[]; info: string | null; panels: Panels; /** Whose effects are showing. */ rack: number | 'master' | null; automate: { target: Target; x: number; y: number } | null }>(() => ({
-  eq: null, renaming: null, plugin: null, plugins: [], library: false, goTo: null, view: null, error: null, typing: false, effects: [], info: null, rack: null, automate: null, panels: { browser: (globalThis.innerWidth ?? 0) >= 1200, mixer: true, synth: true, layers: false, guide: false, ...saved() },
+export const useStore = create<{ /** The EQ whose graph is open. */ eq: number | null; /** The channels that the pads on screen play, while they are there. */ pads: number[] | null; /** What has its name typed right now, such as pattern1. */ renaming: `${Named}${number}` | null; /** The channel or effect whose plugin settings are open. */ plugin: number | null; /** What is on this computer. */ plugins: PluginKind[]; /** Whether the Sound Library is open. */ library: boolean; /** A place that the sound browser should go to. */ goTo: string | null; view: View | null; error: string | null; typing: boolean; effects: EffectSpec[]; info: string | null; panels: Panels; /** Whose effects are showing. */ rack: number | 'master' | null; automate: { target: Target; x: number; y: number } | null }>(() => ({
+  eq: null, pads: null, renaming: null, plugin: null, plugins: [], library: false, goTo: null, view: null, error: null, typing: false, effects: [], info: null, rack: null, automate: null, panels: { browser: (globalThis.innerWidth ?? 0) >= 1200, mixer: true, synth: true, layers: false, guide: false, pads: false, ...saved() },
 }))
 
 /** Shows a place in the sound browser, opening it if it is hidden. */

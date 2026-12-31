@@ -1,6 +1,6 @@
 """Drives the real app through WebKitWebDriver: painting, velocity, undo, playback, patterns, crash recovery.
 
-Usage: python3 -I app/e2e/smoke.py [steps.png] [roll.png] [synth.png] [song.png] [audio.png] [effects.png] [recover.png] [versions.png] [palette.png] [shared.png] [record.png] [takes.png] [hear.png] [sound.png] [drop.png] [layer.png] [layers.png] [instrument.png] [library.png] [shelf.png] [kit.png] [eq.png] [punch.png] [part.png] [font.png] [guide.png] [plugins.png] [yours.png]
+Usage: python3 -I app/e2e/smoke.py [steps.png] [roll.png] [synth.png] [song.png] [audio.png] [effects.png] [recover.png] [versions.png] [palette.png] [shared.png] [record.png] [takes.png] [hear.png] [sound.png] [drop.png] [layer.png] [layers.png] [instrument.png] [library.png] [shelf.png] [kit.png] [eq.png] [punch.png] [part.png] [font.png] [guide.png] [plugins.png] [yours.png] [pads.png]
 (build the app first, the cli package for its demo project, and the example test_plugin of the plugins package; plays silently)
 """
 import base64, json, math, os, signal, struct, subprocess, shutil, sys, tempfile, time, urllib.request, wave, zipfile
@@ -236,6 +236,63 @@ try:
     if len(sys.argv) > 3:
         Path(sys.argv[3]).write_bytes(base64.b64decode(call("GET", f"/session/{session}/screenshot")))
     click("Beat")
+
+    # Drum pads.
+    click("Pads")
+    rows = [c for c in invoke("view")["project"]["channels"] if not c["timeline"]]
+    check("every row has a pad, from the bottom left", js("return [12,8].map((i)=>document.querySelectorAll('.pad')[i].textContent.slice(1))"), [rows[0]["name"], rows[4]["name"]])
+    def recorded(play):
+        """The rows and velocities that this adds to the pattern. Takes them back afterwards."""
+        old = invoke("view")["project"]["patterns"][0]["notes"]
+        click("Rec")
+        time.sleep(0.3)
+        play()
+        time.sleep(0.5)
+        new = invoke("view")["project"]["patterns"][0]["notes"]
+        click("Stop")
+        click("Undo")
+        check("one undo takes the hits back", invoke("view")["project"]["patterns"][0]["notes"], old)
+        return sorted({(next(i for i, c in enumerate(rows) if str(c["id"]) == k), round(n["velocity"], 2)) for k, all_ in new.items() for n in all_ if n not in old.get(k, [])})
+    def keys():
+        for key in "zs":
+            hold(key, True)
+            time.sleep(0.1)
+            hold(key, False)
+    check("the computer keyboard plays the pads", recorded(keys), [(0, 0.8), (5, 0.8)])
+    def mouse_hit():
+        x, y = js("const r=document.querySelector('[data-pad=\"1\"]').getBoundingClientRect();return [r.x+r.width/2,r.y+2]")
+        call("POST", f"/session/{session}/actions", {"actions": [{"type": "pointer", "id": "mouse", "parameters": {"pointerType": "mouse"}, "actions": [{"type": "pointerMove", "x": round(x), "y": round(y)}, {"type": "pointerDown", "button": 0}, {"type": "pause", "duration": 80}, {"type": "pointerUp", "button": 0}]}]})
+    check("a hit near the top is loud", [(row, v > 0.95) for row, v in recorded(mouse_hit)], [(1, True)])
+    controller = subprocess.Popen([ROOT / "target/release/examples/virtual_pads"], stdin=subprocess.PIPE, text=True)
+    def send(*notes, down=0.03):
+        for channel, note, velocity in notes:
+            for v in (velocity, 0):
+                controller.stdin.write(f"{channel} {note} {v}\n")
+                controller.stdin.flush()
+                time.sleep(down)
+    try:
+        for _ in range(50):
+            if any("Test pads" in k for k in invoke("view")["keyboards"]):
+                break
+            time.sleep(0.1)
+        check("a controller's usual notes hit the pads", recorded(lambda: send((9, 36, 127), (9, 38, 64))), [(0, 1.0), (2, 0.5)])
+        click("Set up a controller")
+        check("setting it up asks for the first pad", js("return [document.querySelector('.pads [role=status]').textContent.slice(0,9),document.querySelector('.wanted').dataset.pad]"), ["Hit pad 1", "0"])
+        send((9, 50, 100), (9, 41, 100), (9, 41, 100), (9, 60, 100), down=0.15)
+        check("each new pad is counted once", [invoke("view")["pads"], js("return document.querySelector('.wanted').dataset.pad")], [{"known": 0, "learning": 3}, "3"])
+        if len(sys.argv) > 29:
+            Path(sys.argv[29]).write_bytes(base64.b64decode(call("GET", f"/session/{session}/screenshot")))
+        click("Done")
+        check("then its own notes hit them", recorded(lambda: send((9, 41, 127), (9, 60, 64))), [(1, 1.0), (2, 0.5)])
+        check("the set-up is kept", json.loads(Path(data, "pads.json").read_text()), [[9, 50], [9, 41], [9, 60]])
+        focus = next(i for i, c in enumerate(rows) if c["id"] == invoke("view")["focus"])
+        check("other keys still play the selected sound", recorded(lambda: send((0, 36, 127))), [(focus, 1.0)])
+        click("Forget it")
+        check("it can be forgotten", invoke("view")["pads"], {"known": 0, "learning": None})
+    finally:
+        controller.kill()
+    click("Close pads")
+    check("the pads close", js("return !!document.querySelector('.pads')"), False)
 
     click("Pattern actions")
     click("Duplicate")

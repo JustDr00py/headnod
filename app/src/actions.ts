@@ -15,6 +15,7 @@ export interface Shell {
   openNotes: (channel: number) => void
   addSynth: (preset: string) => void
   showAutomation: (target: Target) => void
+  showPads: () => void
 }
 
 /** Everything the app can do right now, for the command palette. */
@@ -39,6 +40,7 @@ export function allActions(view: View, shell: Shell): Action[] {
   add('View', `${panels.mixer ? 'Hide' : 'Show'} mixer`, () => togglePanel('mixer'))
   add('View', `${panels.synth ? 'Fold away' : 'Unfold'} synth settings`, () => togglePanel('synth'))
   add('View', `${panels.layers ? 'Fold away' : 'Unfold'} sound layers`, () => togglePanel('layers'))
+  add('View', 'Show or hide the drum pads', shell.showPads)
   add('Transport', `${typing ? 'Stop playing' : 'Play'} notes with the computer keyboard`, () => setTyping(!typing))
   add('Transport', `Turn ${view.tidy ? 'off' : 'on'} tidy timing for recording`, () => update('set_tidy', { tidy: !view.tidy }))
   for (const m of shell.menu) all.push({ ...m, group: 'Project' })

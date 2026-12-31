@@ -38,6 +38,12 @@ export const GUIDE: Chapter[] = [
         'Double-click a name to change it. The row\'s mixer track takes the new name too, unless you gave the track one of its own.',
         'The small piano opens the row in **Notes**.',
       ] },
+      { title: 'Drum pads', lines: [
+        'Press **Pads** at the bottom. Each pad plays one row, starting at the bottom left. Hit a pad higher up to play it louder.',
+        'The keys [[1]] to [[4]] and the three rows of letters below them play the pads too. While **Keyboard** is on, they play notes instead.',
+        'A MIDI pad controller works when you plug it in. If its pads play the wrong rows, press **Set up a controller** and hit each pad once.',
+        'Press the red button to record what you play into the pattern.',
+      ] },
       { title: 'Patterns', lines: [
         'A pattern is one loop, 8 to 64 steps long. A song is made of patterns.',
         'Double-click a pattern to give it a name, such as Verse or Hook.',
