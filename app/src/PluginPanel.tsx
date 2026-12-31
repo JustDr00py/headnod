@@ -10,6 +10,9 @@ const MOST = 80
 
 export const openPlugin = (owner: number | null) => useStore.setState({ plugin: owner, eq: null })
 
+/** Opens a plugin's own window, or brings it to the front. */
+export const showPlugin = (owner: number) => call('show_plugin', { owner })
+
 /** Every value of a setting that has only a few. Those are chosen from a list. */
 const choices = (s: PluginSetting) => (s.stepped && s.max - s.min <= 64 ? Array.from({ length: s.max - s.min + 1 }, (_, i) => s.min + i) : [])
 
@@ -34,7 +37,11 @@ export function pluginNotice({ project, plugins }: View): string | null {
 function Controls({ owner }: { owner: number }) {
   const trouble = useStore((s) => s.view?.plugins[owner])
   const open = useStore((s) => s.plugin === owner)
-  if (!trouble) return <button aria-expanded={open} onClick={() => openPlugin(open ? null : owner)}>{open ? 'Close settings' : 'Settings'}</button>
+  const window = useStore((s) => s.view?.windows.includes(owner))
+  if (!trouble) return <>
+    {window && <button title="The plugin's own controls, in a window of their own" onClick={() => showPlugin(owner)}>Open window</button>}
+    <button aria-expanded={open} title="The plugin's settings as knobs, which you can automate" onClick={() => openPlugin(open ? null : owner)}>{open ? 'Close settings' : 'Settings'}</button>
+  </>
   return <>
     <span className={trouble.state === 'opening' ? 'hint' : 'problem'}>{describe(trouble)}</span>
     {trouble.state === 'failed' && <button onClick={() => update('restart_plugin', { owner })}>Open again</button>}
@@ -54,6 +61,7 @@ export function PluginPanel({ project, owner, trouble }: { project: Project; own
   const plugin = pluginOf(project, owner)
   const [info, setInfo] = useState<{ settings: PluginSetting[]; delay: number } | null>(null)
   const [search, setSearch] = useState('')
+  const window = useStore((s) => s.view?.windows.includes(owner))
   // What the plugin calls the values it was asked about, and the latest for each setting.
   const [texts, setTexts] = useState<Record<string, string>>({})
   const asking = useRef(false)
@@ -120,6 +128,7 @@ export function PluginPanel({ project, owner, trouble }: { project: Project; own
         <strong>{pluginOwner(project, owner) === plugin.name ? '' : `${pluginOwner(project, owner)} · `}{plugin.name}</strong>
         {info && info.delay >= 0.1 && <span className="problem" title="The plugin needs this long to work. Headnod does not make up for it yet.">Plays {info.delay.toFixed(1)} ms late</span>}
         {info && info.settings.length > 12 && <input type="search" aria-label="Find a setting" placeholder="Find a setting" value={search} onChange={(e) => setSearch(e.target.value)} />}
+        {window && <button onClick={() => showPlugin(owner)}>Open window</button>}
         <button className="quiet" onClick={() => openPlugin(null)}>Close</button>
       </header>
       <div className="settings">

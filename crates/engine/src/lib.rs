@@ -9,7 +9,7 @@ mod renderer;
 mod spectrum;
 
 pub use monitor::Monitor;
-pub use plugin::{Arrival, Rack, Trouble, Unit};
+pub use plugin::{Arrival, Look, Rack, Seen, Trouble, Unit};
 pub use plan::{Layers, Plan, Scene, layers};
 pub use spectrum::{Spectra, Watch, points};
 pub use renderer::{Controller, Renderer, Status, new, render_offline};

@@ -153,3 +153,30 @@ fn how_long_a_block_takes() {
     let at = |part: f64| times[(part * (times.len() - 1) as f64) as usize].as_secs_f64() * 1e6;
     println!("8 plugins in a row, of a {:.0} us block: median {:.0} us, 99% {:.0} us, most {:.0} us, late {late}", block.as_secs_f64() * 1e6, at(0.5), at(0.99), at(1.0));
 }
+
+/// Needs a screen, and opens a small window on it for a moment.
+#[test]
+fn what_happens_in_its_window_is_noticed() {
+    if std::env::var_os("DISPLAY").is_none() {
+        return;
+    }
+    assert!(!open("test.tone").0.info.window);
+    let (mut p, _line) = open("test.volume");
+    assert!(p.info.window && !p.marks().shown());
+    p.show("Test").unwrap();
+    assert!(p.marks().shown());
+    // The plugin turns its own level soon after it opens.
+    let end = Instant::now() + ENOUGH;
+    while p.marks().touched() == 0 && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!((p.marks().touched(), p.settings(&[7]).unwrap()[1].value), (1, 0.25));
+    let state = p.save().unwrap();
+    p.show("Test").unwrap();
+    p.hide().unwrap();
+    assert!(!p.marks().shown() && p.alive());
+    // A state brings its values back, without counting as something the user did.
+    let (mut other, _line) = open("test.volume");
+    other.load(&state).unwrap();
+    assert_eq!((other.settings(&[]).unwrap()[1].value, other.marks().touched()), (0.25, 0));
+}

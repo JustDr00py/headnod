@@ -46,11 +46,14 @@ pub struct Plugin {
     /// Settings that were changed, by the number that the plugin gives them.
     #[serde(default)]
     pub values: BTreeMap<u32, f64>,
+    /// The hash of everything the plugin saved after a change in its own window. `values` changed later.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
 }
 
 impl Plugin {
     pub(crate) fn new(id: &str, name: &str) -> Self {
-        Self { id: id.into(), name: name.into(), values: BTreeMap::new() }
+        Self { id: id.into(), name: name.into(), ..Self::default() }
     }
 }
 

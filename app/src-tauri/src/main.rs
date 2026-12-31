@@ -763,6 +763,38 @@ async fn plugin_text(s: Shared<'_>, owner: Id, values: Vec<(u32, f64)>) -> Reply
     values.into_iter().map(|(id, value)| plugin.text(id, value).map_err(text)).collect()
 }
 
+/// Opens a plugin's own window, or brings it to the front.
+#[tauri::command]
+async fn show_plugin(s: Shared<'_>, owner: Id) -> Reply<()> {
+    let (plugin, before, title) = {
+        let s = lock(&s);
+        (s.rack.plugin(owner), s.history.project().plugin(owner).cloned(), s.plugin_title(owner))
+    };
+    let (Some(plugin), Some(before)) = (plugin, before) else { return Err("The plugin is not running.".into()) };
+    let mut plugin = plugin.lock().unwrap_or_else(|e| e.into_inner());
+    let state = if plugin.marks().shown() { vec![] } else { plugin.save().map_err(text)? };
+    // First, so that undo knows it before the user can change anything.
+    lock(&s).rack.remember(owner, before, state.into());
+    plugin.show(&title).map_err(text)
+}
+
+/// Puts what the user did in plugin windows into the project. With `all`, right now, for when that is
+/// about to be stored. Otherwise once they are done with it. Returns whether anything changed.
+fn take_changes(app: &AppHandle, all: bool) -> bool {
+    let looks = lock(&app.state()).plugins_to_ask(all);
+    let mut changed = false;
+    for look in looks {
+        // Plugins may take long to answer, so nothing else waits for them.
+        if let Some(seen) = look.ask() {
+            changed |= lock(&app.state()).plugin_seen(seen);
+        }
+    }
+    if changed {
+        let _ = app.emit("changed", ());
+    }
+    changed
+}
+
 #[tauri::command]
 fn restart_plugin(s: Shared, owner: Id) -> Reply<View> {
     lock(&s).restart_plugin(owner)
@@ -771,6 +803,7 @@ fn restart_plugin(s: Shared, owner: Id) -> Reply<View> {
 /// Asks where to save, then renders. Returns nothing if the user cancels.
 #[tauri::command]
 async fn export(app: AppHandle, s: Shared<'_>, stems: bool) -> Reply<Option<export::Report>> {
+    take_changes(&app, true);
     let job = lock(&s).export();
     let name = export::file_name(&job.project.name);
     let dialog = app.dialog().file();
@@ -807,6 +840,7 @@ fn may_discard(app: &AppHandle) -> bool {
         let _ = lock(&app.state()).stop();
         let _ = app.emit("changed", ());
     }
+    take_changes(app, true);
     let dirty = lock(&app.state()).dirty();
     !dirty
         || app.dialog().message("This project has unsaved changes.").title(APP_NAME)
@@ -831,6 +865,7 @@ async fn open_project(app: AppHandle, s: Shared<'_>) -> Reply<View> {
 
 #[tauri::command]
 async fn save_project(app: AppHandle, s: Shared<'_>, save_as: bool) -> Reply<View> {
+    take_changes(&app, true);
     let (current, name) = {
         let s = lock(&s);
         (s.path.clone(), s.history.project().name.clone())
@@ -856,7 +891,8 @@ async fn versions(s: Shared<'_>) -> Reply<Vec<Version>> {
 }
 
 #[tauri::command]
-async fn save_version(s: Shared<'_>, name: String) -> Reply<View> {
+async fn save_version(app: AppHandle, s: Shared<'_>, name: String) -> Reply<View> {
+    take_changes(&app, true);
     lock(&s).save_version(&name)
 }
 
@@ -991,7 +1027,11 @@ fn main() {
             });
             let (keeper, finder) = (app.handle().clone(), app.handle().clone());
             std::thread::spawn(move || loop {
-                let changed = match arrivals.recv_timeout(Duration::from_secs(1)) {
+                let busy = lock(&keeper.state()).rack.in_use();
+                if busy {
+                    take_changes(&keeper, false);
+                }
+                let changed = match arrivals.recv_timeout(Duration::from_millis(if busy { 300 } else { 1000 })) {
                     Ok(a) => lock(&keeper.state()).plugin_arrived(a),
                     Err(RecvTimeoutError::Timeout) => lock(&keeper.state()).watch_plugins(),
                     Err(RecvTimeoutError::Disconnected) => return,
@@ -1050,7 +1090,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             view, edit, end_gesture, undo, redo, select_pattern, play, stop, set_song, edit_pattern, seek, record, inputs, outputs, set_sound, set_input, set_hear, set_side, record_audio, punch_in, set_loop, set_metronome, set_tidy, focus_channel,
             release_keys, key, transport, preview_channel, browse, library, install_pack, cancel_pack, remove_pack, own_sounds, add_own, pick_own, cancel_own, remove_own,
-            pick_sample_folder, preview_file, add_file, replace_sound, instrument_info, add_layer, add_audio, waveform, effects, eq_curve, spectrum, plugins, find_plugins, plugin_info, plugin_text, restart_plugin, export, new_project, open_project, save_project, versions, save_version, restore_version,
+            pick_sample_folder, preview_file, add_file, replace_sound, instrument_info, add_layer, add_audio, waveform, effects, eq_curve, spectrum, plugins, find_plugins, plugin_info, plugin_text, show_plugin, restart_plugin, export, new_project, open_project, save_project, versions, save_version, restore_version,
             unsaved, recover, forget_unsaved, bench_done
         ])
         .run(tauri::generate_context!());

@@ -78,7 +78,8 @@ export const GUIDE: Chapter[] = [
       { title: 'Plugins', lines: [
         'Headnod can use CLAP plugins made by others. Put their files in a folder called .clap in your home folder, then press **Look again** under **Plugins** in **Sounds**.',
         'The plus adds an instrument to the beat, or an effect to the track you are working on. Effects are also in the **Effect** menu of the mixer.',
-        'Press **Settings** to change its sound. Right-click a knob there to automate it.',
+        'Press **Open window** to use the plugin\'s own controls and presets. What you change there is saved with the project, and **Undo** takes it back. Not every plugin has a window.',
+        'Press **Settings** for the same settings as knobs. Right-click a knob there to automate it.',
         'A plugin that crashes falls silent, and the rest plays on. Press **Open again** to restart it.',
       ] },
       { title: 'The synth', lines: [

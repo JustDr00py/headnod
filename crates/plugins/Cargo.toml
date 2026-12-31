@@ -11,6 +11,7 @@ libloading = "0.9"
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+x11rb = { version = "0.14", features = ["resource_manager"] }
 
 # Runs one plugin. The app does the same when it is started with `HOST_ARGUMENT`.
 [[bin]]

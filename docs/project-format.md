@@ -1,4 +1,4 @@
-# Project format, version 2
+# Project format, version 4
 
 A project is a folder:
 
@@ -6,6 +6,7 @@ A project is a folder:
   refuses files newer than it understands.
 - `samples/<hash>.wav`: 32-bit float stereo. The name is the SHA-256 of the sample rate (little-endian u32)
   followed by the interleaved little-endian f32 samples.
+- `plugins/<hash>.state`: what a plugin saved, in its own format. The name is the SHA-256 of the file.
 
 Time is in ticks: 960 per quarter note, 240 per step. A step is an ordinary note, so the sequencer and piano
 roll edit the same data. Pitch is a MIDI note number, and samples play at recorded speed at 60. Gains are
@@ -13,6 +14,10 @@ linear, pan runs from -1 to 1, and velocity from 0 to 1.
 
 A channel with `synth` settings plays the built-in synth instead of its sample. Files without that field still
 load.
+
+A channel or effect with a `plugin` uses a CLAP plugin, found by its `id`. Once the user changed something in the
+plugin's own window, `state` is the hash of what it saved then. `values` are settings that were changed after that,
+by the plugin's numbers for them.
 
 A channel with an `instrument` plays an SFZ file or part of a SoundFont, found by its `path` on disk, instead of a sample or synth.
 For one of the instruments in a SoundFont, the path goes on with its bank and program, as in `/sounds/Set.sf2/000-012`.

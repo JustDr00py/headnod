@@ -64,6 +64,10 @@ pub struct Shared {
     pub latency: AtomicU32,
     /// The thread that makes the sound, or 0.
     pub thread: AtomicU32,
+    /// 1 while the plugin's own window is open.
+    pub window: AtomicU32,
+    /// Counts what the user changed in that window.
+    pub touched: AtomicU32,
     block: UnsafeCell<Block>,
 }
 

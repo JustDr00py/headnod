@@ -5,6 +5,7 @@ mod catalogue;
 pub mod guard;
 mod runner;
 mod shared;
+mod window;
 
 pub use catalogue::{Catalogue, Scanned, folders};
 pub use shared::{Event, FRAMES, Kind, Moment};
@@ -87,6 +88,8 @@ pub struct Info {
     /// Whether it takes notes, and sound.
     pub notes: bool,
     pub sound: bool,
+    /// Whether it can show controls of its own in a window.
+    pub window: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -97,6 +100,8 @@ enum Request {
     Text { id: u32, value: f64 },
     Save,
     Load,
+    /// Shows the plugin's window under a title, or closes it.
+    Window { title: Option<String> },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -105,7 +110,7 @@ enum Answer {
     Opened(Info),
     Settings(Vec<Setting>),
     Text(String),
-    /// The state follows, or was read.
+    /// The state follows, or it is done.
     State,
     Refused(String),
 }
@@ -274,6 +279,20 @@ impl Plugin {
         Ok(self.host.ask(&Request::Save, &[])?.1)
     }
 
+    /// Shows the plugin's own window, or brings it to the front.
+    pub fn show(&mut self, title: &str) -> Result<(), Error> {
+        self.host.ask(&Request::Window { title: Some(title.into()) }, &[]).map(|_| ())
+    }
+
+    pub fn hide(&mut self) -> Result<(), Error> {
+        self.host.ask(&Request::Window { title: None }, &[]).map(|_| ())
+    }
+
+    /// What can be known about its window at any time, even while it is busy.
+    pub fn marks(&self) -> Marks {
+        Marks(self.memory.clone())
+    }
+
     pub fn load(&mut self, state: &[u8]) -> Result<(), Error> {
         self.host.ask(&Request::Load, state).map(|_| ())
     }
@@ -299,7 +318,29 @@ pub struct Line {
     missed: u32,
 }
 
+/// What the user does with a plugin's window.
+#[derive(Clone)]
+pub struct Marks(Arc<Memory>);
+
+impl Marks {
+    /// Whether the window is open. The user may close it at any time.
+    pub fn shown(&self) -> bool {
+        self.0.window.load(Relaxed) != 0
+    }
+
+    /// Grows when the user changes something there, such as a setting or a preset.
+    pub fn touched(&self) -> u32 {
+        self.0.touched.load(Relaxed)
+    }
+}
+
 impl Line {
+    /// Whether the plugin's window is open. Then it has to keep running, even in silence, to follow
+    /// what happens there.
+    pub fn shown(&self) -> bool {
+        self.memory.window.load(Relaxed) != 0
+    }
+
     /// Whether the plugin is done with the last block, so that it could take another now.
     pub fn ready(&self) -> bool {
         self.memory.answered.load(Acquire) == self.sent

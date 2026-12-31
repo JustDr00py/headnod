@@ -1,7 +1,7 @@
 import { allTargets, feeds, targetName } from './controls'
 import { setTyping } from './keys'
 import { type Action, localActions } from './palette'
-import { addInstrument, openPlugin } from './PluginPanel'
+import { addInstrument, openPlugin, showPlugin } from './PluginPanel'
 import { PRESETS } from './presets'
 import { recordPressed } from './RecordBar'
 import { addShared, call, edit, type Effect, setRack, stepPitch, type Target, togglePanel, update, useStore, type View } from './store'
@@ -57,6 +57,7 @@ export function allActions(view: View, shell: Shell): Action[] {
     add('Sound', `Edit ${c.name} notes`, () => shell.openNotes(c.id))
     add('Sound', `${c.muted ? 'Unmute' : 'Mute'} ${c.name} in the beat`, () => edit({ type: 'setChannelMuted', channel: c.id, muted: !c.muted }))
     if (c.plugin) add('Sound', `Open ${c.name} settings`, () => openPlugin(c.id))
+    if (view.windows.includes(c.id)) add('Sound', `Open ${c.name} window`, () => showPlugin(c.id))
     add('Sound', `Hear ${c.name}`, () => call('preview_channel', { channel: c.id, pitch: stepPitch(c) }))
     add('Sound', `Remove ${c.name}`, () => edit({ type: 'removeChannel', channel: c.id }))
   }
@@ -66,6 +67,7 @@ export function allActions(view: View, shell: Shell): Action[] {
     for (const e of list) {
       if (e.kind === 'eq') add('Mixer', `Open ${name} EQ`, () => useStore.setState({ eq: e.id, plugin: null }))
       if (e.plugin) add('Mixer', `Open ${name} ${e.plugin.name} settings`, () => openPlugin(e.id))
+      if (e.plugin && view.windows.includes(e.id)) add('Mixer', `Open ${name} ${e.plugin.name} window`, () => showPlugin(e.id))
       const label = e.plugin?.name ?? effects.find((s) => s.kind === e.kind)?.label ?? e.kind
       add('Mixer', `${e.on ? 'Bypass' : 'Turn on'} ${name} ${label}`, () => edit({ type: 'setEffectOn', effect: e.id, on: !e.on }))
       add('Mixer', `Remove ${name} ${label}`, () => edit({ type: 'removeEffect', effect: e.id }))

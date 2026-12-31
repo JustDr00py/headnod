@@ -36,6 +36,8 @@ pub enum Command {
     AddPluginEffect { track: Option<Id>, id: String, name: String },
     /// Changes a setting of the plugin that a channel or effect uses.
     SetPluginValue { owner: Id, setting: u32, value: f64 },
+    /// What a plugin became in its own window.
+    SetPluginState { owner: Id, state: Option<String>, values: BTreeMap<u32, f64> },
     /// Stacks another sample on a channel.
     AddLayer { channel: Id, sample: SampleRef },
     /// Layer 0 is the channel's own sample.
@@ -309,6 +311,13 @@ impl Project {
                     return Err(EditError::Range("plugin setting"));
                 }
                 self.plugin_mut(*owner)?.values.insert(*setting, *value);
+            }
+            SetPluginState { owner, state, values } => {
+                if values.values().any(|v| !v.is_finite()) {
+                    return Err(EditError::Range("plugin setting"));
+                }
+                let p = self.plugin_mut(*owner)?;
+                (p.state, p.values) = (state.clone(), values.clone());
             }
             AddLayer { channel, sample } => {
                 let c = self.channel_mut(*channel)?;

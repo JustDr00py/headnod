@@ -325,7 +325,7 @@ fn old_eqs_sound_the_same() {
     let v = &new.mixer.effects[0].values;
     let get = |n: &str| v[n];
     assert_eq!([get("gain1"), get("freq1"), get("gain2"), get("freq2"), get("gain3"), get("freq3")], [6.0, 200.0, -3.0, 1500.0, 0.0, 7000.0]);
-    assert_eq!((v.len(), new.format_version), (48, 3));
+    assert_eq!((v.len(), new.format_version), (48, model::FORMAT_VERSION));
     for (clip, name, ends) in [(0, "gain2", [-18.0, 18.0]), (1, "freq1", [40.0, 400.0])] {
         let model::Content::Automation(a) = &new.song.clips[clip].content else { panic!() };
         assert_eq!(a.target, target(name));
@@ -430,4 +430,29 @@ fn soundfonts_are_understood() {
         std::fs::write(&file, &bad).unwrap();
         let _ = project::read_instrument(&file.join("000-005"));
     }
+}
+
+#[test]
+fn what_plugins_saved_travels_with_the_project() {
+    let dir = std::env::temp_dir().join(format!("states-{}", std::process::id()));
+    let mut bank = Bank::default();
+    let mut p = Project::default();
+    p.apply(&Command::AddPluginChannel { id: "test.synth".into(), name: "Synth".into() }).unwrap();
+    let owner = p.channels[0].id;
+    let hash = bank.add_state((*b"a preset").into());
+    p.apply(&Command::SetPluginState { owner, state: Some(hash.clone()), values: [(3, 0.5)].into() }).unwrap();
+    project::save(&dir, &p, &bank).unwrap();
+    let mut other = Bank::default();
+    assert_eq!(project::load(&dir, &mut other).unwrap(), (p.clone(), vec![]));
+    assert_eq!(dsp::Sounds::state(&&other, &hash).as_deref(), Some(&b"a preset"[..]));
+    // One that was damaged is left out, and named.
+    std::fs::write(dir.join(format!("plugins/{hash}.state")), "something else").unwrap();
+    let mut other = Bank::default();
+    assert_eq!(project::load(&dir, &mut other).unwrap().1, ["settings of Synth"]);
+    assert!(!other.has_state(&hash));
+    // Hashes are file names, which must stay inside the folder.
+    p.apply(&Command::SetPluginState { owner, state: Some("../../secret".into()), values: Default::default() }).unwrap();
+    project::save(&dir, &p, &bank).unwrap();
+    assert!(project::load(&dir, &mut other).is_err());
+    std::fs::remove_dir_all(dir).unwrap();
 }

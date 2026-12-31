@@ -1,8 +1,10 @@
 //! Plays real plugins, each in its own process, which is this program started again.
 use assert_no_alloc::{AllocDisabler, assert_no_alloc};
+use dsp::{Sample, Sounds};
 use engine::{Controller, Plan, Rack, Renderer, Scene, Trouble, render_offline};
 use model::{BAR, Clip, Command, Content, Note, Point, Project, STEP, Target};
 use plugins::Catalogue;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
@@ -20,6 +22,7 @@ const TESTS: &[Test] = &[
     ("instruments play their notes in time", instruments_play_their_notes_in_time),
     ("effects follow their settings, automation and bypass", effects_follow_their_settings),
     ("live playback takes new settings and never allocates", live_playback_takes_new_settings),
+    ("changes in a window reach the project and can be undone", windows_change_the_project),
     ("a crash is noticed and the plugin can be opened again", a_crash_is_noticed),
     ("an export says which plugin does not work", exports_say_what_is_wrong),
 ];
@@ -78,7 +81,7 @@ fn plan(p: &Project, scene: Scene, rack: &Rack) -> Plan {
 }
 
 fn render(p: &Project, scene: Scene, catalogue: &Arc<Catalogue>) -> Vec<f32> {
-    let rack = Rack::for_export(program(), catalogue.clone(), p, RATE).unwrap();
+    let rack = Rack::for_export(program(), catalogue.clone(), p, RATE, nothing).unwrap();
     let out = render_offline(plan(p, scene, &rack), RATE, 1);
     assert!(!rack.failed());
     out.iter().map(|f| f[0]).collect()
@@ -136,7 +139,7 @@ fn effects_follow_their_settings(catalogue: &Arc<Catalogue>) {
 
     // Its settings come back as they were, although changing one of them resets the other.
     apply(&mut p, &[Command::SetPluginValue { owner, setting: 3, value: 0.75 }]);
-    let rack = Rack::for_export(program(), catalogue.clone(), &p, RATE).unwrap();
+    let rack = Rack::for_export(program(), catalogue.clone(), &p, RATE, nothing).unwrap();
     let values: Vec<_> = rack.plugin(owner).unwrap().lock().unwrap().settings(&[3, 7]).unwrap().iter().map(|s| (s.id, s.value)).collect();
     assert_eq!(values, [(3, 0.75), (7, 2.0)]);
 
@@ -169,6 +172,24 @@ struct Live {
     arrivals: Receiver<engine::Arrival>,
     control: Controller,
     renderer: Renderer,
+    states: States,
+}
+
+/// What plugins saved, by a name that this test gives it.
+#[derive(Default)]
+struct States(HashMap<String, Arc<[u8]>>);
+
+impl Sounds for &States {
+    fn sample(&self, _: &str) -> Option<Arc<Sample>> {
+        None
+    }
+    fn state(&self, name: &str) -> Option<Arc<[u8]>> {
+        self.0.get(name).cloned()
+    }
+}
+
+fn nothing(_: &str) -> Option<Arc<Sample>> {
+    None
 }
 
 impl Live {
@@ -176,18 +197,21 @@ impl Live {
         let (mut rack, arrivals) = Rack::new(program());
         rack.set_catalogue(catalogue.clone());
         let (control, renderer) = engine::new(RATE);
-        let mut live = Self { rack, arrivals, control, renderer };
+        let mut live = Self { rack, arrivals, control, renderer, states: States::default() };
         live.sync(p);
         live.control.play().unwrap();
         live
     }
     fn sync(&mut self, p: &Project) {
-        self.rack.sync(p, RATE);
+        self.rack.sync(p, RATE, &self.states);
         while self.rack.trouble().values().any(|t| *t == Trouble::Opening) {
-            let a = self.arrivals.recv_timeout(Duration::from_secs(20)).unwrap();
-            assert!(self.rack.arrived(a));
+            self.arrive();
         }
         self.control.set_plan(plan(p, Scene::Pattern(1), &self.rack)).unwrap();
+    }
+    fn arrive(&mut self) {
+        let a = self.arrivals.recv_timeout(Duration::from_secs(20)).unwrap();
+        assert!(self.rack.arrived(a));
     }
     /// The loudest of some blocks. They are played in time, because plugins only get part of that.
     fn listen(&mut self, blocks: usize) -> f32 {
@@ -242,6 +266,78 @@ fn live_playback_takes_new_settings(catalogue: &Arc<Catalogue>) {
     assert_eq!(live.rack.units().count(), 0);
 }
 
+/// Needs a screen, on which a small window opens for a moment.
+fn windows_change_the_project(catalogue: &Arc<Catalogue>) {
+    if std::env::var_os("DISPLAY").is_none() {
+        return println!("skipped, because there is no screen");
+    }
+    let mut p = Project::default();
+    let channel = tone(&mut p);
+    let track = p.channels[0].track;
+    let owner = effect(&mut p, track, "test.volume");
+    apply(&mut p, &[Command::SetNotes { pattern: 1, channel, notes: vec![note(0, 16 * STEP, 69)] }, Command::SetMasterGain { gain: 1.0 }, Command::SetChannelGain { channel, gain: 1.0 }]);
+    let set = |value| Command::SetPluginValue { owner, setting: 7, value };
+    let mut live = Live::new(&p, catalogue);
+    let fresh = p.clone();
+    apply(&mut p, &[set(0.8)]);
+    live.sync(&p);
+    live.listen(2);
+    near(live.listen(5), 0.4);
+    let plugin = live.rack.plugin(owner).unwrap();
+    let before = plugin.lock().unwrap().save().unwrap();
+    live.rack.remember(owner, p.plugin(owner).unwrap().clone(), before.into());
+    assert!(!live.rack.in_use());
+    plugin.lock().unwrap().show("Test").unwrap();
+    assert!(live.rack.in_use());
+    // The plugin turns its level to a quarter, and nothing turns it back.
+    assert!(live.rack.changes(&p, false).is_empty());
+    live.listen(150);
+    near(live.listen(5), 0.125);
+    let old = p.clone();
+    // It counts once it was left alone for a while.
+    assert!(live.rack.changes(&p, false).is_empty());
+    let look = live.rack.changes(&p, false).pop().unwrap().ask().unwrap();
+    live.states.0.insert("quarter".into(), look.state.clone());
+    let edit = live.rack.seen(&p, look, Some("quarter".into())).unwrap();
+    assert_eq!(edit, Command::SetPluginState { owner, state: Some("quarter".into()), values: Default::default() });
+    apply(&mut p, &[edit]);
+    live.sync(&p);
+    near(live.listen(5), 0.125);
+    // Nothing is left to do, not even when all are asked.
+    assert!(live.rack.changes(&p, false).is_empty());
+    let look = live.rack.changes(&p, true).pop().unwrap().ask().unwrap();
+    assert_eq!(live.rack.seen(&p, look, Some("quarter".into())), None);
+    // Undo and redo change the running plugin, whose window stays open.
+    let new = p.clone();
+    let level = |live: &mut Live, p: &Project| {
+        live.sync(p);
+        live.arrive();
+        live.sync(p);
+        live.listen(2);
+        live.listen(5)
+    };
+    near(level(&mut live, &old), 0.4);
+    near(level(&mut live, &new), 0.125);
+    near(level(&mut live, &old), 0.4);
+    // Settings from before the window have not become part of the plugin.
+    live.sync(&fresh);
+    live.listen(2);
+    near(live.listen(5), 0.5);
+    near(level(&mut live, &new), 0.125);
+    assert!(live.rack.in_use() && Arc::ptr_eq(&plugin, &live.rack.plugin(owner).unwrap()));
+    // Later changes in the app go on top of the state.
+    apply(&mut p, &[set(1.0)]);
+    live.sync(&p);
+    live.listen(2);
+    near(live.listen(5), 0.5);
+    plugin.lock().unwrap().hide().unwrap();
+    assert!(!live.rack.in_use());
+    // An export and the next start begin with the state.
+    let export = |p: &Project| peak(render_offline(plan(p, Scene::Pattern(1), &Rack::for_export(program(), catalogue.clone(), p, RATE, &live.states).unwrap()), RATE, 1).as_flattened());
+    near(export(&new), 0.125);
+    near(export(&p), 0.5);
+}
+
 fn a_crash_is_noticed(catalogue: &Arc<Catalogue>) {
     let mut p = Project::default();
     let channel = tone(&mut p);
@@ -281,7 +377,7 @@ fn a_crash_is_noticed(catalogue: &Arc<Catalogue>) {
 }
 
 fn exports_say_what_is_wrong(catalogue: &Arc<Catalogue>) {
-    let error = |p: &Project| Rack::for_export(program(), catalogue.clone(), p, RATE).err().unwrap();
+    let error = |p: &Project| Rack::for_export(program(), catalogue.clone(), p, RATE, nothing).err().unwrap();
     let mut p = Project::default();
     effect(&mut p, None, "test.none");
     assert!(error(&p).contains("test.none is not on this computer"));
@@ -299,7 +395,7 @@ fn exports_say_what_is_wrong(catalogue: &Arc<Catalogue>) {
     let Content::Automation(mut a) = clip.content.clone() else { panic!("{clip:?}") };
     a.points = vec![Point { tick: BAR / 2, value: 0.0 }, Point { tick: BAR / 2 + 1, value: 1.0 / 9.0 }];
     apply(&mut p, &[Command::SetClip { clip: Clip { content: Content::Automation(a), ..clip } }]);
-    let rack = Rack::for_export(program(), catalogue.clone(), &p, RATE).unwrap();
+    let rack = Rack::for_export(program(), catalogue.clone(), &p, RATE, nothing).unwrap();
     render_offline(plan(&p, Scene::Song, &rack), RATE, 1);
     assert!(rack.failed());
 }

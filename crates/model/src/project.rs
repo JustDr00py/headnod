@@ -3,7 +3,7 @@ use crate::{Effect, Plugin, Song, Synth};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-pub const FORMAT_VERSION: u32 = 3;
+pub const FORMAT_VERSION: u32 = 4;
 /// Ticks per quarter note.
 pub const PPQ: u32 = 960;
 /// Ticks per sequencer step (a 16th note).

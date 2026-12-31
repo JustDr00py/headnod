@@ -4,7 +4,8 @@ use crate::{Answer, Description, Info, MEMORY, Request, SOCKET, Setting, receive
 use clap_sys::audio_buffer::clap_audio_buffer;
 use clap_sys::entry::clap_plugin_entry;
 use clap_sys::events::*;
-use clap_sys::ext::{audio_ports::*, latency::*, log::*, note_ports::*, params::*, state::*, thread_check::*};
+use crate::window::{self, Window};
+use clap_sys::ext::{audio_ports::*, gui::*, latency::*, log::*, note_ports::*, params::*, posix_fd_support::*, state::*, thread_check::*, timer_support::*};
 use clap_sys::factory::plugin_factory::*;
 use clap_sys::fixedpoint::CLAP_BEATTIME_FACTOR;
 use clap_sys::host::clap_host;
@@ -19,10 +20,10 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::ptr::{null, null_mut};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering::*};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 // There is only one plugin in the process, so what it asks of the host can be global.
 static CALLBACK: AtomicBool = AtomicBool::new(false);
@@ -63,9 +64,17 @@ pub fn run() -> ! {
         if let Some(p) = &mut plugin {
             p.look_after();
         }
-        let mut poll = libc::pollfd { fd: SOCKET, events: libc::POLLIN, revents: 0 };
-        // SAFETY: one valid entry.
-        if unsafe { libc::poll(&mut poll, 1, REST) } <= 0 {
+        let mut from = window::sources();
+        let own = from.len();
+        let more = [Some(SOCKET), plugin.as_ref().and_then(|p| p.window.as_ref()?.descriptor())];
+        from.extend(more.into_iter().flatten().map(|fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 }));
+        let rest = window::due().map_or(REST, |d| REST.min(d.as_micros().div_ceil(1000) as i32));
+        // SAFETY: valid entries.
+        let ready = unsafe { libc::poll(from.as_mut_ptr(), from.len() as _, rest) };
+        if let Some(p) = &plugin {
+            window::tell(p.plugin, p.timers, p.fds, &from[..own]);
+        }
+        if ready <= 0 || from[own].revents == 0 {
             continue;
         }
         let Ok((request, bytes)) = receive::<Request>(&mut socket) else { break };
@@ -101,6 +110,7 @@ fn answer(plugin: &mut Option<Loaded>, memory: &Arc<Memory>, request: Request, b
         Request::Text { id, value } => Ok(Answer::Text(p.text(id, value))),
         Request::Save => p.save(out).map(|()| Answer::State),
         Request::Load => p.load(bytes).map(|()| Answer::State),
+        Request::Window { title } => p.show(title).map(|()| Answer::State),
         Request::Scan { .. } | Request::Open { .. } => Err("already answered".into()),
     }
 }
@@ -177,6 +187,12 @@ struct Loaded {
     audio: Option<(JoinHandle<()>, Arc<AtomicBool>)>,
     notes: bool,
     sound: bool,
+    gui: Option<&'static clap_plugin_gui>,
+    timers: Option<&'static clap_plugin_timer_support>,
+    fds: Option<&'static clap_plugin_posix_fd_support>,
+    window: Option<Window>,
+    /// When it last opened its window or got a state.
+    changed: Instant,
 }
 
 /// What the audio thread needs.
@@ -239,6 +255,8 @@ impl Loaded {
         let mut p = Self {
             plugin, rate, memory, audio: None, notes: false, sound: false, described: vec![],
             params: extension!(plugin, CLAP_EXT_PARAMS, clap_plugin_params), state: extension!(plugin, CLAP_EXT_STATE, clap_plugin_state),
+            gui: extension!(plugin, CLAP_EXT_GUI, clap_plugin_gui).filter(|g| window::possible(plugin, g)), window: None, changed: Instant::now(),
+            timers: extension!(plugin, CLAP_EXT_TIMER_SUPPORT, clap_plugin_timer_support), fds: extension!(plugin, CLAP_EXT_POSIX_FD_SUPPORT, clap_plugin_posix_fd_support),
         };
         p.start()?;
         Ok(p)
@@ -304,8 +322,33 @@ impl Loaded {
         }
     }
 
+    /// Opens the plugin's window, or closes it if there is no title for it.
+    fn show(&mut self, title: Option<String>) -> Result<(), String> {
+        match (&self.window, title) {
+            (_, None) => self.window = None,
+            (Some(w), _) => w.raise(),
+            (None, Some(title)) => {
+                self.window = Some(Window::open(self.plugin, self.gui.ok_or("This plugin has no window of its own.")?, &title)?);
+                self.changed = Instant::now();
+            }
+        }
+        self.memory.window.store(self.window.is_some() as u32, Relaxed);
+        Ok(())
+    }
+
     /// Does what the plugin asked for.
     fn look_after(&mut self) {
+        if let Some(w) = &mut self.window {
+            // Only what happens while the window is open is the user's doing, apart from what the plugin
+            // does to itself when it opens one or gets a state.
+            if TOUCHED.swap(false, Relaxed) && self.changed.elapsed() > UNSETTLED {
+                self.memory.touched.fetch_add(1, Relaxed);
+            }
+            if !w.look_after() {
+                self.window = None;
+                self.memory.window.store(0, Relaxed);
+            }
+        }
         if CALLBACK.swap(false, AcqRel) {
             // SAFETY: this is the main thread.
             unsafe {
@@ -326,12 +369,19 @@ impl Loaded {
     fn info(&mut self) -> Info {
         // SAFETY: a plugin's description stays valid, and is required.
         let description = unsafe { (*self.plugin).desc.as_ref() }.map_or_else(Description::default, describe);
-        Info { description, settings: self.settings(&[]), notes: self.notes, sound: self.sound }
+        Info { description, settings: self.settings(&[]), notes: self.notes, sound: self.sound, window: self.gui.is_some() }
     }
 
-    /// Its settings. The values are read again for those in `read`, and for all if the plugin has said
-    /// that something changed. Always reading all would take some plugins seconds.
+    /// Its settings. The values are read again for those in `read` or known to have moved, and for all if
+    /// the plugin has said that something changed. Always reading all would take some plugins seconds.
     fn settings(&mut self, read: &[u32]) -> Vec<Setting> {
+        let mut read = read.to_vec();
+        {
+            let mut moved = MOVED.lock().unwrap_or_else(|e| e.into_inner());
+            read.extend_from_slice(&moved);
+            moved.clear();
+            moved.reserve(MOST_MOVED);
+        }
         if DESCRIBE.swap(false, Relaxed) {
             self.described = self.describe();
         } else if let Some(get) = self.params.and_then(|e| e.get_value) {
@@ -391,7 +441,7 @@ impl Loaded {
         if unsafe { save(self.plugin, &stream) } { Ok(()) } else { Err("the plugin could not save its settings".into()) }
     }
 
-    fn load(&self, bytes: &[u8]) -> Result<(), String> {
+    fn load(&mut self, bytes: &[u8]) -> Result<(), String> {
         unsafe extern "C" fn read(stream: *const clap_istream, to: *mut c_void, size: u64) -> i64 {
             // SAFETY: `ctx` is the rest of the bytes below, and the plugin has this much room.
             unsafe {
@@ -406,12 +456,17 @@ impl Loaded {
         let mut left = bytes;
         let stream = clap_istream { ctx: (&raw mut left).cast(), read: Some(read) };
         // SAFETY: the stream outlives the call.
-        if unsafe { load(self.plugin, &stream) } { Ok(()) } else { Err("the plugin could not read its settings".into()) }
+        if unsafe { load(self.plugin, &stream) } {
+            DESCRIBE.store(true, Relaxed);
+            self.changed = Instant::now();
+            Ok(())
+        } else { Err("the plugin could not read its settings".into()) }
     }
 }
 
 impl Drop for Loaded {
     fn drop(&mut self) {
+        self.window = None;
         self.stop();
         // SAFETY: not active, and never used again.
         unsafe {
@@ -475,7 +530,16 @@ unsafe extern "C" fn event_at(list: *const clap_input_events, i: u32) -> *const 
     unsafe { &*(*list).ctx.cast::<Vec<Raw>>() }.get(i as usize).map_or(null(), |e| (&raw const *e).cast())
 }
 
-unsafe extern "C" fn take_event(_: *const clap_output_events, _: *const clap_event_header) -> bool {
+unsafe extern "C" fn take_event(_: *const clap_output_events, event: *const clap_event_header) -> bool {
+    // SAFETY: the plugin gives a valid event. Settings only move by themselves if someone turns them.
+    let kind = unsafe { event.as_ref() }.filter(|e| e.space_id == CLAP_CORE_EVENT_SPACE_ID).map(|e| e.type_);
+    if matches!(kind, Some(CLAP_EVENT_PARAM_VALUE | CLAP_EVENT_PARAM_GESTURE_END)) {
+        TOUCHED.store(true, Relaxed);
+    }
+    if kind == Some(CLAP_EVENT_PARAM_VALUE) {
+        // SAFETY: that is what this type means.
+        moved(unsafe { (*event.cast::<clap_event_param_value>()).param_id });
+    }
     true
 }
 
@@ -518,6 +582,10 @@ impl Audio {
     fn process(&mut self, block: &mut Block, events: &mut Vec<Raw>, time: i64) {
         let n = block.frames;
         events.clear();
+        for e in block.events[..block.count.min(EVENTS)].iter().filter(|e| e.kind == Kind::Set) {
+            SENT.store(true, Relaxed);
+            moved(e.id);
+        }
         events.extend(block.events[..block.count.min(EVENTS)].iter().map(|e| Raw::new(e, n, self.midi)));
         // Nothing the plugin wrote last time may come back in.
         self.inputs.sound.iter_mut().chain(&mut self.outputs.sound).for_each(|s| s[..n].fill(0.0));
@@ -583,10 +651,35 @@ static DESCRIBE: AtomicBool = AtomicBool::new(true);
 unsafe extern "C" fn rescan(_: *const clap_host, flags: u32) {
     if flags & (CLAP_PARAM_RESCAN_VALUES | CLAP_PARAM_RESCAN_INFO | CLAP_PARAM_RESCAN_ALL) != 0 {
         DESCRIBE.store(true, Relaxed);
+        TOUCHED.store(true, Relaxed);
+    }
+}
+/// How long after opening a window or reading a state a plugin may say that things changed, although
+/// nobody touched it.
+const UNSETTLED: Duration = Duration::from_millis(500);
+/// Whether something changed that the host did not ask for.
+static TOUCHED: AtomicBool = AtomicBool::new(false);
+/// Whether the host changed a setting since the last call of `dirty`.
+static SENT: AtomicBool = AtomicBool::new(false);
+unsafe extern "C" fn dirty(_: *const clap_host) {
+    // Some plugins also say this about what the host does, such as during automation.
+    if !SENT.swap(false, Relaxed) {
+        TOUCHED.store(true, Relaxed);
+    }
+}
+/// Settings whose value may have changed since it was last read.
+static MOVED: Mutex<Vec<u32>> = Mutex::new(vec![]);
+const MOST_MOVED: usize = 4096;
+/// Never waits or allocates, because the audio thread calls it.
+fn moved(id: u32) {
+    match MOVED.try_lock() {
+        Ok(m) if m.contains(&id) => {}
+        Ok(mut m) if m.len() < m.capacity() => m.push(id),
+        _ => DESCRIBE.store(true, Relaxed),
     }
 }
 static PARAMS: clap_host_params = clap_host_params { rescan: Some(rescan), clear: Some(clear), request_flush: Some(nothing) };
-static STATE: clap_host_state = clap_host_state { mark_dirty: Some(nothing) };
+static STATE: clap_host_state = clap_host_state { mark_dirty: Some(dirty) };
 // CLAP only lets the delay change while the plugin is stopped, and it is read again on every start.
 static LATENCY: clap_host_latency = clap_host_latency { changed: Some(nothing) };
 static AUDIO_PORTS: clap_host_audio_ports = clap_host_audio_ports { is_rescan_flag_supported: Some(no), rescan: Some(ignore) };
@@ -598,10 +691,11 @@ unsafe extern "C" fn get_extension(_: *const clap_host, id: *const c_char) -> *c
     }
     // SAFETY: plugins ask with a text.
     let id = unsafe { CStr::from_ptr(id) };
-    let known: [(&CStr, *const c_void); 7] = [
+    let known: [(&CStr, *const c_void); 10] = [
         (CLAP_EXT_LOG, (&raw const LOG).cast()), (CLAP_EXT_THREAD_CHECK, (&raw const THREADS).cast()), (CLAP_EXT_PARAMS, (&raw const PARAMS).cast()),
         (CLAP_EXT_STATE, (&raw const STATE).cast()), (CLAP_EXT_LATENCY, (&raw const LATENCY).cast()),
         (CLAP_EXT_AUDIO_PORTS, (&raw const AUDIO_PORTS).cast()), (CLAP_EXT_NOTE_PORTS, (&raw const NOTE_PORTS).cast()),
+        (CLAP_EXT_GUI, (&raw const window::GUI).cast()), (CLAP_EXT_TIMER_SUPPORT, (&raw const window::TIMER).cast()), (CLAP_EXT_POSIX_FD_SUPPORT, (&raw const window::FD).cast()),
     ];
     known.iter().find(|(name, _)| *name == id).map_or(null(), |(_, at)| *at)
 }

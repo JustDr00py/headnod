@@ -63,6 +63,10 @@ pub trait Sounds {
     fn instrument(&self, _path: &str) -> Option<Arc<Instrument>> {
         None
     }
+    /// What a plugin saved, by its content hash.
+    fn state(&self, _hash: &str) -> Option<Arc<[u8]>> {
+        None
+    }
 }
 
 impl<F: Fn(&str) -> Option<Arc<Sample>>> Sounds for F {

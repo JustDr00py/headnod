@@ -1,5 +1,5 @@
 //! Plugins for the tests: a volume, a tone that notes play, and one that fails in several ways.
-use clap_sys::{entry::*, events::*, ext::{audio_ports::*, latency::*, note_ports::*, params::*, state::*}, factory::plugin_factory::*, host::*, plugin::*, process::*, stream::*, version::*};
+use clap_sys::{entry::*, events::*, ext::{audio_ports::*, gui::*, latency::*, note_ports::*, params::*, state::*, timer_support::*}, factory::plugin_factory::*, host::*, plugin::*, process::*, stream::*, version::*};
 use std::ffi::{CStr, c_char, c_void};
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
@@ -190,6 +190,47 @@ unsafe extern "C" fn load(p: *const clap_plugin, stream: *const clap_istream) ->
     read == 8
 }
 
+// The window of the volume stays empty. A while after it opens, the level becomes 25%, as if someone had
+// turned it there.
+unsafe extern "C" fn has_window(p: *const clap_plugin, api: *const c_char, floating: bool) -> bool {
+    unsafe { this(p).sort == Sort::Volume && CStr::from_ptr(api) == CLAP_WINDOW_API_X11 && !floating }
+}
+unsafe extern "C" fn make_window(_: *const clap_plugin, _: *const c_char, _: bool) -> bool {
+    true
+}
+unsafe extern "C" fn window_size(_: *const clap_plugin, w: *mut u32, h: *mut u32) -> bool {
+    unsafe { (*w, *h) = (320, 200) };
+    true
+}
+unsafe extern "C" fn into_window(_: *const clap_plugin, window: *const clap_window) -> bool {
+    unsafe { (*window).specific.x11 != 0 }
+}
+unsafe extern "C" fn show(p: *const clap_plugin) -> bool {
+    let mut id = 0;
+    unsafe {
+        let host = this(p).host;
+        let timers = &*(*host).get_extension.unwrap()(host, CLAP_EXT_TIMER_SUPPORT.as_ptr()).cast::<clap_host_timer_support>();
+        timers.register_timer.unwrap()(host, 1200, &mut id)
+    }
+}
+unsafe extern "C" fn on_timer(p: *const clap_plugin, id: u32) {
+    unsafe {
+        let me = this(p);
+        let timers = &*(*me.host).get_extension.unwrap()(me.host, CLAP_EXT_TIMER_SUPPORT.as_ptr()).cast::<clap_host_timer_support>();
+        timers.unregister_timer.unwrap()(me.host, id);
+        me.value.store(0.25f64.to_bits(), Relaxed);
+        let state = &*(*me.host).get_extension.unwrap()(me.host, CLAP_EXT_STATE.as_ptr()).cast::<clap_host_state>();
+        state.mark_dirty.unwrap()(me.host);
+        let params = &*(*me.host).get_extension.unwrap()(me.host, CLAP_EXT_PARAMS.as_ptr()).cast::<clap_host_params>();
+        params.rescan.unwrap()(me.host, CLAP_PARAM_RESCAN_VALUES);
+    }
+}
+static GUI: clap_plugin_gui = clap_plugin_gui {
+    is_api_supported: Some(has_window), get_preferred_api: None, create: Some(make_window), destroy: Some(nothing), set_scale: None, get_size: Some(window_size), can_resize: None,
+    get_resize_hints: None, adjust_size: None, set_size: None, set_parent: Some(into_window), set_transient: None, suggest_title: None, show: Some(show), hide: Some(yes),
+};
+static TIMERS: clap_plugin_timer_support = clap_plugin_timer_support { on_timer: Some(on_timer) };
+
 static PORTS: clap_plugin_audio_ports = clap_plugin_audio_ports { count: Some(port_count), get: Some(port) };
 static NOTES: clap_plugin_note_ports = clap_plugin_note_ports { count: Some(note_count), get: Some(note_port) };
 static PARAMS: clap_plugin_params = clap_plugin_params { count: Some(count), get_info: Some(setting), get_value: Some(value), value_to_text: Some(write_value), text_to_value: None, flush: None };
@@ -203,6 +244,8 @@ unsafe extern "C" fn extension(_: *const clap_plugin, id: *const c_char) -> *con
         i if i == CLAP_EXT_PARAMS => (&raw const PARAMS).cast(),
         i if i == CLAP_EXT_STATE => (&raw const STATE).cast(),
         i if i == CLAP_EXT_LATENCY => (&raw const LATENCY).cast(),
+        i if i == CLAP_EXT_GUI => (&raw const GUI).cast(),
+        i if i == CLAP_EXT_TIMER_SUPPORT => (&raw const TIMERS).cast(),
         _ => null(),
     }
 }

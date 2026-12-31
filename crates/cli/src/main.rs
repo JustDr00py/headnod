@@ -24,19 +24,19 @@ fn check_plugin(program: &Path, found: &std::sync::Arc<plugins::Catalogue>, d: &
     p.apply(&if d.instrument { Command::AddPluginChannel { id: id.clone(), name: name.clone() } } else { Command::AddSynth { name: "Synth".into(), synth: Default::default() } })?;
     let (channel, track) = (p.channels[0].id, p.channels[0].track);
     p.apply(&Command::SetNotes { pattern: 1, channel, notes: vec![Note { start: 0, length: 8 * STEP, pitch: 48, velocity: 0.8 }] })?;
-    let render = |p: &model::Project| -> Result<(Vec<dsp::Frame>, Rack), Box<dyn Error>> {
-        let rack = Rack::for_export(program.into(), found.clone(), p, 48_000)?;
+    let render = |p: &model::Project, bank: &Bank| -> Result<(Vec<dsp::Frame>, Rack), Box<dyn Error>> {
+        let rack = Rack::for_export(program.into(), found.clone(), p, 48_000, bank)?;
         let plan = Plan::compile(p, Scene::Pattern(1), |_: &str| None).ok_or("no pattern")?.with_plugins(p, &rack);
         let frames = render_offline(plan, 48_000, 1);
         if rack.failed() { Err("it stopped working while it played".into()) } else { Ok((frames, rack)) }
     };
-    let plain = if d.instrument { vec![] } else { render(&p)?.0 };
+    let plain = if d.instrument { vec![] } else { render(&p, &Bank::default())?.0 };
     if !d.instrument {
         p.apply(&Command::AddPluginEffect { track, id, name })?;
     }
     let owner = p.plugins().next().ok_or("no plugin")?.0;
     let started = std::time::Instant::now();
-    let (before, rack) = render(&p)?;
+    let (before, rack) = render(&p, &Bank::default())?;
     let took = started.elapsed().as_secs_f32();
     let (settings, delay) = {
         let plugin = rack.plugin(owner).ok_or("not running")?;
@@ -46,15 +46,27 @@ fn check_plugin(program: &Path, found: &std::sync::Arc<plugins::Catalogue>, d: &
     for s in settings.iter().filter(|s| s.automatable) {
         p.apply(&Command::SetPluginValue { owner, setting: s.id, value: s.clean(s.value + (s.max - s.value) * 0.4) })?;
     }
-    let (after, rack) = render(&p)?;
+    let (after, rack) = render(&p, &Bank::default())?;
     // It has to have the values it was given, apart from rounding.
     let plugin = rack.plugin(owner).ok_or("not running")?;
     let wanted = p.plugin(owner).ok_or("no plugin")?;
     let now = plugin.lock().map_err(|e| e.to_string())?.settings(&wanted.values.keys().copied().collect::<Vec<_>>())?;
     let kept = now.iter().filter(|s| wanted.values.get(&s.id).is_some_and(|v| (v - s.value).abs() <= (s.max - s.min) * 0.02)).count();
+    // The same again from nothing but its state.
+    let mut bank = Bank::default();
+    let state = plugin.lock().map_err(|e| e.to_string())?.save()?;
+    let size = state.len();
+    let state = (size > 0).then(|| bank.add_state(state.into()));
+    let mut q = p.clone();
+    q.apply(&Command::SetPluginState { owner, state, values: Default::default() })?;
+    let (_, rack) = render(&q, &bank)?;
+    let ids: Vec<u32> = settings.iter().map(|s| s.id).collect();
+    let other = rack.plugin(owner).ok_or("not running")?.lock().map_err(|e| e.to_string())?.settings(&ids)?;
+    let all = plugin.lock().map_err(|e| e.to_string())?.settings(&ids)?;
+    let alike = all.iter().zip(&other).filter(|(a, b)| a.id == b.id && (a.value - b.value).abs() <= (a.max - a.min) * 0.02).count();
     let peak = |x: &[dsp::Frame]| x.as_flattened().iter().fold(0.0f32, |m, x| m.max(x.abs()));
     let same = |a: &[dsp::Frame], b: &[dsp::Frame]| a.iter().zip(b).all(|(a, b)| a == b);
-    Ok(format!("{} settings, {delay} frames late, level {:.2} then {:.2}, changes the sound: {}, settings heard: {}, kept {kept} of {}, {took:.1} s for {:.1} s",
+    Ok(format!("{} settings, {delay} frames late, level {:.2} then {:.2}, changes the sound: {}, settings heard: {}, kept {kept} of {}, the same from its state of {size} bytes: {alike}, {took:.1} s for {:.1} s",
         settings.len(), peak(&before), peak(&after), !same(&plain, &before) || d.instrument, !same(&before, &after), wanted.values.len(), before.len() as f32 / 48_000.0))
 }
 
@@ -81,7 +93,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             let plan = Plan::compile(&p, scene, &bank).ok_or("no pattern")?;
             let program = std::env::current_exe()?;
             let found = if p.plugins().next().is_some() { plugins::Catalogue::default().update(&program, &plugins::folders(), false) } else { Default::default() };
-            let rack = Rack::for_export(program, found.into(), &p, 48_000)?;
+            let rack = Rack::for_export(program, found.into(), &p, 48_000, &bank)?;
             let frames = render_offline(plan.with_plugins(&p, &rack), 48_000, loops);
             if rack.failed() {
                 return Err("a plugin stopped working".into());

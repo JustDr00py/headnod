@@ -37,7 +37,7 @@ impl Job {
         let plan = Plan::compile(project, scene, &self.bank).ok_or("There is nothing to export.")?;
         // Copies of the plugins, because the ones that play cannot be in two places at once.
         let program = std::env::current_exe().map_err(|e| e.to_string())?;
-        let rack = Rack::for_export(program, self.plugins.clone(), project, RATE)?;
+        let rack = Rack::for_export(program, self.plugins.clone(), project, RATE, &self.bank)?;
         let frames = render_offline(plan.with_plugins(project, &rack), RATE, loops);
         if rack.failed() {
             return Err("A plugin stopped working, so nothing was exported.".into());

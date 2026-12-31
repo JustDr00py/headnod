@@ -1,11 +1,11 @@
 //! Keeps the plugins of a project running, and plays them.
 use crate::device::priority;
-use dsp::Frame;
-use model::{Id, Project};
-use plugins::{Catalogue, Event, FRAMES, Kind, Line, Moment, Outcome, Plugin, Setting};
+use dsp::{Frame, Sounds};
+use model::{Command, Content, Id, Project, Target};
+use plugins::{Catalogue, Event, FRAMES, Kind, Line, Marks, Moment, Outcome, Plugin, Setting};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -18,20 +18,38 @@ const HUNG: Duration = Duration::from_secs(4);
 const ROUNDS: usize = 8;
 /// Room for events that settings leave to notes.
 const RESERVED: usize = 128;
+/// Most states to remember for undo, for each plugin.
+const REMEMBERED: usize = 50;
+/// Time for a plugin to take in a state while it plays.
+const SETTLING: Duration = Duration::from_millis(100);
 /// Below this, about -120 dB, an instrument counts as silent.
 const SILENCE: f32 = 1e-6;
 
 /// A running plugin, as the plans see it. The caller must keep it alive while a renderer may use it,
 /// or the audio thread would be the one to free it.
 pub struct Unit {
+    /// Each with the value that it has unless the project says otherwise.
     pub settings: Vec<Setting>,
+    /// The values that the plugin had when this was made, and the how manieth of the same plugin this is.
+    /// They tell the audio thread what changed without it.
+    start: Vec<f64>,
+    turn: u32,
+    core: Arc<Core>,
+}
+
+/// What stays the same when a running plugin gets new settings from elsewhere.
+struct Core {
     /// Only the audio thread takes this once the plugin plays, so it never has to wait.
     live: Mutex<Live>,
     missed: AtomicU32,
+    /// Whether it has to run even in silence.
+    awake: AtomicBool,
 }
 
 struct Live {
     line: Line,
+    /// The `turn` of the unit that `sent` belongs to.
+    turn: u32,
     /// The values that the plugin has now, in the order of `settings`.
     sent: Vec<f64>,
     /// Frames since an instrument last made a sound.
@@ -40,8 +58,19 @@ struct Live {
 
 impl Unit {
     fn new(line: Line, settings: Vec<Setting>) -> Self {
-        let sent = settings.iter().map(|s| s.value).collect();
-        Self { settings, live: Mutex::new(Live { line, sent, quiet: 0 }), missed: AtomicU32::new(0) }
+        let start: Vec<_> = settings.iter().map(|s| s.value).collect();
+        let live = Mutex::new(Live { line, turn: 0, sent: start.clone(), quiet: 0 });
+        Self { settings, start, turn: 0, core: Arc::new(Core { live, missed: AtomicU32::new(0), awake: AtomicBool::new(false) }) }
+    }
+
+    /// The same plugin after its values became those of `now`. Settings that the project does not
+    /// mention have those of `settings`.
+    fn next(&self, now: &[Setting], settings: Vec<Setting>) -> Self {
+        Self { settings, start: now.iter().map(|s| s.value).collect(), turn: self.turn + 1, core: self.core.clone() }
+    }
+
+    fn same_settings(&self, others: &[Setting]) -> bool {
+        self.settings.iter().map(|s| s.id).eq(others.iter().map(|s| s.id))
     }
 
     /// The value of every setting in a project.
@@ -56,19 +85,23 @@ impl Unit {
         self.send(Event { at: at as u32, kind: Kind::NoteOff, id: pitch as u32, value: 0.0 });
     }
     fn send(&self, event: Event) {
-        if let Ok(mut live) = self.live.try_lock() {
+        if let Ok(mut live) = self.core.live.try_lock() {
             live.line.send(event);
         }
     }
 
     /// How often it was too slow, or stopped working.
     pub fn missed(&self) -> u32 {
-        self.missed.load(Relaxed)
+        self.core.missed.load(Relaxed)
     }
 }
 
 impl Live {
-    fn set(&mut self, settings: &[Setting], values: &[f64]) {
+    fn set(&mut self, unit: &Unit, values: &[f64]) {
+        if self.turn != unit.turn {
+            self.turn = unit.turn;
+            self.sent.iter_mut().zip(&unit.start).for_each(|(sent, now)| *sent = *now);
+        }
         if self.line.lost() {
             // Settings may be among what was lost, so all of them are sent again.
             self.sent.fill(f64::NAN);
@@ -78,7 +111,7 @@ impl Live {
         if !self.line.ready() {
             return;
         }
-        for ((sent, value), s) in self.sent.iter_mut().zip(values).zip(settings) {
+        for ((sent, value), s) in self.sent.iter_mut().zip(values).zip(&unit.settings) {
             if sent != value {
                 if self.line.room() <= RESERVED {
                     // The rest follow with the next block.
@@ -110,25 +143,26 @@ impl PlanPlugin {
     }
 
     pub fn process(&self, buffer: &mut [Frame], pace: Pace) {
-        let Ok(mut live) = self.unit.live.try_lock() else { return };
-        live.set(&self.unit.settings, &self.values);
+        let Ok(mut live) = self.unit.core.live.try_lock() else { return };
+        live.set(&self.unit, &self.values);
         live.line.process(buffer, pace.moment, pace.most);
-        self.unit.missed.store(live.line.missed(), Relaxed);
+        self.unit.core.missed.store(live.line.missed(), Relaxed);
     }
 
     /// Fills `out` with the notes of an instrument. Returns false if it has nothing to say.
     pub fn play(&self, out: &mut [Frame], pace: Pace, rate: f64) -> bool {
         {
-            let Ok(mut live) = self.unit.live.try_lock() else { return false };
+            let Ok(mut live) = self.unit.core.live.try_lock() else { return false };
             // A silent one is left alone, so that many of them cost nothing. The wait is for slow starts.
-            if !live.line.waiting() && live.sent == self.values && live.quiet as f64 > rate * 10.0 {
+            let awake = live.line.shown() || self.unit.core.awake.load(Relaxed);
+            if !awake && !live.line.waiting() && live.sent == self.values && live.quiet as f64 > rate * 10.0 {
                 return false;
             }
             live.quiet += out.len();
         }
         self.process(out, pace);
         if out.iter().flatten().any(|x| x.abs() > SILENCE)
-            && let Ok(mut live) = self.unit.live.try_lock()
+            && let Ok(mut live) = self.unit.core.live.try_lock()
         {
             live.quiet = 0;
         }
@@ -147,10 +181,60 @@ pub enum Trouble {
 }
 
 type Opened = Result<(Plugin, Arc<Unit>), String>;
+type State = Arc<[u8]>;
 
-enum State {
-    Ready { plugin: Arc<Mutex<Plugin>>, unit: Arc<Unit>, raised: u32, busy: Option<(u32, Instant)> },
+enum Stage {
+    Ready(Box<Ready>),
     Not(Trouble),
+}
+
+struct Ready {
+    plugin: Arc<Mutex<Plugin>>,
+    unit: Arc<Unit>,
+    marks: Marks,
+    /// Whether it has a window of its own.
+    window: bool,
+    raised: u32,
+    busy: Option<(u32, Instant)>,
+    /// The hash of the state that it has, as in the project.
+    state: Option<String>,
+    /// Whether it is getting another one.
+    loading: bool,
+    /// What the user did in its window: how much of it is in the project, and how much was seen last.
+    handled: u32,
+    seen: u32,
+    /// Whole states for what the project said earlier, so that undo need not start it again.
+    earlier: Vec<Earlier>,
+}
+
+struct Earlier {
+    plugin: model::Plugin,
+    state: State,
+    /// With the values that they have when the project does not mention them.
+    settings: Vec<Setting>,
+}
+
+impl Ready {
+    fn new(plugin: Plugin, unit: Arc<Unit>, state: Option<String>) -> Self {
+        let (marks, window) = (plugin.marks(), plugin.info.window);
+        Self { window, plugin: Arc::new(Mutex::new(plugin)), unit, marks, raised: 0, busy: None, state, loading: false, handled: 0, seen: 0, earlier: vec![] }
+    }
+
+    /// Remembers that the project's words for the plugin mean this state.
+    fn remember(&mut self, plugin: model::Plugin, state: State) {
+        self.earlier.retain(|e| e.plugin != plugin);
+        if self.earlier.len() == REMEMBERED {
+            self.earlier.remove(0);
+        }
+        self.earlier.push(Earlier { plugin, state, settings: self.unit.settings.clone() });
+    }
+
+    /// All that the running plugin needs to become what the project says, if that is known. The settings
+    /// are missing if they are whatever the state brings.
+    fn whole(&self, wanted: &model::Plugin, sounds: &impl Sounds) -> Option<(State, Option<Vec<Setting>>)> {
+        let earlier = self.earlier.iter().find(|e| e.plugin == *wanted).map(|e| (e.state.clone(), Some(e.settings.clone())));
+        earlier.or_else(|| Some((sounds.state(wanted.state.as_ref().filter(|_| wanted.values.is_empty())?)?, None)))
+    }
 }
 
 struct Slot {
@@ -158,14 +242,54 @@ struct Slot {
     id: String,
     /// Tells apart attempts to open it.
     ticket: u64,
-    state: State,
+    stage: Stage,
 }
 
 /// A plugin that finished opening, or could not.
 pub struct Arrival {
     owner: Id,
     ticket: u64,
-    opened: Opened,
+    news: News,
+}
+
+enum News {
+    /// With the hash of the state it was given.
+    Opened(Opened, Option<String>),
+    /// It got another state, and has these settings now. The others are what they are without the
+    /// project's changes.
+    Loaded { now: Result<Vec<Setting>, String>, settings: Option<Vec<Setting>>, state: Option<String> },
+}
+
+/// A plugin that the user may have changed in its window. Ask it without other locks.
+pub struct Look {
+    owner: Id,
+    ticket: u64,
+    /// What the project said about it.
+    wanted: model::Plugin,
+    plugin: Arc<Mutex<Plugin>>,
+    marks: Marks,
+}
+
+/// What the user did to a plugin.
+pub struct Seen {
+    owner: Id,
+    ticket: u64,
+    wanted: model::Plugin,
+    touched: u32,
+    /// Empty if it keeps nothing but its settings.
+    pub state: State,
+    settings: Vec<Setting>,
+}
+
+impl Look {
+    pub fn ask(self) -> Option<Seen> {
+        let mut plugin = self.plugin.lock().unwrap_or_else(|e| e.into_inner());
+        // First, so that whatever happens meanwhile is looked at again.
+        let touched = self.marks.touched();
+        let state = plugin.save().ok()?.into();
+        let settings = plugin.settings(&[]).ok()?;
+        Some(Seen { owner: self.owner, ticket: self.ticket, wanted: self.wanted, touched, state, settings })
+    }
 }
 
 /// The plugins of one project, by the channel or effect that uses them.
@@ -184,8 +308,15 @@ pub struct Rack {
 }
 
 /// Opens a plugin with its settings from a project already in place.
-fn open(program: &Path, file: &Path, wanted: &model::Plugin, rate: u32) -> Opened {
+fn open(program: &Path, file: &Path, wanted: &model::Plugin, state: Option<State>, rate: u32) -> Opened {
     let (mut plugin, mut line) = Plugin::open(program, file, &wanted.id, rate).map_err(|e| e.to_string())?;
+    if let Some(state) = state {
+        // Some take in a part of it only while they play.
+        silence(&mut line, 1)?;
+        plugin.load(&state).map_err(|e| e.to_string())?;
+        silence(&mut line, rate as usize / 10 / FRAMES + 1)?;
+        plugin.info.settings = plugin.settings(&[]).map_err(|e| e.to_string())?;
+    }
     let mut settings = plugin.info.settings.clone();
     // Changing one setting may reset others, such as the type of an effect does. So whatever is not
     // right afterwards is sent again, until that makes no difference: some plugins round values.
@@ -217,11 +348,23 @@ fn open(program: &Path, file: &Path, wanted: &model::Plugin, rate: u32) -> Opene
         }
     }
     let unit = Unit::new(line, settings.clone());
-    if let Ok(mut live) = unit.live.lock() {
+    if let Ok(mut live) = unit.core.live.lock() {
         live.sent = unit.values(wanted);
     }
     plugin.info.settings = settings;
     Ok((plugin, Arc::new(unit)))
+}
+
+/// Gives a plugin that plays another state. Returns its settings.
+fn load(plugin: &Mutex<Plugin>, core: &Core, state: &[u8]) -> Result<Vec<Setting>, String> {
+    let mut plugin = plugin.lock().unwrap_or_else(|e| e.into_inner());
+    core.awake.store(true, Relaxed);
+    let result = plugin.load(state).and_then(|()| {
+        std::thread::sleep(SETTLING);
+        plugin.settings(&[])
+    });
+    core.awake.store(false, Relaxed);
+    result.map_err(|e| e.to_string())
 }
 
 /// Runs a plugin for some blocks that nobody hears.
@@ -245,11 +388,11 @@ impl Rack {
     }
 
     /// Opens every plugin of a project for an export, or says which one does not work.
-    pub fn for_export(program: PathBuf, catalogue: Arc<Catalogue>, project: &Project, rate: u32) -> Result<Self, String> {
+    pub fn for_export(program: PathBuf, catalogue: Arc<Catalogue>, project: &Project, rate: u32, sounds: impl Sounds) -> Result<Self, String> {
         let (mut rack, arrivals) = Self::new(program);
         rack.set_catalogue(catalogue);
-        rack.sync(project, rate);
-        while rack.slots.values().any(|s| matches!(s.state, State::Not(Trouble::Opening))) {
+        rack.sync(project, rate, sounds);
+        while rack.slots.values().any(|s| matches!(s.stage, Stage::Not(Trouble::Opening))) {
             rack.arrived(arrivals.recv().map_err(|e| e.to_string())?);
         }
         for (owner, p) in project.plugins() {
@@ -275,14 +418,33 @@ impl Rack {
     pub fn set_catalogue(&mut self, catalogue: Arc<Catalogue>) {
         self.catalogue = catalogue;
         self.looked = true;
-        self.slots.retain(|_, s| !matches!(s.state, State::Not(Trouble::Missing)));
+        self.slots.retain(|_, s| !matches!(s.stage, Stage::Not(Trouble::Missing)));
     }
 
     /// Starts what a project needs, and ends what it does not.
-    pub fn sync(&mut self, project: &Project, rate: u32) {
+    pub fn sync(&mut self, project: &Project, rate: u32, sounds: impl Sounds) {
         let changed = std::mem::replace(&mut self.rate, rate) != rate;
         let old: Vec<_> = self.slots.iter().filter(|(id, s)| changed || project.plugin(**id).is_none_or(|p| p.id != s.id)).map(|(id, _)| *id).collect();
         old.into_iter().for_each(|id| self.close(id));
+        // Undo and earlier versions may ask for another state.
+        let mut again = vec![];
+        for (owner, wanted) in project.plugins() {
+            let Some(Slot { ticket, stage: Stage::Ready(r), .. }) = self.slots.get_mut(&owner) else { continue };
+            if r.loading || r.state == wanted.state {
+                continue;
+            }
+            let Some((state, settings)) = r.whole(wanted, &sounds) else {
+                again.push(owner);
+                continue;
+            };
+            r.loading = true;
+            let (plugin, core, hash, ticket, arrivals) = (r.plugin.clone(), r.unit.core.clone(), wanted.state.clone(), *ticket, self.arrivals.clone());
+            std::thread::spawn(move || {
+                let news = News::Loaded { now: load(&plugin, &core, &state), settings, state: hash };
+                let _ = arrivals.send(Arrival { owner, ticket, news });
+            });
+        }
+        again.into_iter().for_each(|id| self.close(id));
         if !self.looked {
             return;
         }
@@ -296,29 +458,39 @@ impl Rack {
                 None => Trouble::Missing,
                 Some(file) => {
                     let (program, file, wanted, arrivals) = (self.program.clone(), file.to_path_buf(), wanted.clone(), self.arrivals.clone());
+                    let state = wanted.state.as_ref().and_then(|s| sounds.state(s));
                     std::thread::spawn(move || {
+                        let news = News::Opened(open(&program, &file, &wanted, state, rate), wanted.state.clone());
                         // Nobody listens any more once the app closes.
-                        let _ = arrivals.send(Arrival { owner, ticket, opened: open(&program, &file, &wanted, rate) });
+                        let _ = arrivals.send(Arrival { owner, ticket, news });
                     });
                     Trouble::Opening
                 }
             };
-            self.slots.insert(owner, Slot { id: wanted.id.clone(), ticket, state: State::Not(trouble) });
+            self.slots.insert(owner, Slot { id: wanted.id.clone(), ticket, stage: Stage::Not(trouble) });
         }
     }
 
     /// Takes in a plugin that has opened. Returns whether it is still wanted.
     pub fn arrived(&mut self, a: Arrival) -> bool {
         let Some(slot) = self.slots.get_mut(&a.owner).filter(|s| s.ticket == a.ticket) else {
-            if let Ok((plugin, _)) = a.opened {
+            if let News::Opened(Ok((plugin, _)), _) = a.news {
                 end(plugin);
             }
             return false;
         };
-        slot.state = match a.opened {
-            Ok((plugin, unit)) => State::Ready { plugin: Arc::new(Mutex::new(plugin)), unit, raised: 0, busy: None },
-            Err(why) => State::Not(Trouble::Failed(why)),
-        };
+        match (a.news, &mut slot.stage) {
+            (News::Opened(Ok((plugin, unit)), state), _) => slot.stage = Stage::Ready(Box::new(Ready::new(plugin, unit, state))),
+            (News::Opened(Err(why), _), _) => slot.stage = Stage::Not(Trouble::Failed(why)),
+            (News::Loaded { now: Ok(now), settings, state }, Stage::Ready(r)) if r.unit.same_settings(&now) => {
+                let unit = Arc::new(r.unit.next(&now, settings.unwrap_or_else(|| now.clone())));
+                self.leaving.push(std::mem::replace(&mut r.unit, unit));
+                (r.state, r.loading) = (state, false);
+                (r.handled, r.seen) = (r.marks.touched(), r.marks.touched());
+            }
+            // The next `sync` starts it again.
+            (News::Loaded { .. }, _) => self.close(a.owner),
+        }
         self.watch();
         true
     }
@@ -329,7 +501,8 @@ impl Rack {
         self.leaving.retain(|u| Arc::strong_count(u) > 1);
         let mut crashed = false;
         for slot in self.slots.values_mut() {
-            let State::Ready { plugin, unit, raised, busy } = &mut slot.state else { continue };
+            let Stage::Ready(ready) = &mut slot.stage else { continue };
+            let Ready { plugin, unit, raised, busy, .. } = &mut **ready;
             // One that is busy answering a question can be looked at next time.
             let Ok(mut p) = plugin.try_lock() else { continue };
             *busy = p.busy().map(|b| busy.filter(|(old, _)| *old == b).unwrap_or((b, Instant::now())));
@@ -347,7 +520,7 @@ impl Rack {
             self.leaving.push(unit.clone());
             let plugin = plugin.clone();
             std::thread::spawn(move || drop(plugin));
-            slot.state = State::Not(Trouble::Failed(if hung { "it stopped responding" } else { "it crashed" }.into()));
+            slot.stage = Stage::Not(Trouble::Failed(if hung { "it stopped responding" } else { "it crashed" }.into()));
             crashed = true;
         }
         crashed
@@ -355,39 +528,130 @@ impl Rack {
 
     /// Ends a plugin. The next `sync` opens it again if it is still wanted.
     pub fn close(&mut self, owner: Id) {
-        if let Some(Slot { state: State::Ready { plugin, unit, .. }, .. }) = self.slots.remove(&owner) {
-            self.leaving.push(unit);
-            std::thread::spawn(move || drop(plugin));
+        if let Some(Slot { stage: Stage::Ready(ready), .. }) = self.slots.remove(&owner) {
+            self.leaving.push(ready.unit.clone());
+            std::thread::spawn(move || drop(ready));
         }
     }
 
     /// Plugins that are not playing.
     pub fn trouble(&self) -> BTreeMap<Id, Trouble> {
-        self.slots.iter().filter_map(|(id, s)| match &s.state {
-            State::Not(t) => Some((*id, t.clone())),
-            State::Ready { .. } => None,
+        self.slots.iter().filter_map(|(id, s)| match &s.stage {
+            Stage::Not(t) => Some((*id, t.clone())),
+            Stage::Ready(_) => None,
         }).collect()
     }
 
     /// A running plugin, for asking it something. That can take long, so do it without other locks.
     pub fn plugin(&self, owner: Id) -> Option<Arc<Mutex<Plugin>>> {
-        match &self.slots.get(&owner)?.state {
-            State::Ready { plugin, .. } => Some(plugin.clone()),
-            State::Not(_) => None,
+        match &self.slots.get(&owner)?.stage {
+            Stage::Ready(r) => Some(r.plugin.clone()),
+            Stage::Not(_) => None,
         }
     }
 
+    fn ready(&self) -> impl Iterator<Item = (Id, &Ready)> {
+        self.slots.iter().filter_map(|(id, s)| match &s.stage {
+            Stage::Ready(r) => Some((*id, &**r)),
+            Stage::Not(_) => None,
+        })
+    }
+
+    /// Those that have a window of their own.
+    pub fn windows(&self) -> Vec<Id> {
+        self.ready().filter(|(_, r)| r.window).map(|(id, _)| id).collect()
+    }
+
+    /// Whether the user has a plugin's window open, or left changes there that `changes` did not get to.
+    pub fn in_use(&self) -> bool {
+        self.ready().any(|(_, r)| r.marks.shown() || r.marks.touched() != r.handled)
+    }
+
+    /// Remembers what a plugin was before its window opened, so that undo gets back there.
+    pub fn remember(&mut self, owner: Id, plugin: model::Plugin, state: State) {
+        if let Some(Slot { stage: Stage::Ready(r), .. }) = self.slots.get_mut(&owner)
+            && !r.loading && r.state == plugin.state && !state.is_empty()
+        {
+            r.remember(plugin, state);
+        }
+    }
+
+    /// Plugins that the user changed in their windows and then left alone since the last call, so that
+    /// turning a knob counts once. With `all`, every one that may have changed.
+    pub fn changes(&mut self, project: &Project, all: bool) -> Vec<Look> {
+        let mut looks = vec![];
+        for (owner, slot) in &mut self.slots {
+            let Stage::Ready(r) = &mut slot.stage else { continue };
+            let touched = r.marks.touched();
+            let still = std::mem::replace(&mut r.seen, touched) == touched;
+            let wanted = !r.loading && if all { r.marks.shown() || touched != r.handled } else { still && touched != r.handled };
+            if let Some(p) = project.plugin(*owner).filter(|_| wanted) {
+                looks.push(Look { owner: *owner, ticket: slot.ticket, wanted: p.clone(), plugin: r.plugin.clone(), marks: r.marks.clone() });
+            }
+        }
+        looks
+    }
+
+    /// Takes over what the user did to a plugin. Returns the edit that puts it into the project, if it
+    /// is anything new. `hash` belongs to its state, which has to be among the sounds.
+    pub fn seen(&mut self, project: &Project, seen: Seen, hash: Option<String>) -> Option<Command> {
+        let slot = self.slots.get_mut(&seen.owner).filter(|s| s.ticket == seen.ticket)?;
+        let Stage::Ready(r) = &mut slot.stage else { return None };
+        // If something else changed it meanwhile, it has to be asked again.
+        if r.loading || project.plugin(seen.owner) != Some(&seen.wanted) {
+            return None;
+        }
+        let told = std::mem::replace(&mut r.handled, seen.touched) != seen.touched;
+        let (old, now) = (&seen.wanted, seen.settings);
+        let known = r.earlier.iter().find(|e| e.plugin == *old);
+        if known.is_some_and(|e| e.state == seen.state) || (hash.is_some() && hash == old.state && old.values.is_empty()) {
+            return None;
+        }
+        if !r.unit.same_settings(&now) {
+            self.close(seen.owner);
+            return Some(Command::SetPluginState { owner: seen.owner, state: hash, values: Default::default() });
+        }
+        let before = r.unit.values(old);
+        let mut any = told;
+        let mut values = BTreeMap::new();
+        for ((s, was), n) in r.unit.settings.iter().zip(before).zip(&now) {
+            // An automated one is somewhere else while the song plays. It belongs where it was.
+            let automated = project.song.clips.iter().any(|c| matches!(&c.content,
+                Content::Automation(a) if matches!(a.target, Target::Plugin { owner, setting, .. } if (owner, setting) == (seen.owner, s.id))));
+            let moved = (n.value - was).abs() > (s.max - s.min) * 1e-6;
+            any |= moved && !automated;
+            if automated || (hash.is_none() && old.values.contains_key(&s.id) && !moved) {
+                values.insert(s.id, was);
+            } else if hash.is_none() && moved {
+                values.insert(s.id, n.value);
+            }
+        }
+        // Some save something else every time, such as where their window is.
+        if !any || (hash.is_none() && values == old.values) {
+            return None;
+        }
+        // Without a state, the values say what differs from how the plugin starts.
+        let settings = if hash.is_some() { now.clone() } else { r.unit.settings.clone() };
+        let unit = Arc::new(r.unit.next(&now, settings));
+        self.leaving.push(std::mem::replace(&mut r.unit, unit));
+        r.state = hash.clone();
+        if hash.is_some() {
+            r.remember(model::Plugin { state: hash.clone(), values: values.clone(), ..old.clone() }, seen.state);
+        }
+        Some(Command::SetPluginState { owner: seen.owner, state: hash, values })
+    }
+
     pub fn units(&self) -> impl Iterator<Item = &Arc<Unit>> {
-        self.slots.values().filter_map(|s| match &s.state {
-            State::Ready { unit, .. } => Some(unit),
-            State::Not(_) => None,
+        self.slots.values().filter_map(|s| match &s.stage {
+            Stage::Ready(r) => Some(&r.unit),
+            Stage::Not(_) => None,
         })
     }
 
     pub(crate) fn plan(&self, owner: Id, plugin: &model::Plugin) -> Option<PlanPlugin> {
-        match &self.slots.get(&owner)?.state {
-            State::Ready { unit, .. } => Some(PlanPlugin::new(unit.clone(), plugin)),
-            State::Not(_) => None,
+        match &self.slots.get(&owner)?.stage {
+            Stage::Ready(r) => Some(PlanPlugin::new(r.unit.clone(), plugin)),
+            Stage::Not(_) => None,
         }
     }
 }

@@ -1,7 +1,7 @@
 use dsp::instrument::Instrument;
 use engine::device::{self, Output};
 use engine::record::{Input, Side, skip_frames};
-use engine::{Arrival, Controller, Plan, Rack, Scene, Trouble};
+use engine::{Arrival, Look, Controller, Plan, Rack, Scene, Seen, Trouble};
 use model::{Audio, BAR, Command, Content, History, Id, MAX_SONG, MAX_TAKES, Note, PPQ, Part, Project, STEP, Takes, recorded_length, recorded_start};
 use project::{Bank, Recording, Unsaved, Version};
 use serde::{Deserialize, Serialize};
@@ -145,6 +145,8 @@ pub struct View {
     missing: Vec<String>,
     /// Plugins that are not playing, by the channel or effect that uses them.
     plugins: BTreeMap<Id, Trouble>,
+    /// Those that have a window of their own.
+    windows: Vec<Id>,
     audio_error: Option<String>,
     warning: Option<String>,
     unsaved: usize,
@@ -288,7 +290,9 @@ impl Session {
         self.revision += 1;
         let refs = self.history.project().channels.iter().flat_map(|c| c.samples()).map(|(r, _)| r);
         let lost = self.history.project().channels.iter().filter_map(|c| c.instrument.as_ref()).filter(|i| self.bank.instrument(&i.path).is_none());
-        let missing = refs.filter(|r| self.bank.get(&r.hash).is_none()).map(|r| r.name.clone()).chain(lost.map(|i| i.name.clone())).collect();
+        let states = self.history.project().plugins().filter(|(_, p)| p.state.as_ref().is_some_and(|s| !self.bank.has_state(s)));
+        let states = states.map(|(_, p)| format!("settings of {}", p.name));
+        let missing = refs.filter(|r| self.bank.get(&r.hash).is_none()).map(|r| r.name.clone()).chain(lost.map(|i| i.name.clone())).chain(states).collect();
         View {
             project: self.history.project().clone(),
             pattern: self.pattern,
@@ -310,6 +314,7 @@ impl Session {
             path: self.path.clone(),
             missing,
             plugins: self.rack.trouble(),
+            windows: self.rack.windows(),
             audio_error: self.audio_error.clone(),
             warning: self.unprotected.clone().or(self.not_opened.clone()),
             unsaved: self.unsaved.len(),
@@ -324,7 +329,7 @@ impl Session {
         }
         let rate = self.rate();
         let p = self.history.project();
-        self.rack.sync(p, rate);
+        self.rack.sync(p, rate, &self.bank);
         // The part being recorded again is silent meanwhile.
         let mut without = None;
         if let Some((clip, from, to)) = self.taking.as_ref().and_then(|t| t.punch) {
@@ -355,6 +360,29 @@ impl Session {
     /// Looks for plugins that crashed. Returns whether anything changed.
     pub fn watch_plugins(&mut self) -> bool {
         self.rack.watch() && self.refresh_quietly()
+    }
+
+    /// Puts what the user did in a plugin's window into the project. Returns whether that was anything new.
+    pub fn plugin_seen(&mut self, seen: Seen) -> bool {
+        let hash = (!seen.state.is_empty()).then(|| self.bank.add_state(seen.state.clone()));
+        let Some(command) = self.rack.seen(self.history.project(), seen, hash) else { return false };
+        if let Err(e) = self.history.apply(command, false) {
+            eprintln!("a change in a plugin's window was not kept: {e}");
+        }
+        self.refresh_quietly()
+    }
+
+    pub fn plugins_to_ask(&mut self, all: bool) -> Vec<Look> {
+        self.rack.changes(self.history.project(), all)
+    }
+
+    /// What to call a plugin's window.
+    pub fn plugin_title(&self, owner: Id) -> String {
+        let p = self.history.project();
+        let track = || p.mixer.tracks.iter().find(|t| t.effects.iter().any(|e| e.id == owner)).map(|t| t.name.as_str());
+        let place = p.channel(owner).map(|c| c.name.as_str()).or_else(track).unwrap_or("Master");
+        let name = p.plugin(owner).map_or("Plugin", |p| p.name.as_str());
+        if place == name { name.into() } else { format!("{place} · {name}") }
     }
 
     /// Says which plugins are on this computer, so that the project can use them.

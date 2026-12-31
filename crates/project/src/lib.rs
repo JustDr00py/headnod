@@ -1,4 +1,5 @@
-//! Projects on disk: a folder holding `project.json` and `samples/<sha256>.wav`.
+//! Projects on disk: a folder holding `project.json`, `samples/<sha256>.wav`, and what plugins saved in
+//! `plugins/<sha256>.state`.
 mod audio;
 mod demo;
 mod safety;
@@ -78,7 +79,7 @@ pub fn soundfont(path: &Path) -> Option<PathBuf> {
 /// Decoded audio by content hash. Nothing that may be playing is removed while the app runs, so the audio thread
 /// never holds the last reference to a sample.
 #[derive(Default, Clone)]
-pub struct Bank(HashMap<String, Arc<Sample>>, HashMap<String, Arc<Instrument>>);
+pub struct Bank(HashMap<String, Arc<Sample>>, HashMap<String, Arc<Instrument>>, HashMap<String, Arc<[u8]>>);
 
 impl Sounds for &Bank {
     fn sample(&self, hash: &str) -> Option<Arc<Sample>> {
@@ -87,6 +88,9 @@ impl Sounds for &Bank {
     fn instrument(&self, path: &str) -> Option<Arc<Instrument>> {
         self.1.get(path).cloned()
     }
+    fn state(&self, hash: &str) -> Option<Arc<[u8]>> {
+        self.2.get(hash).cloned()
+    }
 }
 
 impl Bank {
@@ -94,6 +98,15 @@ impl Bank {
         let hash = hash(&sample);
         self.0.entry(hash.clone()).or_insert_with(|| Arc::new(sample));
         SampleRef { hash, name: name.into() }
+    }
+    /// Keeps what a plugin saved, and returns its hash.
+    pub fn add_state(&mut self, state: Arc<[u8]>) -> String {
+        let hash = hex(Sha256::digest(&state));
+        self.2.entry(hash.clone()).or_insert(state);
+        hash
+    }
+    pub fn has_state(&self, hash: &str) -> bool {
+        self.2.contains_key(hash)
     }
     /// Keeps the one it has, because the audio thread may be playing it.
     pub fn add_instrument(&mut self, path: &str, instrument: Instrument) {
@@ -121,7 +134,16 @@ fn hash(s: &Sample) -> String {
     for x in s.frames.as_flattened() {
         h.update(x.to_le_bytes());
     }
-    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+    hex(h.finalize())
+}
+
+fn hex(hash: impl AsRef<[u8]>) -> String {
+    hash.as_ref().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Hashes become file names, so a crafted project must not point outside its folder.
+fn check_hash(hash: &str) -> Result<(), Error> {
+    if hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()) { Ok(()) } else { Err(Error::BadReference) }
 }
 
 /// Writes a file so that a crash leaves either the old version or the new one, never half of one.
@@ -197,6 +219,14 @@ fn write_samples(dir: &Path, project: &Project, bank: &Bank) -> Result<(), Error
             write_wav(&path, &sample)?;
         }
     }
+    let states = dir.join("plugins");
+    for (hash, state) in project.plugins().filter_map(|(_, p)| Some((p.state.as_ref()?, bank.2.get(p.state.as_ref()?)?))) {
+        fs::create_dir_all(&states)?;
+        let path = states.join(format!("{hash}.state"));
+        if !path.exists() {
+            write_atomic(&path, |f| Ok(f.write_all(state)?))?;
+        }
+    }
     Ok(())
 }
 
@@ -204,10 +234,7 @@ fn write_samples(dir: &Path, project: &Project, bank: &Bank) -> Result<(), Error
 fn read_samples(dir: &Path, project: &Project, bank: &mut Bank) -> Result<Vec<String>, Error> {
     let mut missing = vec![];
     for r in project.channels.iter().flat_map(|c| c.samples()).map(|(r, _)| r) {
-        // The hash becomes a file name, so a crafted project must not point outside its folder.
-        if r.hash.len() != 64 || !r.hash.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Err(Error::BadReference);
-        }
+        check_hash(&r.hash)?;
         if bank.get(&r.hash).is_none() {
             match read_wav(&dir.join("samples").join(format!("{}.wav", r.hash))) {
                 Ok(s) => drop(bank.0.insert(r.hash.clone(), Arc::new(s))),
@@ -220,6 +247,17 @@ fn read_samples(dir: &Path, project: &Project, bank: &mut Bank) -> Result<Vec<St
             match read_instrument(Path::new(&i.path)) {
                 Ok(loaded) => bank.add_instrument(&i.path, loaded),
                 Err(_) => missing.push(i.name.clone()),
+            }
+        }
+    }
+    for (_, p) in project.plugins() {
+        let Some(hash) = &p.state else { continue };
+        check_hash(hash)?;
+        if !bank.has_state(hash) {
+            // A damaged one could do anything to the plugin.
+            match fs::read(dir.join("plugins").join(format!("{hash}.state"))) {
+                Ok(s) if hex(Sha256::digest(&s)) == *hash => drop(bank.add_state(s.into())),
+                _ => missing.push(format!("settings of {}", p.name)),
             }
         }
     }

@@ -12,8 +12,8 @@ export interface Synth {
 }
 /** `key` is the one that steps play. */
 export interface Instrument { path: string; name: string; key: number }
-/** A CLAP plugin, with the settings that were changed. */
-export interface Plugin { id: string; name: string; values: Record<string, number> }
+/** A CLAP plugin, with the settings that were changed after what it saved itself. */
+export interface Plugin { id: string; name: string; values: Record<string, number>; state?: string }
 export interface PluginSetting { id: number; name: string; group: string; min: number; max: number; default: number; /** What it is unless changed. */ value: number; stepped: boolean; automatable: boolean }
 export interface PluginKind { id: string; name: string; vendor: string; version: string; instrument: boolean }
 /** Why a plugin is not playing. */
@@ -45,7 +45,7 @@ export interface Track { shared: boolean; sends: Record<string, number>; effects
 export interface Project { name: string; tempo: number; swing: number; channels: Channel[]; patterns: Pattern[]; song: { lanes: { name: string; muted: boolean }[]; clips: Clip[] }; mixer: { effects: Effect[]; master_gain: number; tracks: Track[] } }
 export interface View {
   project: Project; pattern: number; song: boolean; focus: number | null; recording: boolean; /** Where the audio being recorded starts. */ taking: number | null; /** The part of a clip being recorded again. */ punch: [number, number] | null; /** The part of the song that repeats, in ticks. */ cycle: [number, number] | null; /** The open audio input; empty for the default one. */ input: string | null; /** The track the input is heard through, 0 for none, null if not heard. */ hear: number | null; metronome: boolean; tidy: boolean; keyboards: string[]; canUndo: boolean; canRedo: boolean; dirty: boolean
-  /** A missing output is the system's default one. */ sound: { output: string | null; buffer: number }; path: string | null; missing: string[]; /** Those that are not playing, by the channel or effect that uses them. */ plugins: Record<string, Trouble>; audioError: string | null; warning: string | null; unsaved: number; revision: number
+  /** A missing output is the system's default one. */ sound: { output: string | null; buffer: number }; path: string | null; missing: string[]; /** Those that have a window of their own. */ windows: number[]; /** Those that are not playing, by the channel or effect that uses them. */ plugins: Record<string, Trouble>; audioError: string | null; warning: string | null; unsaved: number; revision: number
 }
 export interface DeviceInfo { id: string; name: string }
 /** Work left by a crash. */
