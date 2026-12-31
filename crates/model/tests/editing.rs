@@ -522,3 +522,44 @@ fn a_part_of_a_clip_can_be_replaced() {
     assert_eq!((p.song.clips.len(), p.channels.len(), p.channels[0].track), (1, 1, old.track));
     assert!(p.mixer.tracks.iter().any(|t| Some(t.id) == old.track));
 }
+
+#[test]
+fn plugins_are_edited_saved_and_cleaned_up() {
+    use Command::*;
+    let mut h = History::new(Project::default());
+    let plugin = |id: &str| AddPluginChannel { id: id.into(), name: "Keys".into() };
+    h.apply(plugin("org.keys"), false).unwrap();
+    let channel = h.project().channels[0].id;
+    let track = h.project().channels[0].track;
+    h.apply(AddPluginEffect { track, id: "org.echo".into(), name: "Echo".into() }, false).unwrap();
+    let effect = h.project().mixer.tracks[0].effects[0].id;
+    for (owner, value) in [(channel, 0.25), (effect, 1e9)] {
+        h.apply(SetPluginValue { owner, setting: 4_000_000_000, value }, false).unwrap();
+    }
+    let p = h.project().clone();
+    assert_eq!(p.plugins().map(|(o, p)| (o, p.id.as_str(), p.values[&4_000_000_000])).collect::<Vec<_>>(), [(channel, "org.keys", 0.25), (effect, "org.echo", 1e9)]);
+    let text = serde_json::to_string(&p).unwrap();
+    assert_eq!(serde_json::from_str::<Project>(&text).unwrap(), p);
+    // Commands are stored too.
+    let command = SetPluginValue { owner: effect, setting: 7, value: -0.5 };
+    assert_eq!(serde_json::from_str::<Command>(&serde_json::to_string(&command).unwrap()).unwrap(), command);
+
+    assert!(h.apply(SetPluginValue { owner: channel, setting: 1, value: f64::NAN }, false).is_err());
+    assert!(h.apply(SetPluginValue { owner: 999, setting: 1, value: 0.0 }, false).is_err());
+    assert!(h.apply(AddPluginEffect { track: Some(999), id: "x".into(), name: "x".into() }, false).is_err());
+    assert_eq!(*h.project(), p);
+
+    // Another sound takes its place, and nothing moves its old settings any more.
+    let target = Target::Plugin { owner: channel, setting: 1, name: "Tone".into(), min: 0.0, max: 1.0, default: 0.5 };
+    let automate = AddAutomation { target: target.clone(), lane: None, start: 0, length: BAR };
+    h.apply(automate.clone(), false).unwrap();
+    assert_eq!(h.project().control(&target), Some(0.5));
+    h.apply(SetPluginChannel { channel, id: "org.bells".into(), name: "Bells".into() }, false).unwrap();
+    assert_eq!((h.project().song.clips.len(), h.project().channels[0].name.as_str(), h.project().mixer.tracks[0].name.as_str()), (0, "Bells", "Bells"));
+    assert!(h.project().plugin(channel).unwrap().values.is_empty());
+    h.apply(automate, false).unwrap();
+    h.apply(ReplaceSound { channel, name: "Kick".into(), sample: SampleRef { hash: "k".into(), name: "k".into() } }, false).unwrap();
+    assert_eq!((h.project().song.clips.len(), h.project().plugin(channel)), (0, None));
+    h.undo();
+    assert_eq!(h.project().plugin(channel).unwrap().id, "org.bells");
+}

@@ -17,6 +17,8 @@ pub enum EffectKind {
     Delay,
     Reverb,
     Limiter,
+    /// One made by others, which `Effect::plugin` names.
+    Plugin,
 }
 
 /// One effect in a track's chain.
@@ -31,6 +33,25 @@ pub struct Effect {
     /// Compressor only: the track whose level is followed, instead of its own.
     #[serde(default)]
     pub key: Option<Id>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin: Option<Plugin>,
+}
+
+/// A CLAP plugin. Its file is not named, because that is somewhere else on every computer.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Plugin {
+    /// Its own id, such as `org.example.reverb`.
+    pub id: String,
+    pub name: String,
+    /// Settings that were changed, by the number that the plugin gives them.
+    #[serde(default)]
+    pub values: BTreeMap<u32, f64>,
+}
+
+impl Plugin {
+    pub(crate) fn new(id: &str, name: &str) -> Self {
+        Self { id: id.into(), name: name.into(), values: BTreeMap::new() }
+    }
 }
 
 /// Describes a setting to both the engine and the interface.
@@ -112,6 +133,7 @@ const LIMITER: &[Param] = &[
 ];
 
 impl EffectKind {
+    /// The built-in ones.
     pub const ALL: [Self; 8] =
         [Self::Eq, Self::Filter, Self::Compressor, Self::Drive, Self::Lofi, Self::Delay, Self::Reverb, Self::Limiter];
 
@@ -125,6 +147,7 @@ impl EffectKind {
             Self::Delay => "Delay",
             Self::Reverb => "Reverb",
             Self::Limiter => "Limiter",
+            Self::Plugin => "Plugin",
         }
     }
     pub fn params(self) -> &'static [Param] {
@@ -137,6 +160,8 @@ impl EffectKind {
             Self::Delay => DELAY,
             Self::Reverb => REVERB,
             Self::Limiter => LIMITER,
+            // Only the plugin itself knows them.
+            Self::Plugin => &[],
         }
     }
     pub fn param(self, name: &str) -> Option<&'static Param> {
@@ -148,7 +173,7 @@ impl Effect {
     pub(crate) fn new(id: Id, kind: EffectKind) -> Self {
         // Defaults are written out, so changing one later cannot change old projects.
         let values = kind.params().iter().map(|p| (p.name.into(), p.default)).collect();
-        Self { id, kind, on: true, values, key: None }
+        Self { id, kind, on: true, values, key: None, plugin: None }
     }
     pub fn get(&self, p: &Param) -> f32 {
         self.values.get(p.name).copied().unwrap_or(p.default).clamp(p.min, p.max)

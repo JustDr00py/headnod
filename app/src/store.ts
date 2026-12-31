@@ -12,11 +12,17 @@ export interface Synth {
 }
 /** `key` is the one that steps play. */
 export interface Instrument { path: string; name: string; key: number }
+/** A CLAP plugin, with the settings that were changed. */
+export interface Plugin { id: string; name: string; values: Record<string, number> }
+export interface PluginSetting { id: number; name: string; group: string; min: number; max: number; default: number; /** What it is unless changed. */ value: number; stepped: boolean; automatable: boolean }
+export interface PluginKind { id: string; name: string; vendor: string; version: string; instrument: boolean }
+/** Why a plugin is not playing. */
+export type Trouble = { state: 'opening' | 'missing' } | { state: 'failed'; why: string }
 export interface SampleRef { hash: string; name: string }
 /** How one sample of a channel plays. Tuning is in semitones, delay in seconds. */
 export interface Shape { gain: number; tune: number; delay: number; muted: boolean }
 /** `sample` played by `shape`, and `layers` along with it. */
-export interface Channel { instrument: Instrument | null; synth: Synth | null; id: number; name: string; sample: SampleRef | null; shape: Shape; layers: { sample: SampleRef; shape: Shape }[]; gain: number; pan: number; muted: boolean; timeline: boolean; track: number | null }
+export interface Channel { plugin?: Plugin; instrument: Instrument | null; synth: Synth | null; id: number; name: string; sample: SampleRef | null; shape: Shape; layers: { sample: SampleRef; shape: Shape }[]; gain: number; pan: number; muted: boolean; timeline: boolean; track: number | null }
 export interface Pattern { id: number; name: string; steps: number; notes: Record<string, Note[]> }
 export interface Audio { channel: number; seconds: number; offset: number; fit: number | null; takes?: TakeList }
 /** Takes of one loop, one after another in the sample. Each part lasts until the next. Times are seconds within a take. */
@@ -27,10 +33,11 @@ export type Target =
   | { type: 'trackGain' | 'trackPan'; track: number }
   | { type: 'effect'; effect: number; kind: string; name: string }
   | { type: 'trackSend'; track: number; to: number }
+  | { type: 'plugin'; owner: number; setting: number; name: string; min: number; max: number; default: number }
   | { type: 'synth'; channel: number; setting: Exclude<keyof Synth, 'wave'> }
 /** Holds exactly one of a pattern, audio or automation. */
 export interface Clip { id: number; lane: number; start: number; length: number; pattern?: number; audio?: Audio; automation?: { target: Target; points: Point[] } }
-export interface Effect { id: number; kind: string; on: boolean; values: Record<string, number>; key: number | null }
+export interface Effect { id: number; kind: string; on: boolean; values: Record<string, number>; key: number | null; plugin?: Plugin }
 export interface Param { name: string; label: string; min: number; max: number; log: boolean; default: number; unit: string; options: [number, string][] }
 export interface EffectSpec { kind: string; label: string; params: Param[] }
 /** A shared track holds effects that other tracks feed through their `sends`, by its id. */
@@ -38,7 +45,7 @@ export interface Track { shared: boolean; sends: Record<string, number>; effects
 export interface Project { name: string; tempo: number; swing: number; channels: Channel[]; patterns: Pattern[]; song: { lanes: { name: string; muted: boolean }[]; clips: Clip[] }; mixer: { effects: Effect[]; master_gain: number; tracks: Track[] } }
 export interface View {
   project: Project; pattern: number; song: boolean; focus: number | null; recording: boolean; /** Where the audio being recorded starts. */ taking: number | null; /** The part of a clip being recorded again. */ punch: [number, number] | null; /** The part of the song that repeats, in ticks. */ cycle: [number, number] | null; /** The open audio input; empty for the default one. */ input: string | null; /** The track the input is heard through, 0 for none, null if not heard. */ hear: number | null; metronome: boolean; tidy: boolean; keyboards: string[]; canUndo: boolean; canRedo: boolean; dirty: boolean
-  /** A missing output is the system's default one. */ sound: { output: string | null; buffer: number }; path: string | null; missing: string[]; audioError: string | null; warning: string | null; unsaved: number; revision: number
+  /** A missing output is the system's default one. */ sound: { output: string | null; buffer: number }; path: string | null; missing: string[]; /** Those that are not playing, by the channel or effect that uses them. */ plugins: Record<string, Trouble>; audioError: string | null; warning: string | null; unsaved: number; revision: number
 }
 export interface DeviceInfo { id: string; name: string }
 /** Work left by a crash. */
@@ -62,6 +69,10 @@ export type Command =
   | { type: 'addSynth'; name: string; synth: Synth }
   | { type: 'setSynth'; channel: number; synth: Synth }
   | { type: 'setInstrument'; channel: number; instrument: Instrument }
+  | { type: 'addPluginChannel'; id: string; name: string }
+  | { type: 'setPluginChannel'; channel: number; id: string; name: string }
+  | { type: 'addPluginEffect'; track: number | null; id: string; name: string }
+  | { type: 'setPluginValue'; owner: number; setting: number; value: number }
   | { type: 'removeChannel'; channel: number }
   /** Layer 0 is the channel's own sample. */
   | { type: 'setLayer'; channel: number; layer: number; shape: Shape }
@@ -127,8 +138,8 @@ export function togglePanel(name: keyof Panels) {
   useStore.setState({ panels })
 }
 
-export const useStore = create<{ /** The EQ whose graph is open. */ eq: number | null; /** Whether the Sound Library is open. */ library: boolean; /** A place that the sound browser should go to. */ goTo: string | null; view: View | null; error: string | null; typing: boolean; effects: EffectSpec[]; info: string | null; panels: Panels; /** Whose effects are showing. */ rack: number | 'master' | null; automate: { target: Target; x: number; y: number } | null }>(() => ({
-  eq: null, library: false, goTo: null, view: null, error: null, typing: false, effects: [], info: null, rack: null, automate: null, panels: { browser: (globalThis.innerWidth ?? 0) >= 1200, mixer: true, synth: true, layers: false, guide: false, ...saved() },
+export const useStore = create<{ /** The EQ whose graph is open. */ eq: number | null; /** The channel or effect whose plugin settings are open. */ plugin: number | null; /** What is on this computer. */ plugins: PluginKind[]; /** Whether the Sound Library is open. */ library: boolean; /** A place that the sound browser should go to. */ goTo: string | null; view: View | null; error: string | null; typing: boolean; effects: EffectSpec[]; info: string | null; panels: Panels; /** Whose effects are showing. */ rack: number | 'master' | null; automate: { target: Target; x: number; y: number } | null }>(() => ({
+  eq: null, plugin: null, plugins: [], library: false, goTo: null, view: null, error: null, typing: false, effects: [], info: null, rack: null, automate: null, panels: { browser: (globalThis.innerWidth ?? 0) >= 1200, mixer: true, synth: true, layers: false, guide: false, ...saved() },
 }))
 
 /** Shows a place in the sound browser, opening it if it is hidden. */

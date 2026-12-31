@@ -1,30 +1,32 @@
 import { Automatable } from './Automatable'
 import { EqButton } from './EqPanel'
 import { feeds, paramText, percent } from './controls'
+import { PluginButton } from './PluginPanel'
 import { type Effect, edit, type Project, useStore } from './store'
 import { Icon, Knob, Menu } from './ui'
 
 function Unit({ project, effect, first, last, own }: { project: Project; effect: Effect; first: boolean; last: boolean; own: number | null }) {
   const spec = useStore((s) => s.effects.find((e) => e.kind === effect.kind))
-  if (!spec) return null
+  if (!spec && !effect.plugin) return null
   const { id } = effect
+  const label = effect.plugin?.name ?? spec!.label
   const set = (name: string, value: number, gesture = false) => edit({ type: 'setEffect', effect: id, name, value }, gesture)
   return (
-    <div className={effect.on ? 'unit' : 'unit off'} role="group" aria-label={spec.label}>
+    <div className={effect.on ? 'unit' : 'unit off'} role="group" aria-label={label}>
       <header>
-        <button className="lamp" aria-pressed={effect.on} aria-label={`${effect.on ? 'Bypass' : 'Turn on'} ${spec.label}`} title={effect.on ? 'Bypass' : 'Turn on'}
+        <button className="lamp" aria-pressed={effect.on} aria-label={`${effect.on ? 'Bypass' : 'Turn on'} ${label}`} title={effect.on ? 'Bypass' : 'Turn on'}
           onClick={() => edit({ type: 'setEffectOn', effect: id, on: !effect.on })} />
-        <strong>{spec.label}</strong>
-        <button className="quiet" disabled={first} aria-label={`Move ${spec.label} earlier`} title="Move earlier" onClick={() => edit({ type: 'moveEffect', effect: id, later: false })}>‹</button>
-        <button className="quiet" disabled={last} aria-label={`Move ${spec.label} later`} title="Move later" onClick={() => edit({ type: 'moveEffect', effect: id, later: true })}>›</button>
-        <button className="quiet" aria-label={`Remove ${spec.label}`} title="Remove" onClick={() => edit({ type: 'removeEffect', effect: id })}>×</button>
+        <strong>{label}</strong>
+        <button className="quiet" disabled={first} aria-label={`Move ${label} earlier`} title="Move earlier" onClick={() => edit({ type: 'moveEffect', effect: id, later: false })}>‹</button>
+        <button className="quiet" disabled={last} aria-label={`Move ${label} later`} title="Move later" onClick={() => edit({ type: 'moveEffect', effect: id, later: true })}>›</button>
+        <button className="quiet" aria-label={`Remove ${label}`} title="Remove" onClick={() => edit({ type: 'removeEffect', effect: id })}>×</button>
       </header>
-      {effect.kind === 'eq' ? <EqButton effect={effect} /> : <div className="knobs">
-        {spec.params.map((p) => {
+      {effect.plugin ? <PluginButton owner={id} plugin={effect.plugin} /> : effect.kind === 'eq' ? <EqButton effect={effect} /> : <div className="knobs">
+        {spec!.params.map((p) => {
           const value = effect.values[p.name] ?? p.default
           return p.options.length ? (
             <label key={p.name}>{p.label}
-              <select aria-label={`${spec.label} ${p.label}`} value={value} onChange={(e) => set(p.name, Number(e.target.value))}>
+              <select aria-label={`${label} ${p.label}`} value={value} onChange={(e) => set(p.name, Number(e.target.value))}>
                 {p.options.map(([v, name]) => <option key={v} value={v}>{name}</option>)}
               </select>
             </label>
@@ -73,12 +75,14 @@ function Sends({ project, track, shared }: { project: Project; track: number; sh
 export function Rack({ project, track, onClose }: { project: Project; track: number | null; onClose: () => void }) {
   const specs = useStore((s) => s.effects)
   const owner = project.mixer.tracks.find((t) => t.id === track)
+  const plugins = useStore((s) => s.plugins).filter((p) => !p.instrument)
   const chain = owner?.effects ?? project.mixer.effects
   return (
     <section className="rack" aria-label={`${owner?.name ?? 'Master'} effects`}>
       <div className="title">
         <strong>{owner?.name ?? 'Master'}</strong>
-        <Menu label="Add effect" up content={specs.map((s) => ({ name: s.label, run: () => edit({ type: 'addEffect', track, kind: s.kind }) }))}><Icon name="plus" />Effect</Menu>
+        <Menu label="Add effect" up content={[...specs.map((s) => ({ name: s.label, run: () => edit({ type: 'addEffect', track, kind: s.kind }) })),
+          ...plugins.map((p) => ({ name: `${p.name} (plugin)`, run: () => edit({ type: 'addPluginEffect', track, id: p.id, name: p.name }) }))]}><Icon name="plus" />Effect</Menu>
         {owner?.shared && <button className="quiet" title="Remove this shared effect" onClick={() => edit({ type: 'removeShared', track: owner.id })}>Remove</button>}
         <button className="quiet" onClick={onClose}>Close</button>
       </div>

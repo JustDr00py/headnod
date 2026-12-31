@@ -1,7 +1,7 @@
 """Drives the real app through WebKitWebDriver: painting, velocity, undo, playback, patterns, crash recovery.
 
-Usage: python3 -I app/e2e/smoke.py [steps.png] [roll.png] [synth.png] [song.png] [audio.png] [effects.png] [recover.png] [versions.png] [palette.png] [shared.png] [record.png] [takes.png] [hear.png] [sound.png] [drop.png] [layer.png] [layers.png] [instrument.png] [library.png] [shelf.png] [kit.png]
-(build the app first, and the cli package for its demo project; plays silently)
+Usage: python3 -I app/e2e/smoke.py [steps.png] [roll.png] [synth.png] [song.png] [audio.png] [effects.png] [recover.png] [versions.png] [palette.png] [shared.png] [record.png] [takes.png] [hear.png] [sound.png] [drop.png] [layer.png] [layers.png] [instrument.png] [library.png] [shelf.png] [kit.png] [eq.png] [punch.png] [part.png] [font.png] [guide.png] [plugins.png]
+(build the app first, the cli package for its demo project, and the example test_plugin of the plugins package; plays silently)
 """
 import base64, json, math, os, signal, struct, subprocess, shutil, sys, tempfile, time, urllib.request, wave
 from pathlib import Path
@@ -22,7 +22,12 @@ voice_module = subprocess.run(["pactl", "load-module", "module-null-sink", "medi
 # The app's own settings send its sound there. This has to be written before it starts.
 Path(data, "sound.json").write_text(json.dumps({"output": f"pipewire:{sink}", "buffer": 256}))
 players = []
-driver = subprocess.Popen(["WebKitWebDriver", f"--port={PORT}"], env={**os.environ, "HEADNOD_DATA": data, "TAURI_AUTOMATION": "true", "TAURI_WEBVIEW_AUTOMATION": "true"})
+# The only plugins that the app can see, one of them broken.
+clap = Path(data, "clap")
+clap.mkdir()
+shutil.copy(ROOT / "target/release/examples/libtest_plugin.so", clap / "Test.clap")
+(clap / "Broken.clap").write_text("not a plugin")
+driver = subprocess.Popen(["WebKitWebDriver", f"--port={PORT}"], env={**os.environ, "HEADNOD_DATA": data, "CLAP_PATH": str(clap), "TAURI_AUTOMATION": "true", "TAURI_WEBVIEW_AUTOMATION": "true"})
 session = None
 folder = None
 
@@ -853,6 +858,84 @@ try:
     press(chr(0xE031))
     time.sleep(0.3)
     check("F1 closes it again, and Sounds is back", js("return ['.guide','.browser'].map((s)=>!!document.querySelector(s))"), [False, True])
+    # Plugins.
+    def until(what, wanted=True):
+        """Waits for something that happens on its own, up to ten seconds."""
+        for _ in range(100):
+            got = what()
+            if got == wanted:
+                break
+            time.sleep(0.1)
+        return got
+    hosts = lambda: len(subprocess.run(["pgrep", "-f", f"{Path(BINARY).name} --host-plugin"], capture_output=True, text=True).stdout.split())
+    troubles = lambda: {k: v["state"] for k, v in invoke("view")["plugins"].items()}
+    words_in = lambda s: js("return document.querySelector(arguments[0])?.textContent??''", s)
+    before, unplugged = hosts(), song()
+    click("Plugins")
+    check("plugins are listed by what they do", until(lambda: js("return [...document.querySelectorAll('.plugins ul')].map((u)=>[...u.querySelectorAll('li span')].map((s)=>s.firstChild.textContent))"), [["Test tone"], ["Test trouble", "Test volume"]]),
+          [["Test tone"], ["Test trouble", "Test volume"]])
+    check("a broken one is named", "Broken.clap" in words_in(".plugins .problem"), True)
+    click("Add Test tone")
+    tone = song()["channels"][-1]
+    check("a plugin plays its own row", [tone["name"], tone["plugin"]["id"], until(troubles, {}), hosts() - before], ["Test tone", "test.tone", {}, 1])
+    invoke("edit", {"command": {"type": "setNotes", "pattern": 1, "channel": tone["id"], "notes": [{"start": 0, "length": 3840, "pitch": 57, "velocity": 0.5}]}, "gesture": False})
+    place = next(i for i, t in enumerate(song()["mixer"]["tracks"]) if t["id"] == tone["track"])
+    def loudness():
+        """The track's level from now on."""
+        invoke("transport")
+        time.sleep(0.4)
+        return invoke("transport")["tracks"][place]
+    invoke("set_song", {"song": False})
+    invoke("play")
+    time.sleep(0.5)
+    loud = loudness()
+    check("it can be heard", loud > 0.1, True)
+    check("and is selected", words_in(".instrument strong"), "Test tone")
+    click("Add Test volume to Test tone")
+    check("effects go to the sound being worked on", [e["plugin"]["name"] for e in song()["mixer"]["tracks"][place]["effects"]], ["Test volume"])
+    until(troubles, {})
+    js("document.querySelector('.unit .pluginButton button').click()")
+    check("its settings open", until(lambda: words_in(".plugged .knobs"), "OtherLevel"), "OtherLevel")
+    x, y = js("const r=document.querySelector('.plugged .knob[aria-label=Level]').getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]")
+    mouse([go(x, y), press_, go(x, y + 60), go(x, y + 170), lift])
+    check("a knob changes what is heard", [list(song()["mixer"]["tracks"][place]["effects"][0]["plugin"]["values"].values()), until(lambda: loudness() < 0.001)], [[0], True])
+    check("the plugin's own words show", until(lambda: "0%" in js("return document.querySelector('.plugged .knob[aria-label=Level]').title")), True)
+    if len(sys.argv) > 27:
+        Path(sys.argv[27]).write_bytes(base64.b64decode(call("GET", f"/session/{session}/screenshot")))
+    check("the settings cover nothing else", js("const p=document.querySelector('.plugged').getBoundingClientRect(),m=document.querySelector('main').getBoundingClientRect();return [p.left>=m.left,p.right<=m.right+1,p.bottom<=m.bottom+1]"), [True] * 3)
+    click("Undo")
+    check("undo is heard as well", until(lambda: abs(loudness() - loud) < 0.02), True)
+    js("document.querySelector('.plugged .knob[aria-label=Level]').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:400,clientY:300}))")
+    time.sleep(0.3)
+    click("Automate Test tone level")
+    check("its settings can be automated", song()["song"]["clips"][-1]["automation"]["target"]["type"], "plugin")
+    click("Undo")
+    click("Beat")
+    invoke("play")
+    press("\ue00c")
+    check("Escape closes the settings", js("return !!document.querySelector('.plugged')"), False)
+    click("Add Test trouble to Test tone")
+    trouble = song()["mixer"]["tracks"][place]["effects"][-1]["id"]
+    until(troubles, {})
+    js("[...document.querySelectorAll('.unit .pluginButton button')].at(-1).click()")
+    until(lambda: js("return !!document.querySelector('.plugged select')"))
+    js("const s=document.querySelector('.plugged select');s.value='1';s.dispatchEvent(new Event('change',{bubbles:true}))")
+    check("a crash is told", until(lambda: "Test trouble" in words_in(".error")), True)
+    check("only that plugin stops", [troubles(), until(lambda: abs(loudness() - loud) < 0.02), invoke("transport")["playing"]], [{str(trouble): "failed"}, True, True])
+    click("Undo")
+    click("Open again")
+    check("it can be opened again", [until(troubles, {}), js("return document.querySelectorAll('.error').length")], [{}, 0])
+    invoke("stop")
+    check("each plugin has its own process", hosts() - before, 3)
+    js("document.querySelector('[aria-label=\"Remove Test tone\"]').click()")
+    check("they end when they are not needed", until(lambda: hosts() - before, 0), 0)
+    for _ in range(12):
+        if song() == unplugged:
+            break
+        click("Undo")
+    check("all of it can be undone", [song() == unplugged, until(lambda: hosts() - before, 0)], [True, 0])
+    click("Library")
+
     # The Sound Library. This downloads 9 MB from GitHub, and the start of something bigger.
     packs = lambda: {p["id"]: p for p in invoke("library")}
     row = lambda pack, script: js(f"const r=document.querySelector(`[data-pack=\"{pack}\"]`);{script}")
@@ -1040,6 +1123,10 @@ finally:
     subprocess.run(["pactl", "unload-module", module])
     for m in [voice_module, *extra]:
         subprocess.run(["pactl", "unload-module", m])
+    time.sleep(1)
+    left = subprocess.run(["pgrep", "-f", f"{Path(BINARY).name} --host-plugin"], capture_output=True, text=True).stdout.split()
+    print("ok   no plugin is left running" if not left else f"FAIL plugins are left running: {left}")
+    check.failed |= bool(left)
     if folder:
         shutil.rmtree(folder)
     shutil.rmtree(data, ignore_errors=True)

@@ -16,12 +16,13 @@ A choice of sound output and buffer size.
 Dropping WAV files on the beat, from the browser or a file manager, to replace, layer or add sounds.
 A built-in kit of recorded drums, free to use in anything.
 A Sound Library of free drums, basses, keys, strings and winds, downloaded only when you ask, checked, and easy to remove.
+CLAP plugins, as instruments and effects, each in a process of its own so that a crash cannot take the song with it.
 SFZ instruments and SoundFonts (SF2 and SF3), and FLAC, OGG, MP3 and AIFF files as well as WAV.
 Layers: up to six sounds on one row, each with its own level, tuning and start time.
 An AppImage, which runs on most Linux systems without installing anything.
 A Flatpak, with sound, recording and MIDI keyboards working inside its sandbox.
 A guide inside the app, beside the editors, that can be searched. Press F1.
-**Next:** CLAP plugins.
+**Next:** windows for plugins, and making up for the delay that some of them add.
 
 ## Build and run
 

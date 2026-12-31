@@ -1,4 +1,4 @@
-use engine::{Plan, Scene, device, render_offline};
+use engine::{Plan, Rack, Scene, device, render_offline};
 use project::Bank;
 use std::error::Error;
 use std::path::Path;
@@ -10,12 +10,56 @@ const USAGE: &str = "usage:
   cli render <project-folder> <out.wav> render the song, or the first pattern four times
   cli check-instrument <file.sfz> [out.wav] load an instrument, and play each of its keys
   cli check-soundfont <file.sf2>           load every instrument in a SoundFont
+  cli check-plugins <folder>            find the CLAP plugins in a folder, and play each of them
   cli library <folder> <pack>...        download packs of the Sound Library into a folder
   cli check-audio [seconds] [buffer] [output] list outputs, and silently test playback
   cli check-recording <input> [seconds] measure how well a recording of the output lines up
   cli check-delay <input> <buffer> [output] play an input back for five seconds";
 
+/// Plays a second of a low note through a plugin, as it is and with its settings moved.
+fn check_plugin(program: &Path, found: &std::sync::Arc<plugins::Catalogue>, d: &plugins::Description) -> Result<String, Box<dyn Error>> {
+    use model::{Command, Note, STEP};
+    let mut p = model::Project::default();
+    let (id, name) = (d.id.clone(), d.name.clone());
+    p.apply(&if d.instrument { Command::AddPluginChannel { id: id.clone(), name: name.clone() } } else { Command::AddSynth { name: "Synth".into(), synth: Default::default() } })?;
+    let (channel, track) = (p.channels[0].id, p.channels[0].track);
+    p.apply(&Command::SetNotes { pattern: 1, channel, notes: vec![Note { start: 0, length: 8 * STEP, pitch: 48, velocity: 0.8 }] })?;
+    let render = |p: &model::Project| -> Result<(Vec<dsp::Frame>, Rack), Box<dyn Error>> {
+        let rack = Rack::for_export(program.into(), found.clone(), p, 48_000)?;
+        let plan = Plan::compile(p, Scene::Pattern(1), |_: &str| None).ok_or("no pattern")?.with_plugins(p, &rack);
+        let frames = render_offline(plan, 48_000, 1);
+        if rack.failed() { Err("it stopped working while it played".into()) } else { Ok((frames, rack)) }
+    };
+    let plain = if d.instrument { vec![] } else { render(&p)?.0 };
+    if !d.instrument {
+        p.apply(&Command::AddPluginEffect { track, id, name })?;
+    }
+    let owner = p.plugins().next().ok_or("no plugin")?.0;
+    let started = std::time::Instant::now();
+    let (before, rack) = render(&p)?;
+    let took = started.elapsed().as_secs_f32();
+    let (settings, delay) = {
+        let plugin = rack.plugin(owner).ok_or("not running")?;
+        let plugin = plugin.lock().map_err(|e| e.to_string())?;
+        (plugin.info.settings.clone(), plugin.latency())
+    };
+    for s in settings.iter().filter(|s| s.automatable) {
+        p.apply(&Command::SetPluginValue { owner, setting: s.id, value: s.clean(s.value + (s.max - s.value) * 0.4) })?;
+    }
+    let (after, rack) = render(&p)?;
+    // It has to have the values it was given, apart from rounding.
+    let plugin = rack.plugin(owner).ok_or("not running")?;
+    let wanted = p.plugin(owner).ok_or("no plugin")?;
+    let now = plugin.lock().map_err(|e| e.to_string())?.settings(&wanted.values.keys().copied().collect::<Vec<_>>())?;
+    let kept = now.iter().filter(|s| wanted.values.get(&s.id).is_some_and(|v| (v - s.value).abs() <= (s.max - s.min) * 0.02)).count();
+    let peak = |x: &[dsp::Frame]| x.as_flattened().iter().fold(0.0f32, |m, x| m.max(x.abs()));
+    let same = |a: &[dsp::Frame], b: &[dsp::Frame]| a.iter().zip(b).all(|(a, b)| a == b);
+    Ok(format!("{} settings, {delay} frames late, level {:.2} then {:.2}, changes the sound: {}, settings heard: {}, kept {kept} of {}, {took:.1} s for {:.1} s",
+        settings.len(), peak(&before), peak(&after), !same(&plain, &before) || d.instrument, !same(&before, &after), wanted.values.len(), before.len() as f32 / 48_000.0))
+}
+
 fn main() -> Result<(), Box<dyn Error>> {
+    plugins::host_if_asked();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let mut bank = Bank::default();
@@ -35,10 +79,29 @@ fn main() -> Result<(), Box<dyn Error>> {
             let first = p.patterns.first().ok_or("no pattern")?.id;
             let (scene, loops) = if p.song.clips.is_empty() { (Scene::Pattern(first), 4) } else { (Scene::Song, 1) };
             let plan = Plan::compile(&p, scene, &bank).ok_or("no pattern")?;
-            let frames = render_offline(plan, 48_000, loops);
+            let program = std::env::current_exe()?;
+            let found = if p.plugins().next().is_some() { plugins::Catalogue::default().update(&program, &plugins::folders(), false) } else { Default::default() };
+            let rack = Rack::for_export(program, found.into(), &p, 48_000)?;
+            let frames = render_offline(plan.with_plugins(&p, &rack), 48_000, loops);
+            if rack.failed() {
+                return Err("a plugin stopped working".into());
+            }
             let peak = frames.as_flattened().iter().fold(0.0f32, |m, x| m.max(x.abs()));
             println!("{:.2} s, peak {:.1} dBFS", frames.len() as f32 / 48_000.0, 20.0 * peak.log10());
             project::write_wav(Path::new(out), &dsp::Sample { rate: 48_000, frames })?;
+        }
+        ["check-plugins", folder] => {
+            let program = std::env::current_exe()?;
+            let found = std::sync::Arc::new(plugins::Catalogue::default().update(&program, &[folder.into()], false));
+            for f in found.files.iter().filter(|f| f.problem.is_some()) {
+                println!("{}: FAILED {}", f.path.display(), f.problem.as_deref().unwrap_or_default());
+            }
+            for (_, d) in found.plugins() {
+                match check_plugin(&program, &found, d) {
+                    Ok(report) => println!("{} ({}): {report}", d.name, d.id),
+                    Err(e) => println!("{} ({}): FAILED {e}", d.name, d.id),
+                }
+            }
         }
         ["library", folder, ref ids @ ..] => {
             let library = library::Library::new(folder.into());

@@ -8,5 +8,6 @@ license.workspace = true
 model.workspace = true
 dsp.workspace = true
 engine.workspace = true
+plugins.workspace = true
 project.workspace = true
 library.workspace = true

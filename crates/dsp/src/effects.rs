@@ -27,6 +27,8 @@ pub struct Context<'a> {
 pub struct EffectUnit(State);
 
 enum State {
+    /// Leaves the sound alone. The engine runs plugins itself.
+    Nothing,
     Eq(Box<Eq>),
     Filter([[f32; 2]; 2]),
     Compressor { reduction: f32 },
@@ -96,6 +98,7 @@ impl EffectUnit {
                 low: [0.0; 2],
             })),
             EffectKind::Limiter => State::Limiter { gain: 1.0 },
+            EffectKind::Plugin => State::Nothing,
         })
     }
 
@@ -103,6 +106,7 @@ impl EffectUnit {
     pub fn process(&mut self, buffer: &mut [Frame], p: &[f32; model::MAX_PARAMS], c: &Context) {
         let rate = c.rate;
         match &mut self.0 {
+            State::Nothing => {}
             State::Eq(eq) => eq.process(buffer, p, rate, c.listen),
             State::Filter(memory) => {
                 let g = (PI * p[1].min(rate * 0.45) / rate).tan();

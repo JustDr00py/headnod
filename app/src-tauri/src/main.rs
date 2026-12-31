@@ -10,8 +10,10 @@ use model::{Command, EffectKind, Id, Param};
 use project::{Recovery, Version};
 use serde::Serialize;
 use session::{Found, Session, Sound, View};
+use plugins::{Catalogue, Description, Setting};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
@@ -260,7 +262,7 @@ fn transport(s: Shared) -> Option<Transport> {
         song: s.song,
         peaks: c.status.take_peaks(),
         tracks: c.status.take_track_peaks(s.history.project().mixer.tracks.len()),
-        dropouts: o.health.xruns.load(std::sync::atomic::Ordering::Relaxed),
+        dropouts: o.health.xruns.load(std::sync::atomic::Ordering::Relaxed) + s.late_plugins(),
         input: s.input.as_ref().map(|(_, i)| i.take_peaks()),
         input_failed: s.input.as_ref().is_some_and(|(_, i)| i.failed()),
         delay: c.status.delay().map(|d| d * 1e3),
@@ -580,6 +582,88 @@ fn spectrum(s: Shared, effect: Option<Id>, band: Option<usize>, other: Option<Id
     lock(&s).spectra(effect.map(|effect| engine::Watch { effect, band, other }))
 }
 
+/// Which plugins there are, and where that is kept between runs. Empty in benchmarks.
+struct Plugins {
+    file: Option<PathBuf>,
+    looking: Mutex<()>,
+}
+
+/// Looks for plugins and tells the session and the interface. `again` also tries the ones that failed.
+fn look_for_plugins(app: &AppHandle, again: bool) -> Reply<()> {
+    let state: State<Plugins> = app.state();
+    let Some(file) = &state.file else { return Ok(()) };
+    // One search at a time, each starting from what the last one found.
+    let _looking = state.looking.lock().unwrap_or_else(|e| e.into_inner());
+    let known: Catalogue = std::fs::read(file).ok().and_then(|t| serde_json::from_slice(&t).ok()).unwrap_or_default();
+    let found = known.update(&std::env::current_exe().map_err(text)?, &plugins::folders(), again);
+    if found != known {
+        // Without the file it only takes longer next time.
+        if let Err(e) = serde_json::to_vec(&found).map_err(text).and_then(|t| std::fs::write(file, t).map_err(text)) {
+            eprintln!("the list of plugins was not kept: {e}");
+        }
+    }
+    lock(&app.state()).found_plugins(Arc::new(found));
+    app.emit("changed", ()).map_err(text)?;
+    app.emit("plugins", ()).map_err(text)
+}
+
+#[derive(Serialize)]
+struct PluginList {
+    found: Vec<Description>,
+    /// Files that could not be used, and why.
+    problems: Vec<(PathBuf, String)>,
+    folders: Vec<PathBuf>,
+}
+
+#[tauri::command]
+fn plugins(s: Shared) -> PluginList {
+    let c = lock(&s).rack.catalogue();
+    let mut found: Vec<_> = c.plugins().map(|(_, d)| d.clone()).collect();
+    found.sort_by_key(|d| d.name.to_lowercase());
+    let problems = c.files.iter().filter_map(|f| Some((f.path.clone(), f.problem.clone()?))).collect();
+    PluginList { found, problems, folders: plugins::folders() }
+}
+
+#[tauri::command]
+async fn find_plugins(app: AppHandle) -> Reply<()> {
+    look_for_plugins(&app, true)
+}
+
+#[derive(Serialize)]
+struct PluginInfo {
+    settings: Vec<Setting>,
+    /// Milliseconds that it delays sound by.
+    delay: f64,
+}
+
+/// What a running plugin says about itself, or nothing if it is not running.
+#[tauri::command]
+async fn plugin_info(s: Shared<'_>, owner: Id, read: Vec<u32>) -> Reply<Option<PluginInfo>> {
+    let (plugin, rate) = {
+        let s = lock(&s);
+        (s.rack.plugin(owner), s.rate())
+    };
+    let Some(plugin) = plugin else { return Ok(None) };
+    let mut plugin = plugin.lock().unwrap_or_else(|e| e.into_inner());
+    // As they are now, because one setting may change the names and values of others.
+    let settings = plugin.settings(&read).map_err(|e| e.to_string())?;
+    Ok(Some(PluginInfo { settings, delay: plugin.latency() as f64 / rate as f64 * 1e3 }))
+}
+
+/// How a plugin writes some values of its settings.
+#[tauri::command]
+async fn plugin_text(s: Shared<'_>, owner: Id, values: Vec<(u32, f64)>) -> Reply<Vec<String>> {
+    // Not while the session is locked, because the plugin may take long to answer.
+    let Some(plugin) = lock(&s).rack.plugin(owner) else { return Ok(vec![]) };
+    let mut plugin = plugin.lock().unwrap_or_else(|e| e.into_inner());
+    values.into_iter().map(|(id, value)| plugin.text(id, value).map_err(text)).collect()
+}
+
+#[tauri::command]
+fn restart_plugin(s: Shared, owner: Id) -> Reply<View> {
+    lock(&s).restart_plugin(owner)
+}
+
 /// Asks where to save, then renders. Returns nothing if the user cancels.
 #[tauri::command]
 async fn export(app: AppHandle, s: Shared<'_>, stems: bool) -> Reply<Option<export::Report>> {
@@ -753,6 +837,8 @@ fn bench_done(app: AppHandle, s: Shared, report: String) {
 }
 
 fn main() {
+    // Plugins run in processes of their own, which are this program started again.
+    plugins::host_if_asked();
     // `--bench` scrolls 5,000 notes while audio plays silently, prints timings and exits.
     // `--bench-empty` does the same with nothing to draw. `--demo` opens the demo beat, and a
     // folder name opens that project.
@@ -770,12 +856,13 @@ fn main() {
             let window_data = data.as_ref().map(|d| d.join("window"));
             let sound_file = data.as_ref().map(|d| d.join("sound.json"));
             let library = data.as_ref().map(|d| d.join("library"));
+            app.manage(Plugins { file: data.as_ref().map(|d| d.join("plugins.json")), looking: Mutex::default() });
             // Before a project is opened, because it may need instruments from there.
             if let Some(folder) = &library {
                 project::set_library(folder.clone());
             }
             app.manage(Shelf { library: library.map(Library::new), jobs: Mutex::default(), failed: Mutex::default() });
-            let mut session = Session::new(bench, bench || demo, sound_file.as_deref().map(Sound::load).unwrap_or_default())?;
+            let (mut session, arrivals) = Session::new(bench, bench || demo, sound_file.as_deref().map(Sound::load).unwrap_or_default())?;
             if let Some(path) = std::env::args_os().skip(1).find(|a| !a.to_string_lossy().starts_with('-')) {
                 session.open_first(path.into());
             }
@@ -796,6 +883,22 @@ fn main() {
             std::thread::spawn(move || {
                 while autosave(&saver) {
                     std::thread::sleep(AUTOSAVE);
+                }
+            });
+            let (keeper, finder) = (app.handle().clone(), app.handle().clone());
+            std::thread::spawn(move || loop {
+                let changed = match arrivals.recv_timeout(Duration::from_secs(1)) {
+                    Ok(a) => lock(&keeper.state()).plugin_arrived(a),
+                    Err(RecvTimeoutError::Timeout) => lock(&keeper.state()).watch_plugins(),
+                    Err(RecvTimeoutError::Disconnected) => return,
+                };
+                if changed {
+                    let _ = keeper.emit("changed", ());
+                }
+            });
+            std::thread::spawn(move || {
+                if let Err(e) = look_for_plugins(&finder, false) {
+                    eprintln!("plugins were not found: {e}");
                 }
             });
             let page = if empty { "index.html#bench-empty" } else if bench { "index.html#bench" } else { "index.html" };
@@ -843,7 +946,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             view, edit, end_gesture, undo, redo, select_pattern, play, stop, set_song, edit_pattern, seek, record, inputs, outputs, set_sound, set_input, set_hear, set_side, record_audio, punch_in, set_loop, set_metronome, set_tidy, focus_channel,
             release_keys, key, transport, preview_channel, browse, library, install_pack, cancel_pack, remove_pack,
-            pick_sample_folder, preview_file, add_file, replace_sound, instrument_info, add_layer, add_audio, waveform, effects, eq_curve, spectrum, export, new_project, open_project, save_project, versions, save_version, restore_version,
+            pick_sample_folder, preview_file, add_file, replace_sound, instrument_info, add_layer, add_audio, waveform, effects, eq_curve, spectrum, plugins, find_plugins, plugin_info, plugin_text, restart_plugin, export, new_project, open_project, save_project, versions, save_version, restore_version,
             unsaved, recover, forget_unsaved, bench_done
         ])
         .run(tauri::generate_context!());

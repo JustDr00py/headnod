@@ -321,7 +321,7 @@ fn old_eqs_sound_the_same() {
     let v = &new.mixer.effects[0].values;
     let get = |n: &str| v[n];
     assert_eq!([get("gain1"), get("freq1"), get("gain2"), get("freq2"), get("gain3"), get("freq3")], [6.0, 200.0, -3.0, 1500.0, 0.0, 7000.0]);
-    assert_eq!((v.len(), new.format_version), (48, 2));
+    assert_eq!((v.len(), new.format_version), (48, 3));
     for (clip, name, ends) in [(0, "gain2", [-18.0, 18.0]), (1, "freq1", [40.0, 400.0])] {
         let model::Content::Automation(a) = &new.song.clips[clip].content else { panic!() };
         assert_eq!(a.target, target(name));

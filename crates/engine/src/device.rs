@@ -129,7 +129,7 @@ pub fn open(id: Option<&str>, buffer: u32, volume: f32) -> Result<(Controller, O
             std::thread::sleep(Duration::from_millis(10));
             let id = thread.load(Relaxed);
             if id != 0 {
-                h.low_priority.store(priority::raise(id).is_err(), Relaxed);
+                h.low_priority.store(priority::raise(std::process::id() as u64, id).is_err(), Relaxed);
                 return;
             }
         }
@@ -196,7 +196,7 @@ mod route {
 /// This asks for a high nice level, not real-time scheduling. PipeWire's ALSA layer can hold a
 /// thread up, and a real-time thread that overruns its limit gets the whole process killed.
 #[cfg(target_os = "linux")]
-mod priority {
+pub(crate) mod priority {
     use std::time::Duration;
 
     const NICE: i32 = -15;
@@ -206,27 +206,27 @@ mod priority {
         unsafe { libc::gettid() as u64 }
     }
 
-    pub fn raise(thread: u64) -> Result<(), dbus::Error> {
+    /// The thread may belong to another process of the same user.
+    pub fn raise(process: u64, thread: u64) -> Result<(), dbus::Error> {
         // A sandbox numbers threads differently, so there the desktop has to pass the request on.
         if std::path::Path::new("/.flatpak-info").exists() {
             let bus = dbus::blocking::Connection::new_session()?;
             let portal = bus.with_proxy("org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop", Duration::from_secs(2));
-            let process = std::process::id() as u64;
             return portal.method_call("org.freedesktop.portal.Realtime", "MakeThreadHighPriorityWithPID", (process, thread, NICE));
         }
         let bus = dbus::blocking::Connection::new_system()?;
         let name = "org.freedesktop.RealtimeKit1";
         let kit = bus.with_proxy(name, "/org/freedesktop/RealtimeKit1", Duration::from_secs(2));
-        kit.method_call(name, "MakeThreadHighPriority", (thread, NICE))
+        kit.method_call(name, "MakeThreadHighPriorityWithPID", (process, thread, NICE))
     }
 }
 
 #[cfg(not(target_os = "linux"))]
-mod priority {
+pub(crate) mod priority {
     pub fn current_thread() -> u64 {
         1
     }
-    pub fn raise(_: u64) -> Result<(), ()> {
+    pub fn raise(_: u64, _: u64) -> Result<(), ()> {
         Err(())
     }
 }

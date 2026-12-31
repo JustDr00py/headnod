@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 model.workspace = true
 dsp.workspace = true
+plugins.workspace = true
 serde.workspace = true
 cpal = { version = "0.18", features = ["pulseaudio"] }
 rtrb = "0.4"
@@ -20,3 +21,8 @@ libc = "0.2"
 
 [dev-dependencies]
 assert_no_alloc = "1"
+
+# Has to be able to run plugins itself, so it has its own `main`.
+[[test]]
+name = "plugins"
+harness = false

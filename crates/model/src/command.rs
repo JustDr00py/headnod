@@ -1,4 +1,4 @@
-use crate::effect::{Effect, EffectKind};
+use crate::effect::{Effect, EffectKind, Plugin};
 use crate::project::*;
 use crate::song::{Audio, Automation, Clip, Content, Part, Point, Takes, Target};
 use crate::synth::Synth;
@@ -28,6 +28,14 @@ pub enum Command {
     AddInstrument { instrument: Instrument },
     /// Changes what a channel plays to an instrument, or which key its steps play.
     SetInstrument { channel: Id, instrument: Instrument },
+    /// Adds a channel that a plugin plays.
+    AddPluginChannel { id: String, name: String },
+    /// Changes what a channel plays to a plugin.
+    SetPluginChannel { channel: Id, id: String, name: String },
+    /// Adds a plugin to the end of a track's chain, or to master.
+    AddPluginEffect { track: Option<Id>, id: String, name: String },
+    /// Changes a setting of the plugin that a channel or effect uses.
+    SetPluginValue { owner: Id, setting: u32, value: f64 },
     /// Stacks another sample on a channel.
     AddLayer { channel: Id, sample: SampleRef },
     /// Layer 0 is the channel's own sample.
@@ -129,6 +137,13 @@ impl Project {
     fn effect_mut(&mut self, id: Id) -> Result<&mut Effect, EditError> {
         self.chains_mut().flatten().find(|e| e.id == id).ok_or(EditError::Missing("effect", id))
     }
+    fn plugin_mut(&mut self, owner: Id) -> Result<&mut Plugin, EditError> {
+        // Asked for twice, because a loan that may be returned lasts for the whole function.
+        if self.channels.iter().any(|c| c.id == owner) {
+            return self.channel_mut(owner)?.plugin.as_mut().ok_or(EditError::Missing("plugin", owner));
+        }
+        self.effect_mut(owner)?.plugin.as_mut().ok_or(EditError::Missing("plugin", owner))
+    }
     fn new_id(&mut self) -> Id {
         self.next_id += 1;
         self.next_id - 1
@@ -155,7 +170,7 @@ impl Project {
         let (id, track) = (self.new_id(), self.new_id());
         self.mixer.tracks.push(Track { id: track, name: name.into(), gain: 1.0, pan: 0.0, muted: false, solo: false, ..Track::default() });
         self.channels.push(Channel {
-            id, name: name.into(), sample, shape: Shape::default(), layers: vec![], synth, instrument: None, gain: CHANNEL_GAIN, pan: 0.0, muted: false, timeline: false, track: Some(track),
+            id, name: name.into(), sample, shape: Shape::default(), layers: vec![], synth, instrument: None, plugin: None, gain: CHANNEL_GAIN, pan: 0.0, muted: false, timeline: false, track: Some(track),
         });
         id
     }
@@ -230,7 +245,7 @@ impl Project {
                 }
                 (c.sample, c.synth, c.shape, c.layers) = (Some(sample.clone()), None, Shape::default(), vec![]);
                 let was = c.step_pitch();
-                c.instrument = None;
+                (c.instrument, c.plugin) = (None, None);
                 let old = std::mem::replace(&mut c.name, name.clone());
                 let track = c.track;
                 self.rename_track(track, &old, name);
@@ -252,13 +267,48 @@ impl Project {
                 let was = c.step_pitch();
                 let same = c.instrument.as_ref().is_some_and(|i| i.path == instrument.path);
                 (c.sample, c.synth, c.shape, c.layers) = (None, None, Shape::default(), vec![]);
-                c.instrument = Some(instrument.clone());
+                (c.instrument, c.plugin) = (Some(instrument.clone()), None);
                 if !same {
                     let (old, track) = (std::mem::replace(&mut c.name, instrument.name.clone()), c.track);
                     self.rename_track(track, &old, &instrument.name);
                 }
                 self.move_steps(*channel, was, instrument.key);
                 self.prune();
+            }
+            AddPluginChannel { id, name } => {
+                let channel = self.add_channel(name, None, None);
+                self.channel_mut(channel)?.plugin = Some(Plugin::new(id, name));
+            }
+            SetPluginChannel { channel, id, name } => {
+                let c = self.channel_mut(*channel)?;
+                if c.timeline {
+                    return Err(EditError::Range("sound"));
+                }
+                let was = c.step_pitch();
+                (c.sample, c.synth, c.shape, c.layers, c.instrument) = (None, None, Shape::default(), vec![], None);
+                c.plugin = Some(Plugin::new(id, name));
+                let (old, track) = (std::mem::replace(&mut c.name, name.clone()), c.track);
+                self.rename_track(track, &old, name);
+                self.move_steps(*channel, was, ROOT_PITCH);
+                // The settings of what it played before may have been automated.
+                self.song.clips.retain(|c| !matches!(&c.content, Content::Automation(a) if matches!(a.target, Target::Plugin { owner, .. } if owner == *channel)));
+                self.prune();
+            }
+            AddPluginEffect { track, id, name } => {
+                self.apply(&AddEffect { track: *track, kind: EffectKind::Plugin })?;
+                let chain = match track {
+                    Some(t) => &mut self.track_mut(*t)?.effects,
+                    None => &mut self.mixer.effects,
+                };
+                if let Some(e) = chain.last_mut() {
+                    e.plugin = Some(Plugin::new(id, name));
+                }
+            }
+            SetPluginValue { owner, setting, value } => {
+                if !value.is_finite() {
+                    return Err(EditError::Range("plugin setting"));
+                }
+                self.plugin_mut(*owner)?.values.insert(*setting, *value);
             }
             AddLayer { channel, sample } => {
                 let c = self.channel_mut(*channel)?;

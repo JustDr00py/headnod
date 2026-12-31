@@ -1,4 +1,5 @@
 import { type PointerEvent, useEffect, useRef, useState } from 'react'
+import { PluginList } from './PluginPanel'
 import { layerDrop, MAX_LAYERS } from './LayerPanel'
 import { dragLeave, dragOver, dropSounds } from './drop'
 import { listen } from '@tauri-apps/api/event'
@@ -9,8 +10,10 @@ export function Browser({ song, addToSong, focused }: { song: boolean; addToSong
   const [list, setList] = useState<Listing | null>(null)
   const [dragged, setDragged] = useState<{ name: string; x: number; y: number; action: string } | null>(null)
   const press = useRef<{ name: string; x: number; y: number; moved: boolean } | null>(null)
+  const [plugins, setPlugins] = useState(() => localStorage.getItem('browsing') === 'plugins')
   const show = (l: Listing | null | undefined) => {
     if (!l) return
+    setPlugins(false)
     localStorage.setItem(l.path.startsWith(LIBRARY) ? 'shelf' : 'folder', l.path)
     localStorage.setItem('browsing', l.path)
     setList(l)
@@ -20,7 +23,7 @@ export function Browser({ song, addToSong, focused }: { song: boolean; addToSong
   const at = useRef('')
   at.current = list?.path ?? ''
   useEffect(() => {
-    if (!goTo) void open(localStorage.getItem('browsing') ?? localStorage.getItem('folder') ?? LIBRARY)
+    if (!goTo && !plugins) void open(localStorage.getItem('browsing') ?? localStorage.getItem('folder') ?? LIBRARY)
   }, [])
   useEffect(() => {
     if (!goTo) return
@@ -68,12 +71,17 @@ export function Browser({ song, addToSong, focused }: { song: boolean; addToSong
     <aside className="browser" aria-label="Sample browser">
       <header>
         <div className="tabs" role="tablist" aria-label="Where to look for sounds">
-          <button role="tab" aria-selected={shelf} onClick={() => open(LIBRARY)}>Library</button>
-          <button role="tab" aria-selected={!shelf} onClick={folders}>Folders</button>
+          <button role="tab" aria-selected={shelf && !plugins} onClick={() => open(LIBRARY)}>Library</button>
+          <button role="tab" aria-selected={!shelf && !plugins} onClick={folders}>Folders</button>
+          <button role="tab" aria-selected={plugins} onClick={() => {
+            localStorage.setItem('browsing', 'plugins')
+            setPlugins(true)
+          }}>Plugins</button>
         </div>
-        {shelf ? <button title="Download free instruments" onClick={() => useStore.setState({ library: true })}>Get more…</button>
+        {plugins ? null : shelf ? <button title="Download free instruments" onClick={() => useStore.setState({ library: true })}>Get more…</button>
           : <button title="Choose a sample folder" onClick={choose}>Choose…</button>}
       </header>
+      {plugins ? <PluginList focused={focused} /> : <>
       <p>{!list && 'Choose a folder of sounds or instruments. '}{song ? 'Click to hear a sound. Drag it onto a lane, or press +, to add it to the song.' : 'Click to hear a sound. Drag it onto a row to replace or layer that sound, or below the rows to add it.'}</p>
       {list && (
         <ul>
@@ -96,6 +104,7 @@ export function Browser({ song, addToSong, focused }: { song: boolean; addToSong
           {!list.folders.length && !list.files.length && <li>No sounds here.</li>}
         </ul>
       )}
+      </>}
       {dragged && <div className="dragged" style={{ top: dragged.y + 8, ...(dragged.x > innerWidth - 240 ? { right: innerWidth - dragged.x + 8 } : { left: dragged.x + 12 }) }}>{label(dragged.name)}{dragged.action && <small>{dragged.action}</small>}</div>}
     </aside>
   )

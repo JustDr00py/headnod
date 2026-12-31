@@ -67,7 +67,7 @@ export function EqButton({ effect }: { effect: Effect }) {
   const curve = useCurve(effect.values)
   const open = useStore((s) => s.eq === effect.id)
   return (
-    <button className="eqButton" aria-label={open ? 'Close the EQ' : 'Open the EQ'} aria-expanded={open} onClick={() => useStore.setState({ eq: open ? null : effect.id })}>
+    <button className="eqButton" aria-label={open ? 'Close the EQ' : 'Open the EQ'} aria-expanded={open} onClick={() => useStore.setState({ eq: open ? null : effect.id, plugin: null })}>
       {curve && <Curves curve={curve} selected={null} />}
       <span>{open ? 'Close' : 'Open'}</span>
     </button>

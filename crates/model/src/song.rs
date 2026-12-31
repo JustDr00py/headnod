@@ -144,6 +144,8 @@ pub enum Target {
     TrackSend { track: Id, to: Id },
     Synth { channel: Id, setting: SynthSetting },
     Effect { effect: Id, kind: EffectKind, name: String },
+    /// A plugin's setting, with what the plugin says about it, which the project cannot know.
+    Plugin { owner: Id, setting: u32, name: String, min: f32, max: f32, default: f32 },
 }
 
 impl Audio {
@@ -194,6 +196,7 @@ impl Target {
             Target::TrackSend { .. } => (0.0, 1.0, false),
             Target::Synth { setting, .. } => setting.limits(),
             Target::Effect { kind, name, .. } => kind.param(name).map_or((0.0, 1.0, false), |p| (p.min, p.max, p.log)),
+            Target::Plugin { min, max, .. } => (*min, *max, false),
         }
     }
     /// Converts a control position from 0 to 1 into the control's own unit.
@@ -259,6 +262,11 @@ impl Project {
             Target::Effect { effect, kind, name } => {
                 let e = self.effect(*effect).filter(|e| e.kind == *kind)?;
                 Some(e.get(kind.param(name)?))
+            }
+            Target::Plugin { owner, setting, min, max, default, .. } => {
+                let sensible = min.is_finite() && max.is_finite() && min < max && (min..=max).contains(&default);
+                let p = self.plugin(*owner).filter(|_| sensible)?;
+                Some(p.values.get(setting).map_or(*default, |v| *v as f32).clamp(*min, *max))
             }
         }
     }

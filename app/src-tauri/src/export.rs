@@ -1,10 +1,12 @@
 //! Writes the finished song, or each track on its own, as WAV files.
 use dsp::Sample;
-use engine::{Plan, Scene, render_offline};
+use engine::{Plan, Rack, Scene, render_offline};
 use model::{Id, Project};
+use plugins::Catalogue;
 use project::Bank;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 const RATE: u32 = 48_000;
@@ -16,6 +18,7 @@ pub struct Job {
     pub project: Project,
     pub bank: Bank,
     pub pattern: Id,
+    pub plugins: Arc<Catalogue>,
 }
 
 #[derive(Serialize)]
@@ -32,7 +35,13 @@ impl Job {
         // With no song yet, export what is playing: the pattern, four times.
         let (scene, loops) = if project.song.clips.is_empty() { (Scene::Pattern(self.pattern), 4) } else { (Scene::Song, 1) };
         let plan = Plan::compile(project, scene, &self.bank).ok_or("There is nothing to export.")?;
-        let frames = render_offline(plan, RATE, loops);
+        // Copies of the plugins, because the ones that play cannot be in two places at once.
+        let program = std::env::current_exe().map_err(|e| e.to_string())?;
+        let rack = Rack::for_export(program, self.plugins.clone(), project, RATE)?;
+        let frames = render_offline(plan.with_plugins(project, &rack), RATE, loops);
+        if rack.failed() {
+            return Err("A plugin stopped working, so nothing was exported.".into());
+        }
         let peak = frames.iter().flatten().fold(0.0f32, |m, x| m.max(x.abs()));
         Ok((Sample { rate: RATE, frames }, peak))
     }
@@ -61,6 +70,10 @@ impl Job {
                 for t in &mut p.mixer.tracks {
                     t.solo = t.id == track.id;
                     t.muted |= t.shared && !track.shared;
+                    // Not heard, so there is no need to wait for them.
+                    if !track.shared && t.id != track.id {
+                        t.effects.clear();
+                    }
                 }
                 let (audio, peak) = self.render(&p)?;
                 if peak >= SILENCE {
@@ -97,7 +110,7 @@ mod tests {
     fn job() -> Job {
         let mut bank = project::Bank::default();
         let project = project::demo(&mut bank).unwrap();
-        Job { project, bank, pattern: 1 }
+        Job { project, bank, pattern: 1, plugins: Arc::default() }
     }
 
     #[test]

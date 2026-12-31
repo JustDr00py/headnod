@@ -1,9 +1,9 @@
 use crate::command::{EditError, check};
-use crate::{Effect, Song, Synth};
+use crate::{Effect, Plugin, Song, Synth};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-pub const FORMAT_VERSION: u32 = 2;
+pub const FORMAT_VERSION: u32 = 3;
 /// Ticks per quarter note.
 pub const PPQ: u32 = 960;
 /// Ticks per sequencer step (a 16th note).
@@ -46,6 +46,9 @@ pub struct Channel {
     /// Plays instead of the sample and synth when present.
     #[serde(default)]
     pub instrument: Option<Instrument>,
+    /// Plays instead of everything else when present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin: Option<Plugin>,
     pub gain: f32,
     pub pan: f32,
     pub muted: bool,
@@ -204,6 +207,14 @@ impl Project {
     }
     pub fn effect(&self, id: Id) -> Option<&Effect> {
         self.chains().flatten().find(|e| e.id == id)
+    }
+    /// Every plugin, with the channel or effect that it belongs to.
+    pub fn plugins(&self) -> impl Iterator<Item = (Id, &Plugin)> {
+        let effects = self.chains().flatten().filter_map(|e| Some((e.id, e.plugin.as_ref()?)));
+        self.channels.iter().filter_map(|c| Some((c.id, c.plugin.as_ref()?))).chain(effects)
+    }
+    pub fn plugin(&self, owner: Id) -> Option<&Plugin> {
+        self.plugins().find(|(id, _)| *id == owner).map(|(_, p)| p)
     }
     pub fn pattern(&self, id: Id) -> Option<&Pattern> {
         self.patterns.iter().find(|p| p.id == id)

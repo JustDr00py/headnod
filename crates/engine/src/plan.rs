@@ -1,3 +1,4 @@
+use crate::plugin::{Pace, PlanPlugin, Rack};
 use crate::renderer::Source;
 use crate::spectrum::Tap;
 use dsp::instrument::Instrument;
@@ -75,12 +76,21 @@ struct PlanEffect {
     on: bool,
     /// Index into `Plan::keys`.
     key: Option<usize>,
+    plugin: Option<PlanPlugin>,
 }
 
 impl PlanEffect {
-    fn process(&mut self, buffer: &mut [Frame], keys: &[(usize, Vec<Frame>)], rate: f32, step: f32, listen: Option<usize>) {
-        let goal = if self.on { 1.0 } else { 0.0 };
-        if self.level == 0.0 && goal == 0.0 {
+    fn process(&mut self, buffer: &mut [Frame], keys: &[(usize, Vec<Frame>)], rate: f32, step: f32, listen: Option<usize>, pace: Pace) {
+        if self.level == 0.0 && !self.on {
+            return;
+        }
+        if self.kind == EffectKind::Plugin {
+            if let Some(p) = &self.plugin {
+                let mut dry = [[0.0; 2]; BLOCK];
+                dry[..buffer.len()].copy_from_slice(buffer);
+                p.process(buffer, pace);
+                self.blend(buffer, &dry, rate);
+            }
             return;
         }
         let key = self.key.map(|i| &keys[i].1[..buffer.len()]);
@@ -95,14 +105,20 @@ impl PlanEffect {
             dry[..chunk.len()].copy_from_slice(chunk);
             let key = key.map(|k| &k[i * EFFECT_BLOCK..i * EFFECT_BLOCK + chunk.len()]);
             self.unit.process(chunk, &self.now, &Context { rate, step, key, listen });
-            if self.level == goal && goal == 1.0 {
-                continue;
-            }
-            let change = 1.0 / (0.01 * rate);
-            for (x, dry) in chunk.iter_mut().zip(dry) {
-                self.level += (goal - self.level).clamp(-change, change);
-                *x = std::array::from_fn(|s| dry[s] + (x[s] - dry[s]) * self.level);
-            }
+            self.blend(chunk, &dry, rate);
+        }
+    }
+
+    /// Fades between the sound with and without the effect after it was turned on or off.
+    fn blend(&mut self, wet: &mut [Frame], dry: &[Frame], rate: f32) {
+        let goal = if self.on { 1.0 } else { 0.0 };
+        if self.level == goal && goal == 1.0 {
+            return;
+        }
+        let change = 1.0 / (0.01 * rate);
+        for (x, dry) in wet.iter_mut().zip(dry) {
+            self.level += (goal - self.level).clamp(-change, change);
+            *x = std::array::from_fn(|s| dry[s] + (x[s] - dry[s]) * self.level);
         }
     }
 }
@@ -161,6 +177,17 @@ enum Control {
     Synth(usize, SynthSetting),
     /// Bus, place in its chain, and setting.
     Effect(usize, usize, usize),
+    /// Who has the plugin, and the setting's place in its list. That is `NOWHERE` until the plugin runs.
+    Plugin(Owner, usize),
+}
+
+const NOWHERE: usize = usize::MAX;
+
+#[derive(Clone, Copy)]
+enum Owner {
+    Channel(usize),
+    /// Bus, and place in its chain.
+    Effect(usize, usize),
 }
 
 impl Automated {
@@ -188,6 +215,9 @@ pub(crate) struct PlanChannel {
     pub layers: Layers,
     pub synth: Option<Synth>,
     pub instrument: Option<Arc<Instrument>>,
+    plugin: Option<PlanPlugin>,
+    /// Whether a plugin should play it, even if that is not running.
+    plugged: bool,
     /// How often each key of the instrument has played, for sounds that take turns.
     turns: Vec<u32>,
     pub bus: usize,
@@ -261,6 +291,9 @@ impl Smooth {
 impl PlanChannel {
     /// What the next note on a key plays.
     pub fn source(&mut self, pitch: u8) -> Option<Source> {
+        if self.plugged {
+            return self.plugin.as_ref().map(|p| Source::Plugin(p.unit.clone()));
+        }
         if let Some(i) = &self.instrument {
             let turn = self.turns.get_mut(pitch as usize)?;
             let round = *turn;
@@ -327,6 +360,8 @@ impl Plan {
                 layers: layers(c, &find),
                 synth: c.synth,
                 instrument: c.instrument.as_ref().and_then(|i| find.instrument(&i.path)),
+                plugin: None,
+                plugged: c.plugin.is_some(),
                 turns: if c.instrument.is_some() { vec![0; 128] } else { vec![] },
                 bus: track.map_or(0, |i| i + 1),
                 gain: Smooth::new(pan_gains(if on { c.gain } else { 0.0 }, c.pan)),
@@ -360,6 +395,55 @@ impl Plan {
         Some(Self { speed, length: length as f64, events, channels, buses, clips, automation, keys })
     }
 
+    /// Lets the plugins of `project`, from which this was compiled, play. Without this, or before they
+    /// have opened, instruments are silent and effects leave the sound alone.
+    pub fn with_plugins(mut self, project: &Project, rack: &Rack) -> Self {
+        for (channel, c) in self.channels.iter_mut().zip(&project.channels) {
+            channel.plugin = c.plugin.as_ref().and_then(|p| rack.plan(c.id, p));
+        }
+        for (bus, chain) in self.buses.iter_mut().zip(project.chains()) {
+            for (effect, e) in bus.effects.iter_mut().zip(chain) {
+                effect.plugin = e.plugin.as_ref().and_then(|p| rack.plan(e.id, p));
+            }
+        }
+        let mut automation = std::mem::take(&mut self.automation);
+        for a in &mut automation {
+            if let (Control::Plugin(owner, place), Target::Plugin { setting, .. }) = (&mut a.control, &a.target)
+                && let Some(p) = self.plugin(*owner)
+            {
+                *place = p.unit.settings.iter().position(|s| s.id == *setting).unwrap_or(NOWHERE);
+            }
+        }
+        self.automation = automation;
+        self
+    }
+
+    fn plugin(&mut self, owner: Owner) -> Option<&mut PlanPlugin> {
+        match owner {
+            Owner::Channel(i) => self.channels[i].plugin.as_mut(),
+            Owner::Effect(bus, i) => self.buses[bus].effects[i].plugin.as_mut(),
+        }
+    }
+
+    pub(crate) fn has_plugins(&self) -> bool {
+        self.channels.iter().any(|c| c.plugin.is_some()) || self.buses.iter().any(|b| b.effects.iter().any(|e| e.plugin.is_some()))
+    }
+
+    /// Adds the plugin instruments, which have got their notes, to their tracks.
+    pub(crate) fn play_plugins(&mut self, frames: usize, rate: f64, pace: Pace) {
+        for c in &self.channels {
+            let Some(p) = &c.plugin else { continue };
+            let mut sound = [[0.0; 2]; BLOCK];
+            if p.play(&mut sound[..frames], pace, rate) {
+                for (i, (o, x)) in self.buses[c.bus].buffer.iter_mut().zip(&sound[..frames]).enumerate() {
+                    let g = c.gain.at(i as f32 / frames as f32);
+                    o[0] += x[0] * g[0];
+                    o[1] += x[1] * g[1];
+                }
+            }
+        }
+    }
+
     pub(crate) fn automated(&self) -> bool {
         !self.automation.is_empty()
     }
@@ -367,13 +451,22 @@ impl Plan {
     /// Moves automated controls to where they belong at a song position, or back to their own
     /// settings when `None`.
     pub(crate) fn automate(&mut self, tick: Option<f64>) {
-        for a in &self.automation {
+        // Put back below. Moving a list allocates nothing.
+        let automation = std::mem::take(&mut self.automation);
+        for a in &automation {
             let v = tick.map_or(a.base, |t| a.value(t));
             match a.control {
                 Control::Volume(i) => self.buses[i].volume = v,
                 Control::Pan(i) => self.buses[i].pan = Some(v),
                 Control::Send(bus, i) => self.buses[bus].sends[i].gain.target = [v; 2],
                 Control::Effect(bus, i, param) => self.buses[bus].effects[i].target[param] = v,
+                Control::Plugin(owner, place) => {
+                    if let Some(p) = self.plugin(owner)
+                        && let (Some(value), Some(s)) = (p.values.get_mut(place), p.unit.settings.get(place))
+                    {
+                        *value = s.clean(v as f64);
+                    }
+                }
                 Control::Synth(i, setting) => {
                     if let Some(s) = &mut self.channels[i].synth {
                         s.set(setting, v);
@@ -384,6 +477,7 @@ impl Plan {
                 self.buses[i].aim();
             }
         }
+        self.automation = automation;
     }
 
     /// Skips the glide to the current settings, for a fade that has to start from silence.
@@ -405,8 +499,8 @@ impl Plan {
 
     /// Runs a track's effects, then adds it to master and to the shared tracks it feeds. Returns its
     /// highest level. Shared tracks must come after all others.
-    pub(crate) fn mix_track(&mut self, bus: usize, frames: usize, rate: f64, tap: &mut Tap) -> f32 {
-        self.run_effects(bus, frames, rate, tap);
+    pub(crate) fn mix_track(&mut self, bus: usize, frames: usize, rate: f64, tap: &mut Tap, pace: Pace) -> f32 {
+        self.run_effects(bus, frames, rate, tap, pace);
         // Taking a list out leaves an empty one behind, which allocates nothing.
         let mut buffer = std::mem::take(&mut self.buses[bus].buffer);
         let sends = std::mem::take(&mut self.buses[bus].sends);
@@ -433,7 +527,7 @@ impl Plan {
         peak
     }
 
-    pub(crate) fn run_effects(&mut self, bus: usize, frames: usize, rate: f64, tap: &mut Tap) {
+    pub(crate) fn run_effects(&mut self, bus: usize, frames: usize, rate: f64, tap: &mut Tap, pace: Pace) {
         let step = (STEP as f64 / self.speed) as f32;
         let Bus { effects, buffer, .. } = &mut self.buses[bus];
         for e in effects {
@@ -441,15 +535,16 @@ impl Plan {
             if watched.is_some() {
                 tap.keep(0, &buffer[..frames]);
             }
-            e.process(&mut buffer[..frames], &self.keys, rate as f32, step, watched.and_then(|w| w.band));
+            e.process(&mut buffer[..frames], &self.keys, rate as f32, step, watched.and_then(|w| w.band), pace);
             if watched.is_some() {
                 tap.keep(1, &buffer[..frames]);
             }
         }
     }
 
-    pub(crate) fn has_effects(&self) -> bool {
-        self.buses.iter().any(|b| b.effects.iter().any(|e| e.on))
+    /// Whether sound may go on after the last note.
+    pub(crate) fn rings_on(&self) -> bool {
+        self.channels.iter().any(|c| c.plugin.is_some()) || self.buses.iter().any(|b| b.effects.iter().any(|e| e.on))
     }
 
     /// Continues gain glides from the plan being replaced. While playing at `tick`, clips that
@@ -504,7 +599,7 @@ fn plan_effect(project: &Project, e: &Effect, keys: &mut Vec<(usize, Vec<Frame>)
         })
     });
     let level = if e.on { 1.0 } else { 0.0 };
-    PlanEffect { id: e.id, kind: e.kind, unit: EffectUnit::new(e.kind), now: target, target, level, on: e.on, key }
+    PlanEffect { id: e.id, kind: e.kind, unit: EffectUnit::new(e.kind), now: target, target, level, on: e.on, key, plugin: None }
 }
 
 /// Ticks may be this far apart and still count as the same.
@@ -573,6 +668,10 @@ fn automation(project: &Project, channels: &[PlanChannel], buses: &[Bus], lane_o
                 let i = b.effects.iter().position(|e| e.id == *effect)?;
                 Some(Control::Effect(bus, i, b.effects[i].kind.params().iter().position(|p| p.name == name)?))
             }),
+            Target::Plugin { owner, .. } => {
+                let effect = || buses.iter().enumerate().find_map(|(bus, b)| Some(Owner::Effect(bus, b.effects.iter().position(|e| e.id == *owner)?)));
+                channels.iter().position(|c| c.id == *owner).map(Owner::Channel).or_else(effect).map(|o| Control::Plugin(o, NOWHERE))
+            }
         };
         let (Some(control), Some(base)) = (control, project.control(&a.target)) else { continue };
         let clip = (c.start as f64, c.length as f64, a.clone());

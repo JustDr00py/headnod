@@ -8,6 +8,7 @@ import { dragLeave, dragOver, dropSounds } from './drop'
 import { Guide } from './Guide'
 import type { Place } from './guide'
 import { InstrumentPanel } from './InstrumentPanel'
+import { pluginNotice, PluginPanel, PluginStrip } from './PluginPanel'
 import { LayerPanel } from './LayerPanel'
 import { computerKeys, setTyping } from './keys'
 import { Mixer } from './Mixer'
@@ -24,7 +25,7 @@ import { Sequencer } from './Sequencer'
 import { BAR } from './song'
 import { Song } from './Song'
 import { clock } from './steps'
-import { call, edit, type EffectSpec, type Target, togglePanel, type Unsaved, type View, update, useStore } from './store'
+import { call, edit, type EffectSpec, type PluginKind, type Target, togglePanel, type Unsaved, type View, update, useStore } from './store'
 import { patternColor } from './theme'
 import { onTransport } from './transport'
 import { Icon, Knob, Menu } from './ui'
@@ -121,7 +122,7 @@ function Transport({ view }: { view: View }) {
 }
 
 export function App() {
-  const { view, error, typing, panels, automate, info, effects, library, eq } = useStore()
+  const { view, error, typing, panels, automate, info, effects, library, eq, plugin } = useStore()
   const [notes, setNotes] = useState(false)
   const [dialog, setDialog] = useState<'recover' | 'versions' | 'sound' | null>(null)
   const [unsaved, setUnsaved] = useState<Unsaved[]>([])
@@ -146,6 +147,9 @@ export function App() {
     void call<EffectSpec[]>('effects').then((effects) => effects && useStore.setState({ effects }))
     addEventListener('keydown', shortcut)
     const stopKeys = computerKeys()
+    const findPlugins = () => void call<{ found: PluginKind[] }>('plugins').then((l) => l && useStore.setState({ plugins: l.found }))
+    findPlugins()
+    const plugins = listen('plugins', findPlugins)
     const changes = listen('changed', () => update('view'))
     const installs = listen<string | null>('library', ({ payload }) => payload && !useStore.getState().library && useStore.setState({ info: `${payload} is installed. Find it in Sounds, under Library.` }))
     // Files dragged in from other programs. The position is called physical, but on Linux it is in page pixels.
@@ -165,13 +169,14 @@ export function App() {
       stopKeys()
       void changes.then((stop) => stop())
       void installs.then((stop) => stop())
+      void plugins.then((stop) => stop())
     }
   }, [])
   if (!view || !effects.length) return error ? <p className="error">{error}</p> : null
   const { project } = view
   const pattern = project.patterns.find((p) => p.id === view.pattern) ?? project.patterns[0]!
   const focused = project.channels.find((c) => c.id === view.focus)
-  const notice = error ?? view.warning ?? view.audioError ?? (view.missing.length ? `Missing sounds: ${view.missing.join(', ')}` : null)
+  const notice = error ?? view.warning ?? view.audioError ?? (view.missing.length ? `Missing sounds: ${view.missing.join(', ')}` : pluginNotice(view))
   const tab = view.song ? 'Song' : notes && focused ? 'Notes' : 'Beat'
   const show = async (name: string) => {
     setNotes(name === 'Notes')
@@ -266,9 +271,11 @@ export function App() {
         {tab === 'Beat' && <>
           <Sequencer channels={beats} pattern={pattern} focus={view.focus} onOpenNotes={openNotes} onAddSynth={() => addSynth('Round bass')} />
           {focused?.instrument && <InstrumentPanel channel={focused.id} instrument={focused.instrument} />}
+          {focused?.plugin && <PluginStrip owner={focused.id} plugin={focused.plugin} />}
           {focused?.sample && !focused.synth && !focused.timeline && <LayerPanel channel={focused} />}
           <p className="hint">Click or drag to paint steps · right-drag or Shift-drag up and down to set how hard a step hits</p>
         </>}
+        {plugin !== null && <PluginPanel key={plugin} project={project} owner={plugin} trouble={view.plugins[plugin]} />}
         {eq !== null && <EqPanel key={eq} project={project} id={eq} />}
       </main>
       {panels.guide && <Guide visit={visit} />}

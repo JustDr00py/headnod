@@ -58,10 +58,10 @@ const chains = (p: Project): { track?: Project['mixer']['tracks'][number]; effec
 const ownerOf = (p: Project, effect: number) => chains(p).find((c) => c.effects.some((e) => e.id === effect))?.track
 
 const control = (t: Target): Control =>
-  t.type === 'effect' ? effectControl(t.kind, t.name) : t.type === 'trackPan' ? PAN : t.type === 'trackSend' ? SEND : t.type === 'synth' ? SETTINGS.flatMap((g) => g.items).find((i) => i.key === t.setting)! : VOLUME
+  t.type === 'plugin' ? { label: t.name, min: t.min, max: t.max, show: (v) => v.toFixed(2) } : t.type === 'effect' ? effectControl(t.kind, t.name) : t.type === 'trackPan' ? PAN : t.type === 'trackSend' ? SEND : t.type === 'synth' ? SETTINGS.flatMap((g) => g.items).find((i) => i.key === t.setting)! : VOLUME
 
 export const sameTarget = (a: Target, b: Target) =>
-  a.type === b.type && (['track', 'channel', 'setting', 'effect', 'name', 'to'] as const).every((k) => (a as Record<string, unknown>)[k] === (b as Record<string, unknown>)[k])
+  a.type === b.type && (['track', 'channel', 'setting', 'effect', 'owner', 'name', 'to'] as const).every((k) => (a as Record<string, unknown>)[k] === (b as Record<string, unknown>)[k])
 
 /** What a control reads at a position from 0 to 1. */
 export function targetText(t: Target, position: number): string {
@@ -69,15 +69,19 @@ export function targetText(t: Target, position: number): string {
   return show(log ? min * (max / min) ** position : min + position * (max - min))
 }
 
+/** The name of the sound or track that uses a plugin. */
+export const pluginOwner = (p: Project, owner: number) => p.channels.find((c) => c.id === owner)?.name ?? ownerOf(p, owner)?.name ?? 'Master'
+export const pluginOf = (p: Project, owner: number) => p.channels.find((c) => c.id === owner)?.plugin ?? chains(p).flatMap((c) => c.effects).find((e) => e.id === owner)?.plugin
+
 export function targetName(p: Project, t: Target): string {
-  const owner = t.type === 'master' ? 'Master' : t.type === 'effect' ? (ownerOf(p, t.effect)?.name ?? 'Master') : t.type === 'synth' ? p.channels.find((c) => c.id === t.channel)?.name : p.mixer.tracks.find((x) => x.id === t.track)?.name
+  const owner = t.type === 'plugin' ? pluginOwner(p, t.owner) : t.type === 'master' ? 'Master' : t.type === 'effect' ? (ownerOf(p, t.effect)?.name ?? 'Master') : t.type === 'synth' ? p.channels.find((c) => c.id === t.channel)?.name : p.mixer.tracks.find((x) => x.id === t.track)?.name
   if (t.type === 'trackSend') return `${owner ?? '?'} to ${p.mixer.tracks.find((x) => x.id === t.to)?.name ?? '?'}`
   return `${owner ?? '?'} ${control(t).label.toLowerCase()}`
 }
 
 export function targetColor(p: Project, t: Target): string {
-  const track = t.type === 'effect' ? ownerOf(p, t.effect)?.id : 'track' in t ? t.track : undefined
-  const c = p.channels.find((c) => (t.type === 'synth' ? c.id === t.channel : track !== undefined && c.track === track))
+  const track = t.type === 'effect' ? ownerOf(p, t.effect)?.id : t.type === 'plugin' ? ownerOf(p, t.owner)?.id : 'track' in t ? t.track : undefined
+  const c = p.channels.find((c) => (t.type === 'synth' ? c.id === t.channel : t.type === 'plugin' && c.id === t.owner ? true : track !== undefined && c.track === track))
   return c ? channelColor(c.id) : INK.cream
 }
 

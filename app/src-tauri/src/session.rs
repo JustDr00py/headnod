@@ -1,13 +1,14 @@
 use dsp::instrument::Instrument;
 use engine::device::{self, Output};
 use engine::record::{Input, Side, skip_frames};
-use engine::{Controller, Plan, Scene};
+use engine::{Arrival, Controller, Plan, Rack, Scene, Trouble};
 use model::{Audio, BAR, Command, Content, History, Id, MAX_SONG, MAX_TAKES, Note, PPQ, Part, Project, STEP, Takes, recorded_length, recorded_start};
 use project::{Bank, Recording, Unsaved, Version};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::mpsc::Receiver;
 use std::time::Instant;
 
 /// Frames of sound worked out at a time. Fewer means less delay, and less time to finish them.
@@ -87,6 +88,7 @@ pub struct Session {
     pub path: Option<PathBuf>,
     audio_error: Option<String>,
     bank: Bank,
+    pub rack: Rack,
     /// Instruments that were loaded only to hear them.
     heard: HashSet<String>,
     pattern: Id,
@@ -141,6 +143,8 @@ pub struct View {
     sound: Sound,
     path: Option<PathBuf>,
     missing: Vec<String>,
+    /// Plugins that are not playing, by the channel or effect that uses them.
+    plugins: BTreeMap<Id, Trouble>,
     audio_error: Option<String>,
     warning: Option<String>,
     unsaved: usize,
@@ -239,7 +243,9 @@ fn file_name(path: &Path) -> String {
 }
 
 impl Session {
-    pub fn new(silent: bool, demo: bool, sound: Sound) -> Result<Self, String> {
+    /// Also returns the plugins that finish opening, which belong into `plugin_arrived`.
+    pub fn new(silent: bool, demo: bool, sound: Sound) -> Result<(Self, Receiver<Arrival>), String> {
+        let (rack, arrivals) = Rack::new(std::env::current_exe().map_err(|e| e.to_string())?);
         // Without a sound card the app still opens, so projects can be viewed and edited.
         let (output, audio_error) = match sound.open(silent) {
             Ok(o) => (Some(o), None),
@@ -251,13 +257,13 @@ impl Session {
             Err(e) => (None, Some(format!("No sound: {e}"))),
         };
         let mut s = Self {
-            history: History::default(), output, sound, silent, path: None, audio_error, bank: Bank::default(), heard: HashSet::new(), pattern: 1,
+            history: History::default(), output, sound, silent, path: None, audio_error, bank: Bank::default(), rack, heard: HashSet::new(), pattern: 1,
             song: false, focus: None, held: HashMap::new(), recording: false, input: None, taking: None, hear: None, cycle: None, metronome: false,
             tidy: true, keyboards: vec![],
             saved: Project::default(), unsaved: vec![], unprotected: None, not_opened: None, revision: 0,
         };
         s.reset(demo)?;
-        Ok(s)
+        Ok((s, arrivals))
     }
 
     pub fn audio(&mut self) -> Result<&mut Controller, String> {
@@ -303,6 +309,7 @@ impl Session {
             sound: self.sound.clone(),
             path: self.path.clone(),
             missing,
+            plugins: self.rack.trouble(),
             audio_error: self.audio_error.clone(),
             warning: self.unprotected.clone().or(self.not_opened.clone()),
             unsaved: self.unsaved.len(),
@@ -315,7 +322,9 @@ impl Session {
         for i in self.history.project().channels.iter().filter_map(|c| c.instrument.as_ref()) {
             self.heard.remove(&i.path);
         }
+        let rate = self.rate();
         let p = self.history.project();
+        self.rack.sync(p, rate);
         // The part being recorded again is silent meanwhile.
         let mut without = None;
         if let Some((clip, from, to)) = self.taking.as_ref().and_then(|t| t.punch) {
@@ -331,10 +340,46 @@ impl Session {
         // The engine does the same when a track is gone.
         self.hear = self.hear.map(|t| if p.track(t).is_some_and(|t| !t.shared) { t } else { 0 });
         let scene = if self.song { Scene::Song } else { Scene::Pattern(self.pattern) };
-        if let (Some(plan), Some((c, _))) = (Plan::compile(without.as_ref().unwrap_or(p), scene, &self.bank), &mut self.output) {
-            c.set_plan(plan).map_err(|e| e.to_string())?;
+        let p = without.as_ref().unwrap_or(p);
+        if let (Some(plan), Some((c, _))) = (Plan::compile(p, scene, &self.bank), &mut self.output) {
+            c.set_plan(plan.with_plugins(p, &self.rack)).map_err(|e| e.to_string())?;
         }
         Ok(self.view())
+    }
+
+    /// Takes in a plugin that has opened. Returns whether anything changed.
+    pub fn plugin_arrived(&mut self, a: Arrival) -> bool {
+        self.rack.arrived(a) && self.refresh_quietly()
+    }
+
+    /// Looks for plugins that crashed. Returns whether anything changed.
+    pub fn watch_plugins(&mut self) -> bool {
+        self.rack.watch() && self.refresh_quietly()
+    }
+
+    /// Says which plugins are on this computer, so that the project can use them.
+    pub fn found_plugins(&mut self, found: Arc<plugins::Catalogue>) {
+        self.rack.set_catalogue(found);
+        self.refresh_quietly();
+    }
+
+    /// Opens a plugin again after it failed.
+    pub fn restart_plugin(&mut self, owner: Id) -> Result<View, String> {
+        self.rack.close(owner);
+        self.refresh()
+    }
+
+    /// For changes that nobody asked for.
+    fn refresh_quietly(&mut self) -> bool {
+        if let Err(e) = self.refresh() {
+            eprintln!("the change of plugins cannot be heard: {e}");
+        }
+        true
+    }
+
+    /// How often a plugin was not ready in time.
+    pub fn late_plugins(&self) -> u32 {
+        self.rack.units().map(|u| u.missed()).sum()
     }
 
     pub fn edit(&mut self, command: Command, gesture: bool) -> Result<View, String> {
@@ -672,6 +717,13 @@ impl Session {
     /// Plays a channel, or just one of its layers, even if that is muted.
     pub fn preview_channel(&mut self, channel: Id, pitch: u8, layer: Option<usize>) -> Result<(), String> {
         let mut channel = self.history.project().channel(channel).cloned().ok_or("That sound is gone.")?;
+        if channel.plugin.is_some() {
+            return match self.rack.trouble().get(&channel.id) {
+                None => self.audio()?.tap(channel.id, pitch).map_err(|e| e.to_string()),
+                Some(Trouble::Opening) => Err(format!("{} is still opening.", channel.name)),
+                Some(_) => Err(format!("{} is not working.", channel.name)),
+            };
+        }
         if let Some(i) = &channel.instrument {
             let i = self.bank.instrument(&i.path).ok_or("This instrument's files are missing.")?;
             return self.audio()?.preview_instrument(i, pitch).map_err(|e| e.to_string());
@@ -798,7 +850,7 @@ impl Session {
     /// Copies what an export needs.
     pub fn export(&self) -> crate::export::Job {
         let project = self.history.project().clone();
-        crate::export::Job { project, bank: self.bank.clone(), pattern: self.pattern }
+        crate::export::Job { project, bank: self.bank.clone(), pattern: self.pattern, plugins: self.rack.catalogue() }
     }
 
     pub fn sample(&self, hash: &str) -> Option<Arc<dsp::Sample>> {

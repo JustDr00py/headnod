@@ -8,7 +8,7 @@ mod song;
 mod synth;
 
 pub use command::{CHANNEL_GAIN, Command, EditError};
-pub use effect::{EQ_BAND, EQ_BANDS, Effect, EffectKind, MAX_PARAMS, Param};
+pub use effect::{EQ_BAND, EQ_BANDS, Effect, EffectKind, MAX_PARAMS, Param, Plugin};
 pub use history::History;
 pub use project::*;
 pub use record::{recorded_length, recorded_start};

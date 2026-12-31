@@ -74,6 +74,12 @@ export const GUIDE: Chapter[] = [
         'Use **Notes** to play melodies with it.',
         'Instruments stay where they are on your disk. If you move or delete the file, projects cannot find it.',
       ] },
+      { title: 'Plugins', lines: [
+        'Headnod can use CLAP plugins made by others. Put their files in a folder called .clap in your home folder, then press **Look again** under **Plugins** in **Sounds**.',
+        'The plus adds an instrument to the beat, or an effect to the track you are working on. Effects are also in the **Effect** menu of the mixer.',
+        'Press **Settings** to change its sound. Right-click a knob there to automate it.',
+        'A plugin that crashes falls silent, and the rest plays on. Press **Open again** to restart it.',
+      ] },
       { title: 'The synth', lines: [
         'Press **Synth** below the rows, then choose a **Preset** in **Notes**.',
         '**Cutoff** makes it darker or brighter. **Sweep** opens the filter at the start of each note. **Attack** and **Release** set how it fades in and out.',
@@ -196,7 +202,7 @@ export const GUIDE: Chapter[] = [
       ] },
       { title: 'It crackles', lines: ['Choose a larger **Buffer** in **Sound settings…** A warning sign at the top counts how often sound was late.'] },
       { title: 'My playing sounds late', lines: ['Choose a smaller **Buffer** in **Sound settings…** Bluetooth headphones are always late, so use a cable.'] },
-      { title: 'Sounds are missing', lines: ['The project uses an instrument that was moved, deleted or never installed on this computer. Put the file back, or install it from the Sound Library.'] },
+      { title: 'Sounds are missing', lines: ['The project uses an instrument that was moved, deleted or never installed on this computer. Put the file back, or install it from the Sound Library.', 'Plugins are not saved with a project either, so every computer needs its own copy.'] },
       { title: 'I cannot find something', lines: ['Press [[Ctrl K]] and type what you want to do, such as “mute snare”, “tempo 92” or “add reverb”.'] },
     ],
   },

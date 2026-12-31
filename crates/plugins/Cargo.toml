@@ -1,0 +1,23 @@
+[package]
+name = "plugins"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+clap-sys = "0.6"
+libc = "0.2"
+libloading = "0.9"
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+# Runs one plugin. The app does the same when it is started with `HOST_ARGUMENT`.
+[[bin]]
+name = "plugin-host"
+path = "src/main.rs"
+
+# A plugin for the tests, which can also misbehave.
+[[example]]
+name = "test_plugin"
+crate-type = ["cdylib"]
