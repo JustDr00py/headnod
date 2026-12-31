@@ -28,8 +28,11 @@ export interface Track { effects: Effect[]; id: number; name: string; gain: numb
 export interface Project { name: string; tempo: number; swing: number; channels: Channel[]; patterns: Pattern[]; song: { lanes: { name: string; muted: boolean }[]; clips: Clip[] }; mixer: { effects: Effect[]; master_gain: number; tracks: Track[] } }
 export interface View {
   project: Project; pattern: number; song: boolean; focus: number | null; recording: boolean; tidy: boolean; keyboards: string[]; canUndo: boolean; canRedo: boolean; dirty: boolean
-  path: string | null; missing: string[]; audioError: string | null; revision: number
+  path: string | null; missing: string[]; audioError: string | null; warning: string | null; unsaved: number; revision: number
 }
+/** Work left by a crash. */
+export interface Unsaved { id: number; time: number; path: string | null; project: Project }
+export interface Version { id: string; time: number; name: string | null; project: Project }
 export interface Listing { path: string; parent: string | null; folders: string[]; files: string[] }
 
 /** Mirrors the Rust `Command` type. */
@@ -102,7 +105,8 @@ export async function call<T>(name: string, args?: Record<string, unknown>): Pro
 
 /** Calls a backend command that returns the updated project. */
 export async function update(name: string, args?: Record<string, unknown>) {
-  const view = await call<View>(name, args)
+  // A failed command may still have changed something, such as saving without keeping a version.
+  const view = (await call<View>(name, args)) ?? (name === 'view' ? undefined : await call<View>('view'))
   if (view && view.revision > (useStore.getState().view?.revision ?? 0)) useStore.setState({ view })
 }
 

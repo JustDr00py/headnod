@@ -5,8 +5,8 @@ and sounds. The name will change before release, because another open-source pro
 
 **Working now:** step sequencer, piano roll, synth, MIDI and computer-keyboard recording, a synthesized boom bap
 kit, WAV browser, song arrangement with audio clips and automation, auto-routed mixer with eight effects, WAV export of the
-song or each track, undo, save and open.
-**Next:** shared effect sends, crash recovery, audio recording.
+song or each track, undo, save and open. Unsaved work survives a crash, and every save keeps a version you can go back to.
+**Next:** command palette, shared effect sends, audio recording.
 
 ## Build and run
 
@@ -20,7 +20,7 @@ Install [Tauri's Linux prerequisites](https://v2.tauri.app/start/prerequisites/)
     cargo test                       # model, engine, projects
     (cd app && npm test)             # interface logic
     python3 -I app/e2e/smoke.py      # drives the built app (needs WebKitWebDriver)
-    cargo run --release -p cli -- check-audio
+    cargo run --release -p cli -- check-audio   # also builds what smoke.py needs
     target/release/openstudio --bench
 
 Project files are described in [docs/project-format.md](docs/project-format.md). Licence: GPL-3.0-or-later.

@@ -28,4 +28,8 @@ Each mixer track, and `mixer` itself for the whole mix, has `effects` that run i
 effect has a `kind`, whether it is `on`, and `values` by name; the names, ranges and defaults are in
 `crates/model/src/effect.rs`. A compressor's `key` is the track it follows instead of its own.
 
+`versions/<id>.json` holds an earlier save: its `time` in milliseconds since 1970, an optional `name`, and the
+whole `project`. Versions share the audio in `samples/`, so the app never deletes anything there. It keeps the
+newest 30 unnamed versions, then the last of each day, and never removes named ones.
+
 Files are written to a temporary name, synced, then renamed, so a crash leaves the old or the new version.

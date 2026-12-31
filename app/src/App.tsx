@@ -6,11 +6,12 @@ import { computerKeys, setTyping } from './keys'
 import { Mixer } from './Mixer'
 import { PRESETS } from './presets'
 import { Roll } from './Roll'
+import { Recover, Versions } from './Safety'
 import { Sequencer } from './Sequencer'
 import { BAR } from './song'
 import { Song } from './Song'
 import { clock } from './steps'
-import { call, edit, type EffectSpec, type Target, togglePanel, update, useStore } from './store'
+import { call, edit, type EffectSpec, type Target, togglePanel, type Unsaved, update, useStore } from './store'
 import { patternColor } from './theme'
 import { onTransport } from './transport'
 import { Icon, Knob, Menu } from './ui'
@@ -33,6 +34,7 @@ async function exportAudio(stems: boolean) {
 const save = (saveAs: boolean) => update('save_project', { saveAs })
 
 function shortcut(e: KeyboardEvent) {
+  if (document.querySelector('dialog[open]')) return
   const typing = e.target instanceof HTMLInputElement && e.target.type !== 'range'
   if (e.code === 'Space' && !typing) {
     e.preventDefault()
@@ -88,6 +90,16 @@ function Transport({ recording }: { recording: boolean }) {
 export function App() {
   const { view, error, typing, panels, automate, info, effects } = useStore()
   const [notes, setNotes] = useState(false)
+  const [dialog, setDialog] = useState<'recover' | 'versions' | null>(null)
+  const [unsaved, setUnsaved] = useState<Unsaved[]>([])
+  const found = view?.unsaved ?? 0
+  useEffect(() => {
+    if (!found) return setUnsaved([])
+    void call<Unsaved[]>('unsaved').then((u) => {
+      setUnsaved(u ?? [])
+      setDialog('recover')
+    })
+  }, [found])
   useEffect(() => {
     void update('view')
     void call<EffectSpec[]>('effects').then((effects) => effects && useStore.setState({ effects }))
@@ -104,7 +116,7 @@ export function App() {
   const { project } = view
   const pattern = project.patterns.find((p) => p.id === view.pattern) ?? project.patterns[0]!
   const focused = project.channels.find((c) => c.id === view.focus)
-  const notice = error ?? view.audioError ?? (view.missing.length ? `Missing sounds: ${view.missing.join(', ')}` : null)
+  const notice = error ?? view.warning ?? view.audioError ?? (view.missing.length ? `Missing sounds: ${view.missing.join(', ')}` : null)
   const tab = view.song ? 'Song' : notes && focused ? 'Notes' : 'Beat'
   const show = async (name: string) => {
     setNotes(name === 'Notes')
@@ -138,12 +150,14 @@ export function App() {
             { name: 'Open…', keys: 'Ctrl O', run: () => update('open_project') },
             { name: 'Save', keys: 'Ctrl S', run: () => save(false) },
             { name: 'Save as…', keys: 'Ctrl Shift S', run: () => save(true) },
+            { name: 'Versions…', run: () => setDialog('versions') },
+            ...(unsaved.length ? [{ name: 'Recover unsaved work…', run: () => setDialog('recover') }] : []),
             { name: 'Export song as WAV…', run: () => exportAudio(false) },
             { name: 'Export each track as WAV…', run: () => exportAudio(true) },
             { name: 'Open the demo', run: () => create(true) },
           ]}>
             <span>{view.path?.split('/').pop() ?? project.name}</span>
-            {view.dirty && <i title="Unsaved changes" />}
+            {view.dirty && <i title="Unsaved changes. A copy is kept in case of a crash." />}
           </Menu>
         </div>
         <div className="deck">
@@ -193,6 +207,8 @@ export function App() {
           </button>
         </div>
       </div>}
+      {dialog === 'recover' && unsaved.length > 0 && <Recover unsaved={unsaved} onClose={() => setDialog(null)} />}
+      {dialog === 'versions' && <Versions view={view} onClose={() => setDialog(null)} />}
       <footer className="status">
         <button className={panels.browser ? 'on' : ''} aria-pressed={panels.browser} onClick={() => togglePanel('browser')}><Icon name="folder" />Sounds</button>
         <button className={panels.mixer ? 'on' : ''} aria-pressed={panels.mixer} onClick={() => togglePanel('mixer')}><Icon name="mixer" />Mixer</button>

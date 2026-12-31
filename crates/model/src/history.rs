@@ -35,14 +35,26 @@ impl History {
             && self.gesture.as_ref().is_some_and(|g| discriminant(g) == discriminant(&command));
         let previous = replace(&mut self.project, next);
         if !merge {
-            if self.undo.len() == LIMIT {
-                self.undo.remove(0);
-            }
-            self.undo.push(previous);
+            self.push(previous);
         }
         self.redo.clear();
         self.gesture = gesture.then_some(command);
         Ok(())
+    }
+
+    /// Swaps in a whole project, such as an earlier version, as one undoable step.
+    pub fn replace(&mut self, project: Project) {
+        let previous = replace(&mut self.project, project);
+        self.push(previous);
+        self.redo.clear();
+        self.gesture = None;
+    }
+
+    fn push(&mut self, previous: Project) {
+        if self.undo.len() == LIMIT {
+            self.undo.remove(0);
+        }
+        self.undo.push(previous);
     }
 
     /// Call when a drag ends, so the next one is a separate undo step.

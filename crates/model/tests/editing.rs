@@ -234,3 +234,16 @@ fn effects_are_checked_reordered_and_cleaned_up() {
     p.apply(&Command::RemoveChannel { channel: p.channels[0].id }).unwrap();
     assert_eq!(p.effect(comp).unwrap().key, None);
 }
+
+#[test]
+fn replacing_the_whole_project_is_one_undo_step() {
+    let mut h = History::new(Project::default());
+    let before = h.project().clone();
+    let after = Project { tempo: 70.0, ..Project::default() };
+    h.replace(after.clone());
+    assert_eq!(h.project(), &after);
+    assert!(h.undo());
+    assert_eq!(h.project(), &before);
+    assert!(h.redo());
+    assert_eq!(h.project(), &after);
+}

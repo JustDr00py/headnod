@@ -195,3 +195,18 @@ button.solo.on { background: #f2d06b; }
 .unit .knobs { display: flex; align-items: flex-end; gap: 2px; margin-top: 5px; }
 .unit label { flex-direction: column; align-items: flex-start; gap: 3px; font-size: 11px; margin: 0 4px; }
 .unit select { background-color: var(--base); }
+
+/* Recovery and versions */
+dialog { margin: auto; width: min(620px, 92vw); max-height: 80vh; padding: 18px 20px; flex-direction: column; gap: 12px; color: var(--cream); background: var(--panel); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 20px 60px #000a; }
+dialog[open] { display: flex; }
+dialog::backdrop { background: #0b0f12b0; }
+dialog h2 { font-size: 16px; }
+dialog p { color: var(--soft); }
+dialog ul { min-height: 0; padding: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; }
+dialog li { display: flex; align-items: center; gap: 8px; padding: 9px 12px; background: var(--well); border-radius: 8px; }
+dialog li div { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+dialog li b, dialog li span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+dialog li span { font-size: 12px; color: var(--soft); }
+dialog form { display: flex; gap: 8px; }
+dialog form input { flex: 1; min-width: 0; }
+dialog footer { display: flex; justify-content: flex-end; gap: 8px; }

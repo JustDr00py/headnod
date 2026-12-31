@@ -1,7 +1,7 @@
 use engine::device::{self, Output};
 use engine::{Controller, Plan, Scene};
 use model::{BAR, Command, History, Id, MAX_SONG, Note, PPQ, Project, STEP, recorded_length, recorded_start};
-use project::Bank;
+use project::{Bank, Unsaved, Version};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -37,7 +37,12 @@ pub struct Session {
     tidy: bool,
     pub keyboards: Vec<String>,
     saved: Project,
-    missing: Vec<String>,
+    /// Work left by runs that ended unexpectedly.
+    unsaved: Vec<(u32, Unsaved)>,
+    /// Why unsaved work is not being stored, if it is not.
+    pub unprotected: Option<String>,
+    /// Why the project named on the command line did not open.
+    not_opened: Option<String>,
     /// Lets the UI ignore a reply that arrives after a newer one.
     revision: u64,
 }
@@ -58,7 +63,18 @@ pub struct View {
     path: Option<PathBuf>,
     missing: Vec<String>,
     audio_error: Option<String>,
+    warning: Option<String>,
+    unsaved: usize,
     revision: u64,
+}
+
+/// Work that can be recovered.
+#[derive(Serialize)]
+pub struct Found {
+    id: u32,
+    time: u64,
+    path: Option<PathBuf>,
+    project: Project,
 }
 
 /// Ticks that a sample was most likely played for, if a small change of speed makes it fit whole bars.
@@ -83,7 +99,7 @@ impl Session {
         let mut s = Self {
             history: History::default(), output, path: None, audio_error, bank: Bank::default(), pattern: 1,
             song: false, focus: None, held: HashMap::new(), recording: false, tidy: true, keyboards: vec![],
-            saved: Project::default(), missing: vec![], revision: 0,
+            saved: Project::default(), unsaved: vec![], unprotected: None, not_opened: None, revision: 0,
         };
         s.reset(demo)?;
         Ok(s)
@@ -99,6 +115,8 @@ impl Session {
 
     pub fn view(&mut self) -> View {
         self.revision += 1;
+        let refs = self.history.project().channels.iter().filter_map(|c| c.sample.as_ref());
+        let missing = refs.filter(|r| self.bank.get(&r.hash).is_none()).map(|r| r.name.clone()).collect();
         View {
             project: self.history.project().clone(),
             pattern: self.pattern,
@@ -111,8 +129,10 @@ impl Session {
             can_redo: self.history.can_redo(),
             dirty: self.dirty(),
             path: self.path.clone(),
-            missing: self.missing.clone(),
+            missing,
             audio_error: self.audio_error.clone(),
+            warning: self.unprotected.clone().or(self.not_opened.clone()),
+            unsaved: self.unsaved.len(),
             revision: self.revision,
         }
     }
@@ -288,7 +308,7 @@ impl Session {
         self.bank.get(hash)
     }
 
-    fn replace(&mut self, project: Project, path: Option<PathBuf>, missing: Vec<String>) -> Result<View, String> {
+    fn replace(&mut self, project: Project, path: Option<PathBuf>) -> Result<View, String> {
         self.held.clear();
         self.recording = false;
         self.song = false;
@@ -299,7 +319,8 @@ impl Session {
         self.pattern = project.patterns.first().map_or(1, |p| p.id);
         self.saved = project.clone();
         self.history = History::new(project);
-        (self.path, self.missing) = (path, missing);
+        self.path = path;
+        self.not_opened = None;
         self.refresh()
     }
 
@@ -309,22 +330,85 @@ impl Session {
         } else {
             project::starter(&mut self.bank).map_err(|e| e.to_string())?
         };
-        self.replace(p, None, vec![])
+        self.replace(p, None)
     }
 
     pub fn open(&mut self, path: PathBuf) -> Result<View, String> {
         if !path.join("project.json").exists() {
             return Err("That folder is not a project: it has no project.json.".into());
         }
-        let (p, missing) = project::load(&path, &mut self.bank).map_err(|e| e.to_string())?;
-        self.replace(p, Some(path), missing)
+        let (p, _) = project::load(&path, &mut self.bank).map_err(|e| e.to_string())?;
+        self.replace(p, Some(path))
     }
 
-    pub fn save(&mut self, path: PathBuf) -> Result<View, String> {
-        project::save(&path, self.history.project(), &self.bank).map_err(|e| e.to_string())?;
-        self.saved = self.history.project().clone();
+    /// Opens the project named on the command line, or explains why not.
+    pub fn open_first(&mut self, path: PathBuf) {
+        let name = path.display().to_string();
+        if let Err(e) = self.open(path) {
+            self.not_opened = Some(format!("{name} was not opened. {e}"));
+        }
+    }
+
+    /// Saves, and keeps this state as a version.
+    pub fn save(&mut self, path: PathBuf, name: Option<&str>) -> Result<View, String> {
+        let project = self.history.project();
+        project::save(&path, project, &self.bank).map_err(|e| e.to_string())?;
+        let version = project::add_version(&path, project, name);
+        self.saved = project.clone();
         self.path = Some(path);
+        version.map_err(|e| format!("The project was saved, but no version was kept: {e}"))?;
         Ok(self.view())
+    }
+
+    pub fn save_version(&mut self, name: &str) -> Result<View, String> {
+        let path = self.path.clone().ok_or("Save the project first.")?;
+        self.save(path, Some(name))
+    }
+
+    pub fn versions(&self) -> Result<Vec<Version>, String> {
+        self.path.as_deref().map_or(Ok(vec![]), project::versions).map_err(|e| e.to_string())
+    }
+
+    /// Goes back to a version, as an edit that can be undone.
+    pub fn restore_version(&mut self, id: &str) -> Result<View, String> {
+        let path = self.path.clone().ok_or("Save the project first.")?;
+        let project = project::load_version(&path, id, &mut self.bank).map_err(|e| e.to_string())?;
+        self.record(false)?;
+        self.history.replace(project);
+        self.refresh()
+    }
+
+    pub fn set_unsaved(&mut self, found: Vec<Unsaved>) {
+        self.unsaved = (0..).zip(found).collect();
+    }
+
+    pub fn unsaved(&self) -> Vec<Found> {
+        let found = |(id, u): &(u32, Unsaved)| Found { id: *id, time: u.time, path: u.path.clone(), project: u.project.clone() };
+        self.unsaved.iter().map(found).collect()
+    }
+
+    /// Removes one piece of found work from the list, leaving its files alone.
+    pub fn take_unsaved(&mut self, id: u32) -> Result<Unsaved, String> {
+        let at = self.unsaved.iter().position(|u| u.0 == id).ok_or("That work is no longer available.")?;
+        Ok(self.unsaved.remove(at).1)
+    }
+
+    /// Opens found work with its changes still unsaved. The caller deletes it once it is stored again.
+    pub fn recover(&mut self, id: u32) -> Result<Unsaved, String> {
+        let at = self.unsaved.iter().position(|u| u.0 == id).ok_or("That work is no longer available.")?;
+        let work = &self.unsaved[at].1;
+        work.load(&mut self.bank).map_err(|e| e.to_string())?;
+        // If the saved project is gone or damaged, saving asks for a new place.
+        let saved = work.path.clone().and_then(|p| Some((project::load(&p, &mut self.bank).ok()?.0, p)));
+        let (saved, path) = saved.map_or((Project::default(), None), |(s, p)| (s, Some(p)));
+        self.replace(work.project.clone(), path)?;
+        self.saved = saved;
+        self.take_unsaved(id)
+    }
+
+    /// Copies what is needed to store unsaved changes, if there are any.
+    pub fn unsaved_changes(&self) -> Option<(Project, Option<PathBuf>, Bank)> {
+        self.dirty().then(|| (self.history.project().clone(), self.path.clone(), self.bank.clone()))
     }
 }
 

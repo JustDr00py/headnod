@@ -1,5 +1,6 @@
 use model::{Command, Project};
 use project::*;
+use std::path::Path;
 
 fn kit_project(bank: &mut Bank) -> Project {
     let mut p = Project::default();
@@ -49,4 +50,89 @@ fn unsafe_and_newer_projects_are_refused() {
     p.format_version = 99;
     write(&p);
     assert!(matches!(load(dir.path(), &mut bank), Err(Error::TooNew(99))));
+}
+
+#[test]
+fn a_project_with_a_missing_sample_can_still_be_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut bank = Bank::default();
+    let p = kit_project(&mut bank);
+    // Nothing is in this bank, as if every file had been lost.
+    save(dir.path(), &p, &Bank::default()).unwrap();
+    let (loaded, missing) = load(dir.path(), &mut Bank::default()).unwrap();
+    assert_eq!((loaded, missing.len()), (p.clone(), p.channels.len()));
+}
+
+#[test]
+fn unsaved_work_is_found_after_a_crash_and_only_then() {
+    let root = tempfile::tempdir().unwrap();
+    let mut bank = Bank::default();
+    let p = kit_project(&mut bank);
+    let (mut run, found) = Recovery::start(root.path()).unwrap();
+    assert!(found.is_empty());
+    run.keep(&p, Some(Path::new("/music/Beat")), &bank).unwrap();
+    // Another window opened meanwhile must not take work that is still in use.
+    let (other, found) = Recovery::start(root.path()).unwrap();
+    assert!(found.is_empty());
+    other.finish().unwrap();
+    // Dropping without finishing is what a crash leaves behind.
+    drop(run);
+    let (run, mut found) = Recovery::start(root.path()).unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!((&found[0].project, found[0].path.as_deref()), (&p, Some(Path::new("/music/Beat"))));
+    // Only one window is offered it.
+    let (third, others) = Recovery::start(root.path()).unwrap();
+    assert!(others.is_empty());
+    third.finish().unwrap();
+    let mut fresh = Bank::default();
+    let work = found.remove(0);
+    work.load(&mut fresh).unwrap();
+    for r in p.channels.iter().filter_map(|c| c.sample.as_ref()) {
+        assert_eq!(fresh.get(&r.hash), bank.get(&r.hash));
+    }
+    work.delete().unwrap();
+    run.finish().unwrap();
+    assert!(Recovery::start(root.path()).unwrap().1.is_empty());
+}
+
+#[test]
+fn saved_work_is_not_offered_after_a_crash() {
+    let root = tempfile::tempdir().unwrap();
+    let mut bank = Bank::default();
+    let p = kit_project(&mut bank);
+    let (mut run, _) = Recovery::start(root.path()).unwrap();
+    run.keep(&p, None, &bank).unwrap();
+    run.clear().unwrap();
+    drop(run);
+    assert!(Recovery::start(root.path()).unwrap().1.is_empty());
+}
+
+#[test]
+fn unreadable_unsaved_work_is_left_alone() {
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().join("7/unsaved.json");
+    std::fs::create_dir(root.path().join("7")).unwrap();
+    std::fs::write(&file, "half a fi").unwrap();
+    assert!(Recovery::start(root.path()).unwrap().1.is_empty());
+    assert!(file.exists());
+}
+
+#[test]
+fn versions_return_the_project_as_it_was() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut bank = Bank::default();
+    let first = kit_project(&mut bank);
+    let mut second = first.clone();
+    second.apply(&Command::RemoveChannel { channel: first.channels[0].id }).unwrap();
+    for (p, name) in [(&first, None), (&first, None), (&second, Some("No kick"))] {
+        save(dir.path(), p, &bank).unwrap();
+        add_version(dir.path(), p, name).unwrap();
+    }
+    let list = versions(dir.path()).unwrap();
+    // Saving twice without changes makes one version.
+    assert_eq!(list.iter().map(|v| v.name.as_deref()).collect::<Vec<_>>(), [Some("No kick"), None]);
+    let mut fresh = Bank::default();
+    assert_eq!(load_version(dir.path(), &list[1].id, &mut fresh).unwrap(), first);
+    assert!(fresh.get(&first.channels[0].sample.as_ref().unwrap().hash).is_some());
+    assert!(matches!(load_version(dir.path(), "../project", &mut fresh), Err(Error::BadReference)));
 }

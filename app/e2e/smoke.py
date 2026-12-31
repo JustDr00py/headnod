@@ -1,13 +1,15 @@
-"""Drives the real app through WebKitWebDriver: painting, velocity, undo, playback, patterns.
+"""Drives the real app through WebKitWebDriver: painting, velocity, undo, playback, patterns, crash recovery.
 
-Usage: python3 -I app/e2e/smoke.py [steps.png] [roll.png] [synth.png] [song.png] [audio.png] [effects.png]   (build the app first; plays silently)
+Usage: python3 -I app/e2e/smoke.py [steps.png] [roll.png] [synth.png] [song.png] [audio.png] [effects.png] [recover.png] [versions.png]
+(build the app first, and the cli package for its demo project; plays silently)
 """
-import base64, json, math, os, struct, subprocess, shutil, sys, tempfile, time, urllib.request, wave
+import base64, json, math, os, signal, struct, subprocess, shutil, sys, tempfile, time, urllib.request, wave
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 PORT = 4455
-driver = subprocess.Popen(["WebKitWebDriver", f"--port={PORT}"], env={**os.environ, "TAURI_AUTOMATION": "true", "TAURI_WEBVIEW_AUTOMATION": "true"})
+data = tempfile.mkdtemp(prefix="smoke-data-")
+driver = subprocess.Popen(["WebKitWebDriver", f"--port={PORT}"], env={**os.environ, "OPENSTUDIO_DATA": data, "TAURI_AUTOMATION": "true", "TAURI_WEBVIEW_AUTOMATION": "true"})
 session = None
 folder = None
 
@@ -19,6 +21,30 @@ def call(method, path, body=None):
         return json.load(urllib.request.urlopen(r, timeout=20))["value"]
     except urllib.error.HTTPError as e:
         raise RuntimeError(e.read().decode()) from None
+
+
+def start(*args):
+    global session
+    session = call("POST", "/session", {"capabilities": {"alwaysMatch": {"webkitgtk:browserOptions": {"binary": str(ROOT / "target/release/openstudio"), "args": list(args)}}}})["sessionId"]
+    time.sleep(2)
+
+
+def crash():
+    """Kills the app this test started, giving it no chance to tidy up."""
+    global session
+    for pid in subprocess.run(["pgrep", "-P", str(driver.pid)], capture_output=True, text=True).stdout.split():
+        if os.path.basename(os.readlink(f"/proc/{pid}/exe")) == "openstudio":
+            os.kill(int(pid), signal.SIGKILL)
+            break
+    else:
+        raise RuntimeError("the app was not found")
+    time.sleep(0.5)
+    try:
+        call("DELETE", f"/session/{session}")
+    except Exception:
+        pass
+    session = None
+    time.sleep(1)
 
 
 def js(script, *args):
@@ -91,10 +117,7 @@ def check(what, got, want):
 check.failed = False
 try:
     time.sleep(1)
-    session = call("POST", "/session", {"capabilities": {"alwaysMatch": {"webkitgtk:browserOptions": {"binary": str(ROOT / "target/release/openstudio"), "args": []}}}})["sessionId"]
-    time.sleep(2)
-    # The panel layout is stored with the user's own settings, so put it back afterwards.
-    layout = js("return [localStorage.getItem('panels'),localStorage.getItem('folder')]")
+    start()
     invoke("edit", {"command": {"type": "setMasterGain", "gain": 0}, "gesture": False})
 
     drag([(0, 0)])
@@ -281,13 +304,71 @@ try:
     check("no error is shown", js("return document.querySelectorAll('.error').length"), 0)
     if len(sys.argv) > 1:
         Path(sys.argv[1]).write_bytes(base64.b64decode(call("GET", f"/session/{session}/screenshot")))
+
+    unsaved = song()
+    time.sleep(3)
+    crash()
+    start()
+    dialog = lambda: js("return document.querySelector('dialog')?.ariaLabel ?? null")
+    check("after a crash, unsaved work is offered", dialog(), "Unsaved work was found")
+    if len(sys.argv) > 7:
+        Path(sys.argv[7]).write_bytes(base64.b64decode(call("GET", f"/session/{session}/screenshot")))
+    check("the safe choice is focused", js("return document.activeElement.textContent"), "Recover")
+    # Crashing again before deciding must not lose it.
+    crash()
+    start()
+    js("[...document.querySelectorAll('dialog button')].find(b=>b.textContent==='Recover').click()")
+    time.sleep(1.5)
+    v = invoke("view")
+    check("recovering restores everything", v["project"] == unsaved, True)
+    check("its sounds are back and it still counts as unsaved", [v["missing"], v["dirty"], v["unsaved"], dialog()], [[], True, 0, None])
+    crash()
+    start()
+    check("recovered work is protected too", dialog(), "Unsaved work was found")
+    delete = "[...document.querySelectorAll('dialog button')].find(b=>b.textContent.startsWith('Delete')).click()"
+    js(delete)
+    time.sleep(0.3)
+    check("deleting asks first", invoke("view")["unsaved"], 1)
+    js(delete)
+    time.sleep(0.5)
+    check("then it is gone", [invoke("view")["unsaved"], dialog()], [0, None])
+    crash()
+
+    beat = f"{folder}/My beat"
+    subprocess.run([ROOT / "target/release/cli", "demo", beat], check=True)
+    start(beat)
+    check("a project opens from the command line, with nothing to recover", [invoke("view")["path"], dialog()], [beat, None])
+    tempo = lambda: song()["tempo"]
+    first = tempo()
+    press_ctrl_s = lambda: (js("dispatchEvent(new KeyboardEvent('keydown',{key:'s',code:'KeyS',ctrlKey:true}))"), time.sleep(0.6))
+    press_ctrl_s()
+    invoke("edit", {"command": {"type": "setTempo", "bpm": 70}, "gesture": False})
+    time.sleep(3)
+    press_ctrl_s()
+    check("saving keeps versions", [v["project"]["tempo"] for v in invoke("versions")], [70, first])
+    check("saving in place clears the unsaved mark", invoke("view")["dirty"], False)
+    click("Project menu")
+    click("Versions")
+    js("""const i=document.querySelector('dialog input');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(i,'Slow take');i.dispatchEvent(new Event('input',{bubbles:true}))""")
+    time.sleep(0.2)
+    js("[...document.querySelectorAll('dialog button')].find(b=>b.textContent==='Save version').click()")
+    time.sleep(0.6)
+    rows = lambda: js("return [...document.querySelectorAll('dialog li b')].map(b=>b.textContent)")
+    check("a version can be named", [len(rows()), rows()[0]], [3, "Slow take"])
+    if len(sys.argv) > 8:
+        Path(sys.argv[8]).write_bytes(base64.b64decode(call("GET", f"/session/{session}/screenshot")))
+    js("[...document.querySelectorAll('dialog li button')].at(-1).click()")
+    time.sleep(0.6)
+    check("an older version can be restored", [tempo(), dialog()], [first, None])
+    invoke("undo")
+    check("and restoring can be undone", tempo(), 70)
+    time.sleep(3)
+    crash()
+    start(beat)
+    check("work that was saved is not offered after a crash", dialog(), None)
+    check("no error is shown at the end", js("return document.querySelectorAll('.error').length"), 0)
 finally:
     if session:
-        try:
-            js("['panels','folder'].forEach((k,i)=>arguments[0][i]===null?localStorage.removeItem(k):localStorage.setItem(k,arguments[0][i]))", layout)
-            time.sleep(1)
-        except Exception as e:
-            print("could not restore the panel layout:", e)
         try:
             call("DELETE", f"/session/{session}")
         except Exception as e:
@@ -295,4 +376,5 @@ finally:
     driver.terminate()
     if folder:
         shutil.rmtree(folder)
+    shutil.rmtree(data, ignore_errors=True)
 sys.exit(check.failed)

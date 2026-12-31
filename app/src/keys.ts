@@ -31,7 +31,7 @@ export function setTyping(typing: boolean) {
 export function computerKeys(): () => void {
   const down = (e: KeyboardEvent) => {
     const field = e.target instanceof HTMLSelectElement || (e.target instanceof HTMLInputElement && e.target.type === 'number')
-    if (!useStore.getState().typing || field || e.ctrlKey || e.altKey || e.metaKey) return
+    if (!useStore.getState().typing || field || document.querySelector('dialog[open]') || e.ctrlKey || e.altKey || e.metaKey) return
     const shift = { BracketLeft: -1, BracketRight: 1 }[e.code]
     const pitch = pitchOf(e.code, octave)
     if (shift === undefined && pitch === null) return

@@ -1,7 +1,9 @@
 //! Projects on disk: a folder holding `project.json` and `samples/<sha256>.wav`.
 mod demo;
+mod safety;
 
 pub use demo::{demo, starter};
+pub use safety::{Recovery, Unsaved, Version, add_version, load_version, versions};
 
 use dsp::Sample;
 use model::{FORMAT_VERSION, Project, SampleRef};
@@ -25,13 +27,11 @@ pub enum Error {
     TooNew(u32),
     #[error("project.json contains an invalid sample reference")]
     BadReference,
-    #[error("the audio for \"{0}\" is not loaded, so the project was not saved")]
-    MissingAudio(String),
 }
 
 /// Decoded audio by content hash. Nothing is removed while the app runs, so the audio thread
 /// never holds the last reference to a sample.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Bank(HashMap<String, Arc<Sample>>);
 
 impl Bank {
@@ -116,29 +116,22 @@ pub fn read_wav(path: &Path) -> Result<Sample, Error> {
     Ok(Sample { rate: spec.sample_rate, frames })
 }
 
-pub fn save(dir: &Path, project: &Project, bank: &Bank) -> Result<(), Error> {
+/// Writes the audio that `dir` does not have yet. Audio that was already missing when the project
+/// was opened is skipped, so one lost file does not stop the rest from being saved.
+fn write_samples(dir: &Path, project: &Project, bank: &Bank) -> Result<(), Error> {
     let samples = dir.join("samples");
     fs::create_dir_all(&samples)?;
     for r in project.channels.iter().filter_map(|c| c.sample.as_ref()) {
         let path = samples.join(format!("{}.wav", r.hash));
-        if !path.exists() {
-            let sample = bank.get(&r.hash).ok_or_else(|| Error::MissingAudio(r.name.clone()))?;
+        if let Some(sample) = bank.get(&r.hash).filter(|_| !path.exists()) {
             write_wav(&path, &sample)?;
         }
     }
-    let json = serde_json::to_vec_pretty(project)?;
-    write_atomic(&dir.join("project.json"), |f| Ok(f.write_all(&json)?))
+    Ok(())
 }
 
-/// Loads a project and adds its audio to `bank`. Also returns the names of samples that could not
-/// be read, so one missing file does not block the whole project.
-pub fn load(dir: &Path, bank: &mut Bank) -> Result<(Project, Vec<String>), Error> {
-    let json: serde_json::Value = serde_json::from_slice(&fs::read(dir.join("project.json"))?)?;
-    let version = json["format_version"].as_u64().unwrap_or(0) as u32;
-    if version > FORMAT_VERSION {
-        return Err(Error::TooNew(version));
-    }
-    let project: Project = serde_json::from_value(json)?;
+/// Adds a project's audio to `bank`, and returns the names of samples that could not be read.
+fn read_samples(dir: &Path, project: &Project, bank: &mut Bank) -> Result<Vec<String>, Error> {
     let mut missing = vec![];
     for r in project.channels.iter().filter_map(|c| c.sample.as_ref()) {
         // The hash becomes a file name, so a crafted project must not point outside its folder.
@@ -152,5 +145,27 @@ pub fn load(dir: &Path, bank: &mut Bank) -> Result<(Project, Vec<String>), Error
             }
         }
     }
+    Ok(missing)
+}
+
+fn parse(json: serde_json::Value) -> Result<Project, Error> {
+    let version = json["format_version"].as_u64().unwrap_or(0) as u32;
+    if version > FORMAT_VERSION {
+        return Err(Error::TooNew(version));
+    }
+    Ok(serde_json::from_value(json)?)
+}
+
+pub fn save(dir: &Path, project: &Project, bank: &Bank) -> Result<(), Error> {
+    write_samples(dir, project, bank)?;
+    let json = serde_json::to_vec_pretty(project)?;
+    write_atomic(&dir.join("project.json"), |f| Ok(f.write_all(&json)?))
+}
+
+/// Loads a project and adds its audio to `bank`. Also returns the names of samples that could not
+/// be read, so one missing file does not block the whole project.
+pub fn load(dir: &Path, bank: &mut Bank) -> Result<(Project, Vec<String>), Error> {
+    let project = parse(serde_json::from_slice(&fs::read(dir.join("project.json"))?)?)?;
+    let missing = read_samples(dir, &project, bank)?;
     Ok((project, missing))
 }

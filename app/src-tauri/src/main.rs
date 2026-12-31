@@ -4,8 +4,9 @@ mod session;
 
 use engine::midi::{self, MidiNote};
 use model::{Command, EffectKind, Id, Param};
+use project::{Recovery, Version};
 use serde::Serialize;
-use session::{Session, View};
+use session::{Found, Session, View};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
@@ -13,6 +14,10 @@ use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 
 const APP_NAME: &str = "OpenStudio";
+/// The most work a crash can lose.
+const AUTOSAVE: Duration = Duration::from_secs(2);
+/// Where unsaved work is stored. Empty in benchmarks and while closing. Lock it before the session.
+type Keeper = Mutex<Option<Recovery>>;
 type Shared<'a> = State<'a, Mutex<Session>>;
 type Reply<T> = Result<T, String>;
 
@@ -300,7 +305,65 @@ async fn save_project(app: AppHandle, s: Shared<'_>, save_as: bool) -> Reply<Vie
             p
         }
     };
-    lock(&s).save(path)
+    lock(&s).save(path, None)
+}
+
+#[tauri::command]
+async fn versions(s: Shared<'_>) -> Reply<Vec<Version>> {
+    lock(&s).versions()
+}
+
+#[tauri::command]
+async fn save_version(s: Shared<'_>, name: String) -> Reply<View> {
+    lock(&s).save_version(&name)
+}
+
+#[tauri::command]
+async fn restore_version(s: Shared<'_>, id: String) -> Reply<View> {
+    lock(&s).restore_version(&id)
+}
+
+/// Stores unsaved changes for after a crash, or clears them once saved. False if the app is closing.
+fn autosave(app: &AppHandle) -> bool {
+    let keeper = app.state::<Keeper>();
+    let mut keeper = keeper.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(recovery) = keeper.as_mut() else { return false };
+    // The session is only locked while copying, so slow disks do not stall the interface.
+    let work = lock(&app.state()).unsaved_changes();
+    let result = match &work {
+        Some((project, path, bank)) => recovery.keep(project, path.as_deref(), bank),
+        None => recovery.clear(),
+    };
+    let problem = result.err().map(|e| format!("Save soon: unsaved changes would be lost in a crash. {e}"));
+    let old = std::mem::replace(&mut lock(&app.state()).unprotected, problem.clone());
+    if old != problem {
+        let _ = app.emit("changed", ());
+    }
+    true
+}
+
+#[tauri::command]
+fn unsaved(s: Shared) -> Vec<Found> {
+    lock(&s).unsaved()
+}
+
+#[tauri::command]
+async fn recover(app: AppHandle, s: Shared<'_>, id: u32) -> Reply<View> {
+    if may_discard(&app) {
+        let old = lock(&s).recover(id)?;
+        // The old copy goes only once this run has its own.
+        if autosave(&app) && lock(&s).unprotected.is_none() {
+            old.delete().map_err(text)?;
+        }
+    }
+    Ok(lock(&s).view())
+}
+
+#[tauri::command]
+async fn forget_unsaved(s: Shared<'_>, id: u32) -> Reply<View> {
+    let work = lock(&s).take_unsaved(id)?;
+    work.delete().map_err(text)?;
+    Ok(lock(&s).view())
 }
 
 #[tauri::command]
@@ -328,17 +391,46 @@ fn bench_done(app: AppHandle, s: Shared, report: String) {
 
 fn main() {
     // `--bench` scrolls 5,000 notes while audio plays silently, prints timings and exits.
-    // `--bench-empty` does the same with nothing to draw. `--demo` opens the demo beat.
+    // `--bench-empty` does the same with nothing to draw. `--demo` opens the demo beat, and a
+    // folder name opens that project.
     let flag = |name: &str| std::env::args().any(|a| a == name);
     let (empty, demo) = (flag("--bench-empty"), flag("--demo"));
     let bench = empty || flag("--bench");
     let result = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(move |app| {
-            app.manage(Mutex::new(Session::new(bench, bench || demo)?));
+            let mut session = Session::new(bench, bench || demo)?;
+            if let Some(path) = std::env::args_os().skip(1).find(|a| !a.to_string_lossy().starts_with('-')) {
+                session.open_first(path.into());
+            }
+            // Tests use their own folder, to stay away from the user's work and settings.
+            let test_data = std::env::var_os("OPENSTUDIO_DATA").map(PathBuf::from);
+            let mut recovery = None;
+            if !bench {
+                let data = test_data.clone().map_or_else(|| app.path().app_data_dir(), Ok)?;
+                match Recovery::start(&data.join("recovery")) {
+                    Ok((r, found)) => {
+                        session.set_unsaved(found);
+                        recovery = Some(r);
+                    }
+                    Err(e) => session.unprotected = Some(format!("Save often: unsaved changes would be lost in a crash. {e}")),
+                }
+            }
+            app.manage(Mutex::new(session));
+            app.manage(Keeper::new(recovery));
+            let saver = app.handle().clone();
+            std::thread::spawn(move || {
+                while autosave(&saver) {
+                    std::thread::sleep(AUTOSAVE);
+                }
+            });
             let page = if empty { "index.html#bench-empty" } else if bench { "index.html#bench" } else { "index.html" };
-            WebviewWindowBuilder::new(app, "main", WebviewUrl::App(page.into()))
-                .title(APP_NAME).inner_size(1280.0, 800.0).min_inner_size(900.0, 560.0).build()?;
+            let mut window = WebviewWindowBuilder::new(app, "main", WebviewUrl::App(page.into()))
+                .title(APP_NAME).inner_size(1280.0, 800.0).min_inner_size(900.0, 560.0);
+            if let Some(data) = test_data {
+                window = window.data_directory(data.join("window"));
+            }
+            window.build()?;
             let (keys, names) = (app.handle().clone(), app.handle().clone());
             midi::listen(
                 APP_NAME,
@@ -361,6 +453,11 @@ fn main() {
                 // Dialogs block, which the main thread must not do.
                 std::thread::spawn(move || {
                     if may_discard(window.app_handle()) {
+                        // Taking it waits for a copy being written, and stops further ones.
+                        let recovery = window.state::<Keeper>().lock().unwrap_or_else(|e| e.into_inner()).take();
+                        if let Some(Err(e)) = recovery.map(Recovery::finish) {
+                            eprintln!("could not remove the recovery folder: {e}");
+                        }
                         let _ = lock(&window.app_handle().state()).audio().map(|a| a.stop());
                         std::thread::sleep(Duration::from_millis(20));
                         let _ = window.destroy();
@@ -371,7 +468,8 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             view, edit, end_gesture, undo, redo, select_pattern, play, stop, set_song, edit_pattern, seek, record, set_tidy, focus_channel,
             release_keys, key, transport, preview_channel, browse,
-            pick_sample_folder, preview_file, add_file, add_audio, waveform, effects, export, new_project, open_project, save_project, bench_done
+            pick_sample_folder, preview_file, add_file, add_audio, waveform, effects, export, new_project, open_project, save_project, versions, save_version, restore_version,
+            unsaved, recover, forget_unsaved, bench_done
         ])
         .run(tauri::generate_context!());
     if let Err(e) = result {
