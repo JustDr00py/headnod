@@ -146,10 +146,10 @@ export function App() {
       if (p.type === 'leave' || document.querySelector('dialog[open]')) return dragLeave()
       const { x, y } = p.position
       if (p.type !== 'drop') return void dragOver(x, y)
-      const sounds = p.paths.filter((f) => /\.(wav|flac|ogg|mp3|aiff?|aifc|sfz)$/i.test(f))
+      const sounds = p.paths.filter((f) => /\.(wav|flac|ogg|mp3|aiff?|aifc|sfz|sf[23])$/i.test(f))
       if (!sounds.length) {
         dragLeave()
-        useStore.setState({ error: 'Only sound files (WAV, FLAC, OGG, MP3, AIFF) and SFZ instruments can be added.' })
+        useStore.setState({ error: 'Only sound files (WAV, FLAC, OGG, MP3, AIFF) and instruments (SFZ, SF2, SF3) can be added.' })
       } else if (!dropSounds(sounds, x, y)) useStore.setState({ info: 'Drop sounds on the beat, or on a lane in the song.' })
     })
     return () => {

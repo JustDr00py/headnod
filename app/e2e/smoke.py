@@ -778,8 +778,52 @@ try:
     check("instruments are not layered", "cannot be layered" in js("return document.querySelector('.error')?.textContent ?? ''"), True)
     js("document.querySelector('.error button').click()")
     for _ in range(3):
-        invoke("undo")
+        click("Undo")
+        time.sleep(0.2)
     check("adding one can be undone", song() == whole, True)
+    # SoundFonts: a folder of instruments in one file.
+    part = lambda name, data: name + struct.pack("<I", len(data)) + data
+    several = lambda name, *parts: part(b"LIST", name + b"".join(parts))
+    words = lambda *w: struct.pack(f"<{len(w)}H", *(x & 0xffff for x in w))
+    preset = lambda name, program, bank, bag: name.ljust(20, b"\0") + words(program, bank, bag, 0, 0, 0, 0, 0, 0)
+    tone = b"".join(struct.pack("<h", int(9000 * math.sin(i * math.tau / 100))) for i in range(9600)) + bytes(92)
+    header = lambda name, end: name.ljust(20, b"\0") + struct.pack("<5I", 0, end, 100, 9500, 48000) + bytes([69, 0]) + words(0, 1)
+    font = part(b"RIFF", b"sfbk" + several(b"sdta", part(b"smpl", tone)) + several(b"pdta",
+        part(b"phdr", preset(b"Soft Keys", 0, 0, 0) + preset(b"Warm Bass", 33, 0, 1) + preset(b"Room Kit", 0, 128, 2) + preset(b"EOP", 0, 0, 3)),
+        part(b"pbag", words(0, 0, 1, 0, 2, 0, 3, 0)), part(b"pmod", bytes(10)), part(b"pgen", words(41, 0, 41, 0, 41, 0, 0, 0)),
+        part(b"inst", b"I".ljust(20, b"\0") + words(0) + b"EOI".ljust(20, b"\0") + words(1)), part(b"ibag", words(0, 0, 2, 0)),
+        part(b"imod", bytes(10)), part(b"igen", words(54, 1, 53, 0, 0, 0)), part(b"shdr", header(b"Tone", 9600) + header(b"EOS", 0))))
+    Path(folder, "zSet.sf2").write_bytes(font)
+    click("Sounds")
+    click("Sounds")
+    time.sleep(0.5)
+    entries = lambda: js("return [...document.querySelectorAll('.browser li')].map((l)=>l.querySelector('button').textContent)")
+    check("a SoundFont is listed like a folder", "▸ zSet.sf2SoundFont" in entries(), True)
+    js("[...document.querySelectorAll('.browser li button')].find((b)=>b.textContent.includes('zSet.sf2')).click()")
+    time.sleep(0.5)
+    check("and holds instruments with names", entries()[1:], ["Soft Keys", "Warm Bass", "Room Kitdrum kit"])
+    file, to = spot_of("000-033"), at_row(len(was))
+    mouse([go(*file), press_, go(file[0] + 30, file[1] + 30), go(*to), lift])
+    time.sleep(0.6)
+    bass = song()["channels"][-1]
+    check("one of them can be dropped on the beat", [bass["name"], bass["instrument"]["key"], bass["instrument"]["path"].endswith("zSet.sf2/000-033")], ["Warm Bass", 60, True])
+    js("[...document.querySelectorAll('.names .sound')].at(-1).click()")
+    time.sleep(0.5)
+    if len(sys.argv) > 25:
+        Path(sys.argv[25]).write_bytes(base64.b64decode(call("GET", f"/session/{session}/screenshot")))
+    check("its panel offers the others", js("return [...document.querySelector('.instrument select').options].map((o)=>o.text)"), ["Soft Keys", "Warm Bass", "Room Kit"])
+    js("const s=document.querySelector('.instrument select');s.value=s.options[2].value;s.dispatchEvent(new Event('change',{bubbles:true}))")
+    time.sleep(0.6)
+    now = song()["channels"][-1]
+    check("and changes to them", [now["id"] == bass["id"], now["instrument"]["name"], now["instrument"]["key"]], [True, "Room Kit", 36])
+    check("drums have their names", js("return [...document.querySelectorAll('.instrument select')[1].options].some((o)=>o.text==='D2 · Snare')"), True)
+    check("nothing went wrong", js("return document.querySelector('.error')?.textContent ?? ''"), "")
+    for _ in range(2):
+        click("Undo")
+        time.sleep(0.2)
+    check("and that can be undone", song() == whole, True)
+    js("[...document.querySelectorAll('.browser li button')][0].click()")
+    time.sleep(0.4)
     # The Sound Library. This downloads 9 MB from GitHub, and the start of something bigger.
     packs = lambda: {p["id"]: p for p in invoke("library")}
     row = lambda pack, script: js(f"const r=document.querySelector(`[data-pack=\"{pack}\"]`);{script}")

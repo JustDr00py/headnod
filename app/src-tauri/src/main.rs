@@ -313,13 +313,20 @@ fn list(shelf: &Shelf, path: PathBuf) -> Reply<Listing> {
             }
         });
     }
+    let parent = path.parent().map(Into::into);
+    // A SoundFont is like a folder of instruments.
+    if project::soundfont(&path).as_deref() == Some(&path) {
+        let programs = project::programs(&path).map_err(text)?;
+        let files = programs.iter().map(|p| p.id.clone()).collect();
+        return Ok(Listing { path, parent, folders: vec![], files, labels: programs.into_iter().map(|p| (p.id, p.name)).collect() });
+    }
     let (mut folders, mut files) = (vec![], vec![]);
     for entry in std::fs::read_dir(&path).map_err(text)?.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
         if name.starts_with('.') {
             continue;
         }
-        if entry.path().is_dir() {
+        if entry.path().is_dir() || project::soundfont(&entry.path()).as_deref() == Some(&entry.path()) {
             folders.push(name);
         } else if Path::new(&name).extension().is_some_and(|e| e.eq_ignore_ascii_case("sfz") || project::FORMATS.iter().any(|f| e.eq_ignore_ascii_case(f))) {
             files.push(name);
@@ -327,7 +334,7 @@ fn list(shelf: &Shelf, path: PathBuf) -> Reply<Listing> {
     }
     folders.sort_by_key(|n| n.to_lowercase());
     files.sort_by_key(|n| n.to_lowercase());
-    Ok(Listing { parent: path.parent().map(Into::into), path, folders, files, labels: HashMap::new() })
+    Ok(Listing { path, parent, folders, files, labels: HashMap::new() })
 }
 
 #[tauri::command]
@@ -438,19 +445,18 @@ async fn remove_pack(app: AppHandle, shelf: State<'_, Shelf>, id: String) -> Rep
 }
 
 fn is_instrument(path: &Path) -> bool {
-    path.extension().is_some_and(|e| e.eq_ignore_ascii_case("sfz"))
+    path.extension().is_some_and(|e| e.eq_ignore_ascii_case("sfz")) || project::soundfont(path).is_some()
 }
 
-/// Loads an instrument if the file is one. The lock is not held during the slow part.
-fn load_instrument(s: &Shared, path: &Path) -> Reply<bool> {
-    if !is_instrument(path) {
-        return Ok(false);
+/// Loads an instrument if the file is one, and says where it is kept. The lock is not held during the
+/// slow part.
+fn load_instrument(s: &Shared, path: &Path) -> Reply<Option<PathBuf>> {
+    let Some(path) = project::instrument_path(path).map_err(text)? else { return Ok(None) };
+    if lock(s).instrument(&path).is_none() {
+        let instrument = project::read_instrument(&path).map_err(text)?;
+        lock(s).keep_instrument(&path, instrument);
     }
-    if lock(s).instrument(path).is_none() {
-        let instrument = project::read_instrument(path).map_err(text)?;
-        lock(s).keep_instrument(path, instrument);
-    }
-    Ok(true)
+    Ok(Some(path))
 }
 
 #[derive(Serialize)]
@@ -459,18 +465,24 @@ struct InstrumentInfo {
     keys: Vec<(u8, Option<String>)>,
     /// What will not be heard.
     skipped: Vec<String>,
+    /// The other instruments in the same SoundFont, with their paths.
+    others: Vec<(PathBuf, String)>,
 }
 
 #[tauri::command]
-fn instrument_info(s: Shared, path: PathBuf) -> Option<InstrumentInfo> {
-    let i = lock(&s).instrument(&path)?;
-    Some(InstrumentInfo { keys: i.keys().map(|k| (k, i.labels.get(&k).cloned())).collect(), skipped: i.skipped.clone() })
+async fn instrument_info(s: Shared<'_>, path: PathBuf) -> Reply<Option<InstrumentInfo>> {
+    let Some(i) = lock(&s).instrument(&path) else { return Ok(None) };
+    let others = project::soundfont(&path).and_then(|file| {
+        Some(project::programs(&file).ok()?.into_iter().map(|p| (file.join(p.id), p.name)).collect())
+    }).unwrap_or_default();
+    Ok(Some(InstrumentInfo { keys: i.keys().map(|k| (k, i.labels.get(&k).cloned())).collect(), skipped: i.skipped.clone(), others }))
 }
 
 #[tauri::command]
 async fn preview_file(s: Shared<'_>, path: PathBuf) -> Reply<()> {
-    if load_instrument(&s, &path)? {
-        return lock(&s).hear_instrument(&path);
+    let known = project::instrument_path(&path).map_err(text)?.is_some_and(|p| lock(&s).instrument(&p).is_some());
+    if let Some(path) = load_instrument(&s, &path)? {
+        return lock(&s).hear_instrument(&path, !known);
     }
     // Decode before locking, so a long file cannot stall the interface.
     let sample = project::read_audio(&path).map_err(text)?;
@@ -479,7 +491,7 @@ async fn preview_file(s: Shared<'_>, path: PathBuf) -> Reply<()> {
 
 #[tauri::command]
 async fn add_file(s: Shared<'_>, path: PathBuf) -> Reply<View> {
-    if load_instrument(&s, &path)? {
+    if let Some(path) = load_instrument(&s, &path)? {
         return lock(&s).use_instrument(&path, None);
     }
     let sample = project::read_audio(&path).map_err(text)?;
@@ -488,7 +500,7 @@ async fn add_file(s: Shared<'_>, path: PathBuf) -> Reply<View> {
 
 #[tauri::command]
 async fn replace_sound(s: Shared<'_>, channel: Id, path: PathBuf) -> Reply<View> {
-    if load_instrument(&s, &path)? {
+    if let Some(path) = load_instrument(&s, &path)? {
         return lock(&s).use_instrument(&path, Some(channel));
     }
     let sample = project::read_audio(&path).map_err(text)?;

@@ -330,3 +330,100 @@ fn old_eqs_sound_the_same() {
         }
     }
 }
+
+/// A SoundFont with a two-key instrument in bank 0, program 5, and a drum kit made from the same sound.
+fn soundfont() -> Vec<u8> {
+    let name = |n: &str, size: usize| { let mut b = n.as_bytes().to_vec(); b.resize(size, 0); b };
+    let words = |w: &[i32]| w.iter().flat_map(|w| (*w as u16).to_le_bytes()).collect::<Vec<u8>>();
+    let part = |id: &str, data: Vec<u8>| [id.as_bytes(), &(data.len() as u32).to_le_bytes(), &data].concat();
+    let list = |id: &str, parts: Vec<Vec<u8>>| part("LIST", [id.as_bytes(), &parts.concat()].concat());
+    // 100 frames of half volume, then 100 of silence, then the 46 that the format wants after a sound.
+    let sound: Vec<u8> = (0..246).flat_map(|i| (if i < 100 { 16_384i16 } else { 0 }).to_le_bytes()).collect();
+    let preset = |n, program, bank, bag| [name(n, 20), words(&[program, bank, bag, 0, 0, 0, 0, 0, 0])].concat();
+    let sample = |n, start: u32, end: u32| [
+        name(n, 20), [start, end, start + 10, start + 90, 24_000].iter().flat_map(|x| x.to_le_bytes()).collect(), vec![62, 256u32.wrapping_sub(7) as u8], words(&[0, 1]),
+    ].concat();
+    let range = |a: i32, b: i32| a | b << 8;
+    let presets = [preset("Kit", 0, 128, 1), preset("Soft Keys", 5, 0, 0), preset("EOP", 0, 0, 2)].concat();
+    // The first is listed after the second, so its zones have to be put in order by their own numbers.
+    let presets = [&presets[38..76], &presets[..38], &presets[76..]].concat();
+    let instrument_settings = words(&[
+        // For all zones: a release of one second, and quieter by 10 dB as it is played.
+        38, 0, 48, 250,
+        // Low keys, looped, on the left, an octave down.
+        43, range(0, 60), 17, -500, 54, 1, 51, -12, 53, 0,
+        // High keys: another root, a fixed volume, a filter that opens, a class, and starting later.
+        43, range(61, 127), 58, 70, 8, 6900, 11, 2400, 7, -600, 29, 500, 57, 3, 0, 20, 53, 0,
+        // Both instruments' last zone has a sound that is not there.
+        53, 9,
+    ]);
+    let settings = list("pdta", vec![
+        part("phdr", presets),
+        part("pbag", words(&[0, 0, 2, 0, 3, 0])),
+        part("pmod", vec![0; 10]),
+        part("pgen", words(&[52, 25, 41, 0, 41, 0, 0, 0])),
+        part("inst", [name("I", 20), words(&[0]), name("EOI", 20), words(&[4])].concat()),
+        part("ibag", words(&[0, 0, 2, 0, 7, 0, 16, 1, 17, 1])),
+        // Soft notes are duller.
+        part("imod", [words(&[0x102, 8, -2400, 0, 0]), vec![0; 10]].concat()),
+        part("igen", [instrument_settings, words(&[0, 0])].concat()),
+        part("shdr", [sample("Tone", 0, 200), sample("EOS", 0, 0)].concat()),
+    ]);
+    let body = [b"sfbk".to_vec(), list("INFO", vec![part("ifil", words(&[2, 1]))]), list("sdta", vec![part("smpl", sound)]), settings].concat();
+    part("RIFF", body)
+}
+
+#[test]
+fn soundfonts_are_understood() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("Set.SF2");
+    let whole = soundfont();
+    std::fs::write(&file, &whole).unwrap();
+    let programs = project::programs(&file).unwrap();
+    assert_eq!(programs.iter().map(|p| (p.id.as_str(), p.name.as_str())).collect::<Vec<_>>(), [("000-005", "Soft Keys"), ("128-000", "Kit")]);
+    assert_eq!(project::instrument_path(&file).unwrap(), Some(file.join("000-005")));
+    assert_eq!(project::soundfont(&file.join("000-005")), Some(file.clone()));
+
+    let i = project::read_instrument(&file.join("000-005")).unwrap();
+    let near = |a: f32, b: f32| assert!((a - b).abs() < 1e-3 * b.abs().max(1.0), "{a} instead of {b}");
+    let [low, high] = i.regions() else { panic!("{} regions", i.regions().len()) };
+    assert_eq!((i.name.as_deref(), i.usual_key(), low.sample.rate, low.sample.frames.len()), (Some("Soft Keys"), 60, 24_000, 200));
+    near(low.sample.frames[50][1], 0.5);
+    // The preset adds 25 cents, and the recording is 7 flat.
+    assert_eq!((low.keys, low.center, low.tune, low.pan, low.repeat), ((0, 60), 62.0, -1200.0 + 25.0 - 7.0, -1.0, (10, 90)));
+    assert_eq!((low.looping, high.looping), (dsp::instrument::Looping::Always, dsp::instrument::Looping::Never));
+    near(low.gain, 10f32.powf(-0.5) * std::f32::consts::FRAC_1_SQRT_2);
+    near(low.envelope.release, 0.695);
+    assert_eq!((high.keys, high.center, high.from, high.to, high.group, high.ended_by), ((61, 127), 70.0, 20, 200, 3, 3));
+    let f = high.filter.unwrap();
+    near(f.cutoff, 110.0);
+    near(f.by_velocity, 2400.0);
+    near(f.sweep.unwrap().envelope.sustain, 0.5);
+    let b = high.bend.unwrap();
+    assert_eq!((b.cents, b.envelope, low.bend), (-600.0, f.sweep.unwrap().envelope, None));
+    assert_eq!(i.skipped, Vec::<String>::new());
+
+    // One that was only heard is forgotten, but not while it plays.
+    let mut bank = Bank::default();
+    bank.add_instrument("a", i);
+    let playing = bank.instrument("a");
+    assert!(!bank.forget_instrument("a") && bank.instrument("a").is_some());
+    drop(playing);
+    assert!(bank.forget_instrument("a") && bank.instrument("a").is_none());
+
+    let kit = project::read_instrument(&file.join("128-000")).unwrap();
+    assert_eq!((kit.usual_key(), kit.labels[&38].as_str()), (36, "Snare"));
+    assert!(project::read_instrument(&file.join("000-006")).unwrap_err().to_string().contains("does not have"));
+
+    // Damage anywhere is an error or a missing sound, never a crash.
+    for cut in (0..whole.len()).step_by(7) {
+        std::fs::write(&file, &whole[..cut]).unwrap();
+        let _ = project::read_instrument(&file);
+    }
+    for at in 0..whole.len() {
+        let mut bad = whole.clone();
+        bad[at] ^= 0xff;
+        std::fs::write(&file, &bad).unwrap();
+        let _ = project::read_instrument(&file.join("000-005"));
+    }
+}

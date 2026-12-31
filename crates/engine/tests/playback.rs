@@ -792,7 +792,7 @@ mod instruments {
             keys: (60, 60), velocities: (0, 127), random: (0.0, 2.0), round: (1, 0), gain: 1.0, pan: 0.0, width: 1.0, by_velocity: 0.0,
             curve: None, fade_in: (0, 0), fade_out: (127, 127), center: 60.0, by_key: 100.0, tune: 0.0, delay: 0.0, from: 0, to: frames,
             looping: Looping::Never, repeat: (0, frames), one_shot: false, envelope: Envelope { sustain: 1.0, release: 0.01, ..Default::default() },
-            envelope_by_velocity: Envelope::default(), filter: None, group: 0, ended_by: 0, cut: true,
+            envelope_by_velocity: Envelope::default(), filter: None, bend: None, vibrato: Default::default(), group: 0, ended_by: 0, cut: true,
         }
     }
 
@@ -865,7 +865,7 @@ mod instruments {
         // Alternating samples are the highest pitch there is, which a low-pass removes.
         let mut fast = region(1.0, 4000);
         fast.sample = Arc::new(Sample { rate: RATE, frames: (0..4000).map(|i| [if i % 2 == 0 { 1.0 } else { -1.0 }; 2]).collect() });
-        let filter = |kind| Some(dsp::instrument::Filter { kind, cutoff: 1000.0, resonance: 0.0, by_velocity: 0.0, by_key: 0.0 });
+        let filter = |kind| Some(dsp::instrument::Filter { kind, cutoff: 1000.0, resonance: 0.0, by_velocity: 0.0, by_key: 0.0, sweep: None });
         use dsp::instrument::FilterKind::*;
         let loudest = |out: &[Frame]| out[1000..3000].iter().fold(0.0f32, |m, x| m.max(x[0].abs()));
         let note = project(&[(0, 1, 60, 1.0)]);
@@ -874,6 +874,24 @@ mod instruments {
             assert_eq!(level < 0.1, quiet, "{kind:?} {level}");
             assert!(level < 1.1);
         }
+        // A cutoff that starts far up and falls lets the start through and nothing later.
+        let envelope = Envelope { decay: 0.02, release: 0.01, ..Envelope::default() };
+        let sweep = Some(dsp::instrument::Sweep { envelope, cents: 6000.0 });
+        let falling = dsp::instrument::Filter { sweep, ..filter(Low2).unwrap() };
+        let slower = Arc::new(Sample { rate: RATE, frames: (0..4000).map(|i| [if i % 8 < 4 { 1.0 } else { -1.0 }; 2]).collect() });
+        let out = render(&note, vec![Region { filter: Some(falling), sample: slower, ..fast.clone() }]);
+        let level = |at: usize| out[at..at + 50].iter().fold(0.0f32, |m, x| m.max(x[0].abs()));
+        assert!(level(50) > 0.5 && level(1500) < 0.1, "{} {}", level(50), level(1500));
+        // An octave up from the envelope, which stays there.
+        let envelope = Envelope { sustain: 1.0, ..Envelope::default() };
+        let bent = Region { one_shot: true, bend: Some(dsp::instrument::Sweep { envelope, cents: 1200.0 }), ..region(0.5, 4000) };
+        let out = render(&note, vec![bent]);
+        assert!(out[1990][0] > 0.4 && out[2005][0] == 0.0);
+        // Vibrato goes as far down as up, so that a whole turn takes no longer.
+        let vibrato = [dsp::instrument::Vibrato { delay: 0.0, hz: RATE as f32 / 2000.0, cents: 100.0 }, Default::default()];
+        let out = render(&note, vec![Region { one_shot: true, vibrato, ..region(0.5, 4000) }]);
+        let end = out.iter().rposition(|f| f[0] != 0.0).unwrap();
+        assert!(end.abs_diff(4000) < 15, "{end}");
         // An octave up lasts half as long.
         let high = Region { keys: (72, 72), one_shot: true, ..region(0.5, 4000) };
         let out = render(&project(&[(0, 1, 72, 1.0)]), vec![high]);

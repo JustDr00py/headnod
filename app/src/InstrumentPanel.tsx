@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react'
 import { pitchName } from './roll'
-import { call, edit, type Instrument, LIBRARY, useStore } from './store'
+import { call, edit, type Instrument, isSoundFont, LIBRARY, update, useStore, withFile } from './store'
 
-interface Info { keys: [number, string | null][]; skipped: string[] }
+interface Info { keys: [number, string | null][]; skipped: string[]; /** Instruments in the same SoundFont, by path. */ others: [string, string][] }
 
 /** What an instrument's steps play, and what its file asks for that is left out. */
 export function InstrumentPanel({ channel, instrument }: { channel: number; instrument: Instrument }) {
@@ -20,9 +20,20 @@ export function InstrumentPanel({ channel, instrument }: { channel: number; inst
     await edit({ type: 'setInstrument', channel, instrument: { ...instrument, key } })
     void call('preview_channel', { channel, pitch: key })
   }
+  const swap = async (path: string, name: string) => {
+    await withFile(path, () => update('replace_sound', { channel, path }), name)
+    void call('preview_channel', { channel, pitch: useStore.getState().view?.project.channels.find((c) => c.id === channel)?.instrument?.key ?? instrument.key })
+  }
+  const folder = instrument.path.slice(0, instrument.path.lastIndexOf('/'))
   return (
     <div className="instrument" role="group" aria-label={`${instrument.name} instrument`}>
-      <strong title={instrument.path}>{instrument.name}</strong>
+      {info && info.others.length > 1
+        ? <label>Instrument
+          <select value={instrument.path} title={folder} onChange={(e) => void swap(e.target.value, e.target.selectedOptions[0]!.text)}>
+            {info.others.map(([path, name]) => <option key={path} value={path}>{name}</option>)}
+          </select>
+        </label>
+        : <strong title={instrument.path}>{instrument.name}</strong>}
       {info ? <>
         <label>Steps play
           <select value={instrument.key} onChange={(e) => void choose(Number(e.target.value))}>
@@ -34,7 +45,7 @@ export function InstrumentPanel({ channel, instrument }: { channel: number; inst
       </> : instrument.path.startsWith(LIBRARY) ? <>
         <span className="hint">This is not installed on this computer.</span>
         <button onClick={() => useStore.setState({ library: true })}>Open the Sound Library</button>
-      </> : <span className="hint">Its files are missing from {instrument.path}</span>}
+      </> : <span className="hint">Its files are missing from {isSoundFont(folder) ? folder : instrument.path}</span>}
     </div>
   )
 }

@@ -9,6 +9,7 @@ const USAGE: &str = "usage:
   cli demo <project-folder>             create a demo beat
   cli render <project-folder> <out.wav> render the song, or the first pattern four times
   cli check-instrument <file.sfz> [out.wav] load an instrument, and play each of its keys
+  cli check-soundfont <file.sf2>           load every instrument in a SoundFont
   cli library <folder> <pack>...        download packs of the Sound Library into a folder
   cli check-audio [seconds] [buffer] [output] list outputs, and silently test playback
   cli check-recording <input> [seconds] measure how well a recording of the output lines up
@@ -49,6 +50,14 @@ fn main() -> Result<(), Box<dyn Error>> {
                 for (file, name) in &pack.programs {
                     let i = project::read_instrument(&library.folder(pack).join(file)).map_err(|e| format!("{id}, {name}: {e}"))?;
                     println!("  {name}: {} keys, steps play {}", i.keys().count(), i.usual_key());
+                }
+            }
+        }
+        ["check-soundfont", path] => {
+            for p in project::programs(Path::new(path))? {
+                match project::read_instrument(&Path::new(path).join(&p.id)) {
+                    Ok(i) => println!("{} {}: {} regions, {} keys, left out: {}", p.id, p.name, i.regions().len(), i.keys().count(), i.skipped.join(", ")),
+                    Err(e) => println!("{} {}: FAILED {e}", p.id, p.name),
                 }
             }
         }

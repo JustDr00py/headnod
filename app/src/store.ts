@@ -136,10 +136,14 @@ export function setRack(rack: number | 'master' | null) {
 /** The pitch that a channel's steps play. */
 export const stepPitch = (c: Channel) => c.instrument?.key ?? ROOT_PITCH
 
+/** Whether a path is a SoundFont, which holds many instruments. */
+export const isSoundFont = (path: string) => /\.sf[23]$/i.test(path)
+export const isInstrument = (path: string) => /\.sfz$/i.test(path) || isSoundFont(path) || isSoundFont(path.slice(0, path.lastIndexOf('/')))
+
 /** Hears, adds or replaces a sound from a file, saying so while a big instrument loads. */
-export async function withFile(path: string, run: () => Promise<unknown>) {
-  const loading = `Loading ${path.split('/').pop()}…`
-  if (/\.sfz$/i.test(path)) useStore.setState({ info: loading })
+export async function withFile(path: string, run: () => Promise<unknown>, name = path.split('/').pop()) {
+  const loading = `Loading ${name}…`
+  if (isInstrument(path)) useStore.setState({ info: loading })
   await run()
   if (useStore.getState().info === loading) useStore.setState({ info: null })
 }

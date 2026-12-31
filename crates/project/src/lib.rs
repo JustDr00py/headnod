@@ -3,9 +3,11 @@ mod audio;
 mod demo;
 mod safety;
 mod sfz;
+mod soundfont;
 
 pub use audio::{FORMATS, read_audio};
 pub use sfz::read_instrument;
+pub use soundfont::{Program, programs};
 pub use demo::{BUILT_IN, built_in, demo, starter};
 pub use safety::{Recording, Recovery, Unsaved, Version, add_version, load_version, versions};
 
@@ -55,7 +57,25 @@ fn on_disk(path: &Path) -> PathBuf {
     }
 }
 
-/// Decoded audio by content hash. Nothing is removed while the app runs, so the audio thread
+/// The path under which a file's instrument is kept, or `None` if it is a plain sound. For a whole
+/// SoundFont that is its first instrument.
+pub fn instrument_path(path: &Path) -> Result<Option<PathBuf>, Error> {
+    match soundfont::inside(path) {
+        Some((_, Some(_))) => Ok(Some(path.into())),
+        Some((file, None)) => {
+            let first = programs(&file)?.into_iter().next().ok_or_else(|| Error::Instrument("the SoundFont is empty".into()))?;
+            Ok(Some(file.join(first.id)))
+        }
+        None => Ok((audio::ending(path) == "sfz").then(|| path.into())),
+    }
+}
+
+/// The SoundFont that an instrument's path leads into.
+pub fn soundfont(path: &Path) -> Option<PathBuf> {
+    soundfont::inside(path).map(|(file, _)| file)
+}
+
+/// Decoded audio by content hash. Nothing that may be playing is removed while the app runs, so the audio thread
 /// never holds the last reference to a sample.
 #[derive(Default, Clone)]
 pub struct Bank(HashMap<String, Arc<Sample>>, HashMap<String, Arc<Instrument>>);
@@ -81,6 +101,14 @@ impl Bank {
     }
     pub fn instrument(&self, path: &str) -> Option<Arc<Instrument>> {
         self.1.get(path).cloned()
+    }
+    /// Forgets an instrument, unless something still holds it, such as the audio thread. True if it
+    /// is gone.
+    pub fn forget_instrument(&mut self, path: &str) -> bool {
+        if self.1.get(path).is_some_and(|i| Arc::strong_count(i) == 1) {
+            self.1.remove(path);
+        }
+        !self.1.contains_key(path)
     }
     pub fn get(&self, hash: &str) -> Option<Arc<Sample>> {
         self.0.get(hash).cloned()

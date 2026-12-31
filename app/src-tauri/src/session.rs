@@ -5,7 +5,7 @@ use engine::{Controller, Plan, Scene};
 use model::{Audio, BAR, Command, Content, History, Id, MAX_SONG, MAX_TAKES, Note, PPQ, Part, Project, STEP, Takes, recorded_length, recorded_start};
 use project::{Bank, Recording, Unsaved, Version};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
@@ -87,6 +87,8 @@ pub struct Session {
     pub path: Option<PathBuf>,
     audio_error: Option<String>,
     bank: Bank,
+    /// Instruments that were loaded only to hear them.
+    heard: HashSet<String>,
     pattern: Id,
     /// Whether the song plays, rather than the current pattern.
     pub song: bool,
@@ -249,7 +251,7 @@ impl Session {
             Err(e) => (None, Some(format!("No sound: {e}"))),
         };
         let mut s = Self {
-            history: History::default(), output, sound, silent, path: None, audio_error, bank: Bank::default(), pattern: 1,
+            history: History::default(), output, sound, silent, path: None, audio_error, bank: Bank::default(), heard: HashSet::new(), pattern: 1,
             song: false, focus: None, held: HashMap::new(), recording: false, input: None, taking: None, hear: None, cycle: None, metronome: false,
             tidy: true, keyboards: vec![],
             saved: Project::default(), unsaved: vec![], unprotected: None, not_opened: None, revision: 0,
@@ -310,6 +312,9 @@ impl Session {
 
     /// Sends the current project to the audio engine.
     fn refresh(&mut self) -> Result<View, String> {
+        for i in self.history.project().channels.iter().filter_map(|c| c.instrument.as_ref()) {
+            self.heard.remove(&i.path);
+        }
         let p = self.history.project();
         // The part being recorded again is silent meanwhile.
         let mut without = None;
@@ -703,15 +708,19 @@ impl Session {
         self.bank.instrument(&path.to_string_lossy())
     }
 
+    /// Instruments that were only heard make room for it.
     pub fn keep_instrument(&mut self, path: &Path, instrument: Instrument) {
+        let bank = &mut self.bank;
+        self.heard.retain(|p| !bank.forget_instrument(p));
         self.bank.add_instrument(&path.to_string_lossy(), instrument);
     }
 
     /// Plays an instrument that is already loaded, on `channel` or a new one.
     pub fn use_instrument(&mut self, path: &Path, channel: Option<Id>) -> Result<View, String> {
         self.release_keys()?;
-        let key = self.instrument(path).ok_or("That instrument is not loaded.")?.usual_key();
-        let instrument = model::Instrument { path: path.to_string_lossy().into_owned(), name: library::program_name(&path.to_string_lossy()).map_or_else(|| file_name(path), Into::into), key };
+        let loaded = self.instrument(path).ok_or("That instrument is not loaded.")?;
+        let name = loaded.name.clone().or_else(|| library::program_name(&path.to_string_lossy()).map(Into::into)).unwrap_or_else(|| file_name(path));
+        let instrument = model::Instrument { path: path.to_string_lossy().into_owned(), name, key: loaded.usual_key() };
         self.edit(match channel {
             Some(channel) => Command::SetInstrument { channel, instrument },
             None => Command::AddInstrument { instrument },
@@ -743,7 +752,11 @@ impl Session {
         Ok(watch.map(|_| c.spectra()))
     }
 
-    pub fn hear_instrument(&mut self, path: &Path) -> Result<(), String> {
+    /// `fresh` says that it was loaded only for this.
+    pub fn hear_instrument(&mut self, path: &Path, fresh: bool) -> Result<(), String> {
+        if fresh {
+            self.heard.insert(path.to_string_lossy().into_owned());
+        }
         let i = self.instrument(path).ok_or("That instrument is not loaded.")?;
         let key = i.usual_key();
         self.audio()?.preview_instrument(i, key).map_err(|e| e.to_string())

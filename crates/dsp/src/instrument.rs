@@ -46,6 +46,60 @@ pub struct Filter {
     /// How far the cutoff moves with velocity, and with each key above 60, in cents.
     pub by_velocity: f32,
     pub by_key: f32,
+    pub sweep: Option<Sweep>,
+}
+
+/// Moves a filter's cutoff or the pitch during a note, in straight lines.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sweep {
+    /// Times in seconds.
+    pub envelope: Envelope,
+    /// How far it moves at the top.
+    pub cents: f32,
+}
+
+/// Moves the pitch up and down.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Vibrato {
+    /// Seconds before it begins.
+    pub delay: f32,
+    pub hz: f32,
+    pub cents: f32,
+}
+
+impl Vibrato {
+    fn at(&self, seconds: f32) -> f32 {
+        let turns = (seconds - self.delay).max(0.0) * self.hz;
+        // A triangle that starts in the middle, going up.
+        self.cents * (1.0 - 4.0 * ((turns + 0.25).fract() - 0.5).abs())
+    }
+}
+
+impl Sweep {
+    /// How far along it is, from 0 to 1, for a key that is still held after some seconds.
+    fn held(&self, seconds: f32) -> f32 {
+        let e = &self.envelope;
+        let t = seconds - e.delay;
+        if t < 0.0 {
+            0.0
+        } else if t < e.attack {
+            t / e.attack
+        } else {
+            let falling = (t - e.attack - e.hold).max(0.0);
+            (1.0 - falling / e.decay.max(SHORTEST)).max(e.sustain)
+        }
+    }
+}
+
+/// The filter's numbers for a cutoff.
+fn tuned(f: &Filter, cutoff: f32, rate: f32) -> [f32; 4] {
+    let g = (PI * cutoff.clamp(20.0, 0.45 * rate) / rate).tan();
+    let k = SQRT_2 * 10f32.powf(-f.resonance / 20.0);
+    let a = 1.0 / (1.0 + g * (g + k));
+    match f.kind {
+        FilterKind::Low1 | FilterKind::High1 => [g / (1.0 + g), 0.0, 0.0, 0.0],
+        _ => [a, g * a, g * g * a, k],
+    }
 }
 
 /// One recording and when and how it plays. Ranges include both ends.
@@ -88,6 +142,9 @@ pub struct Region {
     /// Added to `envelope` at full velocity, and less below.
     pub envelope_by_velocity: Envelope,
     pub filter: Option<Filter>,
+    /// Changes of pitch.
+    pub bend: Option<Sweep>,
+    pub vibrato: [Vibrato; 2],
     /// A note in a group ends sounding regions whose `ended_by` is that group. 0 is no group.
     pub group: i64,
     pub ended_by: i64,
@@ -103,13 +160,17 @@ pub struct Instrument {
     pub labels: BTreeMap<u8, String>,
     /// What its file asks for that is not supported, in plain words.
     pub skipped: Vec<String>,
+    /// What the file calls it, if it holds several.
+    pub name: Option<String>,
+    /// Whether it is known to be a drum kit.
+    pub drums: bool,
 }
 
 impl Instrument {
     pub fn new(regions: Vec<Region>, labels: BTreeMap<u8, String>, skipped: Vec<String>) -> Self {
         let on = |key: u8| (0..).zip(&regions).filter(|(_, r)| (r.keys.0..=r.keys.1).contains(&key)).map(|(i, _)| i).collect();
         let by_key = (0..128).map(on).collect();
-        Self { regions, by_key, labels, skipped }
+        Self { regions, by_key, labels, skipped, name: None, drums: false }
     }
 
     pub fn regions(&self) -> &[Region] {
@@ -124,7 +185,7 @@ impl Instrument {
     /// The key for plain steps: a kick in most drum kits, or as near middle C as there is.
     pub fn usual_key(&self) -> u8 {
         let shots = self.regions.iter().filter(|r| r.one_shot).count();
-        let goal = if shots * 2 > self.regions.len() { 36 } else { 60 };
+        let goal = if self.drums || shots * 2 > self.regions.len() { 36 } else { 60 };
         self.keys().min_by_key(|k| k.abs_diff(goal)).unwrap_or(60)
     }
 
@@ -196,6 +257,44 @@ pub struct InstrumentVoice {
     falls: [f32; 2],
     filter: Option<(FilterKind, [f32; 4])>,
     memory: [Frame; 2],
+    motion: Option<Motion>,
+    /// How much faster than `step` it plays now.
+    bend: f64,
+}
+
+/// Frames between moves of a filter or the pitch.
+const MOVES: u32 = 32;
+
+/// What changes while a note sounds, apart from its level.
+#[derive(Clone, Copy)]
+struct Motion {
+    /// The filter's cutoff at the start, if it moves.
+    cutoff: Option<f32>,
+    rate: f32,
+    /// Frames since the start, and when the key was let go.
+    age: u32,
+    let_go: Option<u32>,
+}
+
+impl Motion {
+    fn along(&self, s: &Sweep) -> f32 {
+        let seconds = |frames: u32| frames as f32 / self.rate;
+        match self.let_go {
+            Some(at) => (s.held(seconds(at)) - seconds(self.age - at) / s.envelope.release.max(SHORTEST)).max(0.0),
+            None => s.held(seconds(self.age)),
+        }
+    }
+    fn filter(&self, r: &Region) -> Option<(FilterKind, [f32; 4])> {
+        let (f, cutoff) = (r.filter.as_ref()?, self.cutoff?);
+        let cents = f.sweep.as_ref().map_or(0.0, |s| s.cents * self.along(s));
+        Some((f.kind, tuned(f, cutoff * 2f32.powf(cents / 1200.0), self.rate)))
+    }
+    /// How much faster than usual the recording plays now.
+    fn bend(&self, r: &Region) -> f64 {
+        let seconds = self.age as f32 / self.rate;
+        let wobble: f32 = r.vibrato.iter().map(|v| v.at(seconds)).sum();
+        2f64.powf((wobble + r.bend.as_ref().map_or(0.0, |s| s.cents * self.along(s))) as f64 / 1200.0)
+    }
 }
 
 impl InstrumentVoice {
@@ -216,19 +315,18 @@ impl InstrumentVoice {
         };
         // Skipping the start of a recording would click without a short rise.
         let envelope = Envelope { attack: if r.from > 0 { envelope.attack.max(0.001 * rate) } else { envelope.attack }, ..envelope };
+        let moves = r.bend.is_some() || r.vibrato.iter().any(|v| v.cents != 0.0) || r.filter.is_some_and(|f| f.sweep.is_some());
+        let mut motion = moves.then_some(Motion { cutoff: None, rate, age: 0, let_go: None });
         let filter = r.filter.and_then(|f| {
             let cutoff = f.cutoff * 2f32.powf((f.by_velocity * v + f.by_key * (pitch as f32 - 60.0)) / 1200.0);
-            let top = 0.45 * rate;
-            if cutoff >= top && matches!(f.kind, FilterKind::Low1 | FilterKind::Low2) {
+            if let (Some(m), true) = (&mut motion, f.sweep.is_some()) {
+                m.cutoff = Some(cutoff);
+                return m.filter(r);
+            }
+            if cutoff >= 0.45 * rate && matches!(f.kind, FilterKind::Low1 | FilterKind::Low2) {
                 return None;
             }
-            let g = (PI * cutoff.clamp(20.0, top) / rate).tan();
-            let k = SQRT_2 * 10f32.powf(-f.resonance / 20.0);
-            let a = 1.0 / (1.0 + g * (g + k));
-            Some((f.kind, match f.kind {
-                FilterKind::Low1 | FilterKind::High1 => [g / (1.0 + g), 0.0, 0.0, 0.0],
-                _ => [a, g * a, g * g * a, k],
-            }))
+            Some((f.kind, tuned(&f, cutoff, rate)))
         });
         let fall = |frames: f32| (-8.0 / frames).exp();
         Self {
@@ -243,6 +341,8 @@ impl InstrumentVoice {
             envelope,
             filter,
             memory: [[0.0; 2]; 2],
+            motion,
+            bend: motion.map_or(1.0, |m| m.bend(r)),
             instrument,
             region,
         }
@@ -262,6 +362,9 @@ impl InstrumentVoice {
     /// Fades out by its release time, even if it is one that ignores the key.
     pub fn end(&mut self) {
         self.held = false;
+        if let Some(m) = &mut self.motion {
+            m.let_go = m.let_go.or(Some(m.age));
+        }
         self.stage = match self.stage {
             Stage::Waiting | Stage::Done => Stage::Done,
             _ => Stage::Release,
@@ -318,8 +421,15 @@ impl InstrumentVoice {
             self.stage = Stage::Done;
             return [0.0; 2];
         }
+        if let Some(m) = &mut self.motion {
+            if m.age.is_multiple_of(MOVES) {
+                self.bend = m.bend(r);
+                self.filter = m.filter(r).or(self.filter);
+            }
+            m.age += 1;
+        }
         let mut x = r.sample.read(self.position);
-        self.position += self.step;
+        self.position += self.step * self.bend;
         if r.width != 1.0 {
             let (mid, side) = ((x[0] + x[1]) / 2.0, (x[0] - x[1]) / 2.0 * r.width);
             x = [mid + side, mid - side];

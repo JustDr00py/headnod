@@ -2,10 +2,8 @@ import { type PointerEvent, useEffect, useRef, useState } from 'react'
 import { layerDrop, MAX_LAYERS } from './LayerPanel'
 import { dragLeave, dragOver, dropSounds } from './drop'
 import { listen } from '@tauri-apps/api/event'
-import { call, type Channel, LIBRARY, type Listing, update, useStore, withFile } from './store'
+import { call, type Channel, isInstrument, isSoundFont, LIBRARY, type Listing, update, useStore, withFile } from './store'
 import { Icon } from './ui'
-
-const isInstrument = (file: string) => /\.sfz$/i.test(file)
 
 export function Browser({ song, addToSong, focused }: { song: boolean; addToSong: (path: string) => void; focused?: Channel | undefined }) {
   const [list, setList] = useState<Listing | null>(null)
@@ -35,6 +33,7 @@ export function Browser({ song, addToSong, focused }: { song: boolean; addToSong
     return () => void changes.then((stop) => stop())
   }, [])
   const shelf = list?.path.startsWith(LIBRARY) ?? false
+  const inFont = isSoundFont(list?.path ?? '')
   const label = (name: string) => list?.labels[name] ?? name
   const choose = async () => show(await call<Listing | null>('pick_sample_folder'))
   const folders = () => {
@@ -43,8 +42,8 @@ export function Browser({ song, addToSong, focused }: { song: boolean; addToSong
   }
 
   const full = (file: string) => `${list!.path}/${file}`
-  const add = (file: string) => (song ? addToSong(full(file)) : void withFile(file, () => update('add_file', { path: full(file) })))
-  const hear = (file: string) => void withFile(file, () => call('preview_file', { path: full(file) }))
+  const add = (file: string) => (song ? addToSong(full(file)) : void withFile(full(file), () => update('add_file', { path: full(file) }), label(file)))
+  const hear = (file: string) => void withFile(full(file), () => call('preview_file', { path: full(file) }), label(file))
   const move = (e: PointerEvent) => {
     const p = press.current
     if (!p) return
@@ -75,21 +74,21 @@ export function Browser({ song, addToSong, focused }: { song: boolean; addToSong
         {shelf ? <button title="Download free instruments" onClick={() => useStore.setState({ library: true })}>Get more…</button>
           : <button title="Choose a sample folder" onClick={choose}>Choose…</button>}
       </header>
-      <p>{!list && 'Choose a folder of sounds or SFZ instruments. '}{song ? 'Click to hear a sound. Drag it onto a lane, or press +, to add it to the song.' : 'Click to hear a sound. Drag it onto a row to replace or layer that sound, or below the rows to add it.'}</p>
+      <p>{!list && 'Choose a folder of sounds or instruments. '}{song ? 'Click to hear a sound. Drag it onto a lane, or press +, to add it to the song.' : 'Click to hear a sound. Drag it onto a row to replace or layer that sound, or below the rows to add it.'}</p>
       {list && (
         <ul>
           {list.parent && <li><button onClick={() => open(list.parent!)}>↑ {shelf ? 'Whole library' : 'Up a folder'}</button></li>}
-          {list.folders.map((f) => <li key={`d${f}`}><button onClick={() => open(`${list.path}/${f}`)}>▸ {label(f)}</button></li>)}
+          {list.folders.map((f) => <li key={`d${f}`}><button onClick={() => open(`${list.path}/${f}`)}>▸ {label(f)}{isSoundFont(f) && <small>SoundFont</small>}</button></li>)}
           {list.files.map((f) => (
             <li key={`f${f}`}>
               <button data-file={f} onPointerDown={(e) => {
                 if (e.button !== 0) return
                 e.currentTarget.setPointerCapture(e.pointerId)
                 press.current = { name: f, x: e.clientX, y: e.clientY, moved: false }
-              }} onPointerMove={move} onPointerUp={up} onPointerCancel={cancel} onKeyDown={(e) => e.key === 'Enter' && hear(f)}>{label(f)}{isInstrument(f) && !shelf && <small>instrument</small>}</button>
+              }} onPointerMove={move} onPointerUp={up} onPointerCancel={cancel} onKeyDown={(e) => e.key === 'Enter' && hear(f)}>{label(f)}{inFont ? f.startsWith('128-') && <small>drum kit</small> : isInstrument(f) && !shelf && <small>instrument</small>}</button>
               {!song && focused && <button className="add swap" aria-label={`Replace ${focused.name} with ${label(f)}`} title={`Replace ${focused.name} with this`}
-                onClick={() => withFile(f, () => update('replace_sound', { channel: focused.id, path: full(f) }))}>⇄</button>}
-              {!song && !isInstrument(f) && focused?.sample && !focused.synth && focused.layers.length + 1 < MAX_LAYERS && <button className="add swap" aria-label={`Layer ${f} on ${focused.name}`}
+                onClick={() => withFile(full(f), () => update('replace_sound', { channel: focused.id, path: full(f) }), label(f))}>⇄</button>}
+              {!song && !isInstrument(full(f)) && focused?.sample && !focused.synth && focused.layers.length + 1 < MAX_LAYERS && <button className="add swap" aria-label={`Layer ${f} on ${focused.name}`}
                 title={`Layer this on ${focused.name}`} onClick={() => layerDrop(focused.id, [full(f)])}><Icon name="layers" /></button>}
               <button className="add" aria-label={`Add ${label(f)}`} title={song ? 'Add to the song' : 'Add to the beat'} onClick={() => add(f)}>+</button>
             </li>

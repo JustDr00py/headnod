@@ -14,7 +14,8 @@ linear, pan runs from -1 to 1, and velocity from 0 to 1.
 A channel with `synth` settings plays the built-in synth instead of its sample. Files without that field still
 load.
 
-A channel with an `instrument` plays an SFZ file, found by its `path` on disk, instead of a sample or synth.
+A channel with an `instrument` plays an SFZ file or part of a SoundFont, found by its `path` on disk, instead of a sample or synth.
+For one of the instruments in a SoundFont, the path goes on with its bank and program, as in `/sounds/Set.sf2/000-012`.
 Instruments can be very large, so they are not copied into the project.
 A `path` that starts with `library:/` is inside the Sound Library, wherever that is on this computer. `key` is the pitch that new steps use.
 

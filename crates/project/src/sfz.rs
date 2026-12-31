@@ -3,7 +3,7 @@
 //! Controllers stay at the values the file starts with, and only the main playing style is loaded.
 use crate::Error;
 use crate::audio::{read_audio, wav_loop};
-use dsp::instrument::{Envelope, Filter, FilterKind, Instrument, Looping, Region};
+use dsp::instrument::{Envelope, Filter, FilterKind, Instrument, Looping, Region, Sweep};
 use dsp::{Frame, Sample};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
 
 /// Most memory that one instrument may use.
-const MOST_BYTES: u64 = 2 << 30;
+pub(crate) const MOST_BYTES: u64 = 2 << 30;
 const MOST_REGIONS: usize = 100_000;
 const MOST_TEXT: u64 = 32 << 20;
 
@@ -382,6 +382,11 @@ impl<'a> Settings<'a> {
         }
     }
 
+    fn sweep(&self, prefix: &str) -> Option<Sweep> {
+        let cents = self.number(&format!("{prefix}depth"), 0.0);
+        (cents != 0.0).then(|| Sweep { envelope: self.envelope(prefix, Envelope { sustain: 1.0, ..Envelope::default() }), cents })
+    }
+
     fn filter(&self, skipped: &mut BTreeSet<&'static str>) -> Option<Filter> {
         let cutoff = self.plain("cutoff").filter(|c| *c > 0.0)?;
         let kind = match self.text("fil_type").unwrap_or("lpf_2p") {
@@ -406,6 +411,7 @@ impl<'a> Settings<'a> {
             resonance: self.number("resonance", 0.0).clamp(0.0, 40.0),
             by_velocity: self.number("fil_veltrack", 0.0),
             by_key: self.number("fil_keytrack", 0.0),
+            sweep: self.sweep("fileg_"),
         })
     }
 
@@ -433,8 +439,8 @@ impl<'a> Settings<'a> {
             let starts = |list: &[&str]| list.iter().any(|p| n.starts_with(p));
             if starts(&["lfo", "amplfo", "pitchlfo", "fillfo"]) {
                 skipped.insert("vibrato and tremolo");
-            } else if starts(&["fileg", "pitcheg", "eg0"]) {
-                skipped.insert("filter and pitch envelopes");
+            } else if starts(&["eg0"]) {
+                skipped.insert("extra envelopes");
             } else if starts(&["eq1", "eq2", "eq3"]) {
                 skipped.insert("equalizers");
             } else if starts(&["cutoff2", "fil2"]) {
@@ -496,6 +502,8 @@ impl<'a> Settings<'a> {
             envelope: self.envelope("ampeg_", Envelope { sustain: 1.0, release: 0.03, ..Envelope::default() }),
             envelope_by_velocity: self.envelope("ampeg_vel2", Envelope::default()),
             filter: self.filter(skipped),
+            bend: self.sweep("pitcheg_"),
+            vibrato: Default::default(),
             group: self.whole("group").unwrap_or(0),
             ended_by: self.whole("off_by").unwrap_or(0),
             cut: self.text("off_mode") != Some("normal"),
@@ -536,6 +544,9 @@ fn read_all(paths: &[PathBuf]) -> Result<HashMap<&PathBuf, Recording>, Error> {
 /// Reads an instrument and all of its recordings.
 pub fn read_instrument(path: &Path) -> Result<Instrument, Error> {
     let path = &crate::on_disk(path);
+    if let Some((file, id)) = crate::soundfont::inside(path) {
+        return crate::soundfont::read(&file, id.as_deref());
+    }
     let mut p = Parser {
         folder: path.parent().unwrap_or(Path::new("")).into(),
         defines: vec![], text: 0, header: String::new(), levels: Default::default(), path: String::new(), shift: [0; 2],
