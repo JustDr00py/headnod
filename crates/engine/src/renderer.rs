@@ -336,6 +336,10 @@ impl Renderer {
 
         out.copy_from_slice(&self.preview[..frames]);
         if let Some(plan) = &mut self.plan {
+            plan.save_keys(frames);
+            for bus in 1..plan.buses.len() {
+                plan.run_effects(bus, frames, self.rate);
+            }
             let (master, tracks) = plan.buses.split_at_mut(1);
             let master = &mut master[0];
             for (index, t) in tracks.iter_mut().enumerate() {
@@ -352,6 +356,8 @@ impl Renderer {
                 }
                 t.gain.now = t.gain.next;
             }
+            plan.run_effects(0, frames, self.rate);
+            let master = &mut plan.buses[0];
             for (i, (o, x)) in out.iter_mut().zip(&master.buffer).enumerate() {
                 let g = master.gain.at(i as f32 / frames as f32);
                 o[0] = (o[0] + x[0]) * g[0];
@@ -541,9 +547,13 @@ fn mix_clips(plan: &mut Plan, range: std::ops::Range<usize>, frames: usize, tick
     }
 }
 
-/// Renders `loops` repeats plus the ring-out of the last notes, using the live playback code.
+/// Renders `loops` repeats plus the ring-out of the last notes and effects, using the live playback code.
 pub fn render_offline(plan: Plan, rate: u32, loops: u32) -> Vec<Frame> {
+    /// Below this, about -100 dB, a tail counts as silent.
+    const SILENCE: f32 = 1e-5;
     let body = (plan.length * loops as f64 / plan.speed * rate as f64).round() as usize;
+    // Echoes can be far apart, so wait before deciding that a tail has ended.
+    let wait = if plan.has_effects() { rate as usize * 3 } else { 0 };
     let (mut control, mut renderer) = new(rate);
     // A new queue always has room for two messages.
     let _ = control.set_plan(plan);
@@ -552,9 +562,17 @@ pub fn render_offline(plan: Plan, rate: u32, loops: u32) -> Vec<Frame> {
     renderer.process(&mut out);
     renderer.playing = false;
     let mut tail = [[0.0; 2]; BLOCK];
-    while renderer.voices.iter().any(Option::is_some) {
+    let mut quiet = 0;
+    // A tail that never fades is cut off after half a minute.
+    while (renderer.voices.iter().any(Option::is_some) || quiet < wait) && out.len() < body + rate as usize * 30 {
         renderer.process(&mut tail);
         out.extend_from_slice(&tail);
+        let loud = tail.iter().flatten().any(|x| x.abs() > SILENCE);
+        quiet = if loud { 0 } else { quiet + BLOCK };
+    }
+    if wait > 0 {
+        let end = out[body..].iter().rposition(|f| f.iter().any(|x| x.abs() > SILENCE)).map_or(body, |i| body + i + 1);
+        out.drain(end..);
     }
     out
 }

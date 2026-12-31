@@ -1,3 +1,4 @@
+use crate::effect::{Effect, EffectKind};
 use crate::project::*;
 use crate::song::{Audio, Automation, Clip, Content, Point, Target};
 use crate::synth::Synth;
@@ -29,6 +30,15 @@ pub enum Command {
     SetTrackPan { track: Id, pan: f32 },
     SetTrackMuted { track: Id, muted: bool },
     SetTrackSolo { track: Id, solo: bool },
+    /// Adds an effect to the end of a track's chain, or to master if `track` is `None`.
+    AddEffect { track: Option<Id>, kind: EffectKind },
+    RemoveEffect { effect: Id },
+    SetEffect { effect: Id, name: String, value: f32 },
+    SetEffectOn { effect: Id, on: bool },
+    /// Makes a compressor follow another track, or itself if `track` is `None`.
+    SetEffectKey { effect: Id, track: Option<Id> },
+    /// Swaps an effect with the one before or after it.
+    MoveEffect { effect: Id, later: bool },
     AddPattern { name: String },
     /// Copies a pattern so it can be changed without affecting the original.
     DuplicatePattern { pattern: Id },
@@ -55,6 +65,8 @@ pub enum Command {
     /// Replaces all of a channel's notes in a pattern.
     SetNotes { pattern: Id, channel: Id, notes: Vec<Note> },
 }
+
+const MAX_EFFECTS: usize = 16;
 
 #[derive(Debug, Error, PartialEq)]
 pub enum EditError {
@@ -83,6 +95,9 @@ impl Project {
     fn pattern_mut(&mut self, id: Id) -> Result<&mut Pattern, EditError> {
         self.patterns.iter_mut().find(|p| p.id == id).ok_or(EditError::Missing("pattern", id))
     }
+    fn effect_mut(&mut self, id: Id) -> Result<&mut Effect, EditError> {
+        self.chains_mut().flatten().find(|e| e.id == id).ok_or(EditError::Missing("effect", id))
+    }
     fn new_id(&mut self) -> Id {
         self.next_id += 1;
         self.next_id - 1
@@ -107,7 +122,7 @@ impl Project {
 
     pub(crate) fn add_channel(&mut self, name: &str, sample: Option<SampleRef>, synth: Option<Synth>) -> Id {
         let (id, track) = (self.new_id(), self.new_id());
-        self.mixer.tracks.push(Track { id: track, name: name.into(), gain: 1.0, pan: 0.0, muted: false, solo: false });
+        self.mixer.tracks.push(Track { id: track, name: name.into(), gain: 1.0, pan: 0.0, muted: false, solo: false, effects: vec![] });
         self.channels.push(Channel {
             id, name: name.into(), sample, synth, gain: 0.8, pan: 0.0, muted: false, timeline: false, track: Some(track),
         });
@@ -172,6 +187,48 @@ impl Project {
             SetTrackPan { track, pan } => self.track_mut(*track)?.pan = check(*pan, -1.0, 1.0, "pan")?,
             SetTrackMuted { track, muted } => self.track_mut(*track)?.muted = *muted,
             SetTrackSolo { track, solo } => self.track_mut(*track)?.solo = *solo,
+            AddEffect { track, kind } => {
+                let chain = match track {
+                    Some(t) => &self.track_mut(*t)?.effects,
+                    None => &self.mixer.effects,
+                };
+                if chain.len() >= MAX_EFFECTS {
+                    return Err(EditError::Range("number of effects"));
+                }
+                let effect = Effect::new(self.new_id(), *kind);
+                match track {
+                    Some(t) => self.track_mut(*t)?.effects.push(effect),
+                    None => self.mixer.effects.push(effect),
+                }
+            }
+            RemoveEffect { effect } => {
+                self.effect_mut(*effect)?;
+                self.chains_mut().for_each(|c| c.retain(|e| e.id != *effect));
+                self.prune();
+            }
+            SetEffect { effect, name, value } => {
+                let e = self.effect_mut(*effect)?;
+                let p = e.kind.param(name).ok_or(EditError::Range("effect setting"))?;
+                e.values.insert(name.clone(), check(*value, p.min, p.max, p.label)?);
+            }
+            SetEffectOn { effect, on } => self.effect_mut(*effect)?.on = *on,
+            SetEffectKey { effect, track } => {
+                if let Some(t) = track {
+                    self.track_mut(*t)?;
+                }
+                self.effect_mut(*effect)?.key = *track;
+            }
+            MoveEffect { effect, later } => {
+                self.effect_mut(*effect)?;
+                for chain in self.chains_mut() {
+                    if let Some(i) = chain.iter().position(|e| e.id == *effect) {
+                        let other = if *later { i + 1 } else { i.wrapping_sub(1) };
+                        if other < chain.len() {
+                            chain.swap(i, other);
+                        }
+                    }
+                }
+            }
             AddPattern { name } => {
                 let id = self.new_id();
                 self.patterns.push(Pattern { id, name: name.clone(), steps: 16, notes: Default::default() });
@@ -233,7 +290,7 @@ impl Project {
             AddAutomation { target, lane, start, length } => {
                 let value = target.to_position(self.control(target).ok_or(EditError::Range("control"))?);
                 let points = vec![Point { tick: 0, value }, Point { tick: (*length).max(1), value }];
-                self.place(*lane, *start, *length, Content::Automation(Automation { target: *target, points }))?;
+                self.place(*lane, *start, *length, Content::Automation(Automation { target: target.clone(), points }))?;
             }
             RepeatClip { clip } => {
                 let c = self.clip_mut(*clip)?.clone();

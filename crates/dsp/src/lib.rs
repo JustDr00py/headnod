@@ -1,7 +1,9 @@
 //! Audio building blocks with no I/O.
+mod effects;
 pub mod kit;
 mod synth;
 
+pub use effects::{Context, EffectUnit};
 pub use synth::SynthVoice;
 
 use std::f32::consts::FRAC_PI_4;

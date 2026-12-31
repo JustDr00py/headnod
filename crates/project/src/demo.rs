@@ -1,5 +1,5 @@
 use crate::Bank;
-use model::{BAR, Clip, Command, Content, EditError, Note, Project, ROOT_PITCH, STEP, Target};
+use model::{BAR, Clip, Command, Content, EditError, EffectKind, Note, Project, ROOT_PITCH, STEP, Target};
 use std::error::Error;
 
 /// An empty pattern with the starter kit loaded.
@@ -57,6 +57,30 @@ pub fn demo(bank: &mut Bank) -> Result<Project, Box<dyn Error>> {
         let channel = id(&p, name)?;
         p.apply(&Command::SetChannelGain { channel, gain })?;
         p.apply(&Command::SetChannelPan { channel, pan })?;
+    }
+    // Room on the snare, dusty keys, bass that makes way for the kick, and gentle glue on the mix.
+    type Setup = (Option<&'static str>, EffectKind, &'static [(&'static str, f32)]);
+    let effects: [Setup; 7] = [
+        (Some("Snare"), EffectKind::Reverb, &[("decay", 0.7), ("mix", 0.1)]),
+        (Some("Keys"), EffectKind::Lofi, &[]),
+        (Some("Keys"), EffectKind::Filter, &[("cutoff", 2600.0)]),
+        (Some("Keys"), EffectKind::Delay, &[("mix", 0.12), ("tone", 2000.0)]),
+        (Some("Bass"), EffectKind::Compressor, &[("threshold", -24.0), ("ratio", 2.5), ("attack", 0.003)]),
+        (None, EffectKind::Compressor, &[("threshold", -14.0), ("ratio", 2.0), ("attack", 0.03), ("gain", 1.0)]),
+        (None, EffectKind::Limiter, &[]),
+    ];
+    let track = |p: &Project, name: &str| p.mixer.tracks.iter().find(|t| t.name == name).map(|t| t.id).ok_or("missing kit track");
+    for (owner, kind, values) in effects {
+        let owner_id = owner.map(|name| track(&p, name)).transpose()?;
+        p.apply(&Command::AddEffect { track: owner_id, kind })?;
+        let effect = p.next_id - 1;
+        for &(name, value) in values {
+            p.apply(&Command::SetEffect { effect, name: name.into(), value })?;
+        }
+        if owner == Some("Bass") {
+            let kick = Some(track(&p, "Kick")?);
+            p.apply(&Command::SetEffectKey { effect, track: kick })?;
+        }
     }
     // A short song: a drumless intro, the full beat, then the intro again.
     p.apply(&Command::DuplicatePattern { pattern: 1 })?;

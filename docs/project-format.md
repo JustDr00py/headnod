@@ -24,4 +24,8 @@ load.
   from 0 to 1 across the control's range, by ratio for times and frequencies. Values move in straight lines
   between points, and the control keeps the last one after the clip.
 
+Each mixer track, and `mixer` itself for the whole mix, has `effects` that run in order before its volume. An
+effect has a `kind`, whether it is `on`, and `values` by name; the names, ranges and defaults are in
+`crates/model/src/effect.rs`. A compressor's `key` is the track it follows instead of its own.
+
 Files are written to a temporary name, synced, then renamed, so a crash leaves the old or the new version.

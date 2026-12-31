@@ -1,8 +1,9 @@
 //! The desktop shell: owns the project and connects the UI to the audio engine.
+mod export;
 mod session;
 
 use engine::midi::{self, MidiNote};
-use model::{Command, Id};
+use model::{Command, EffectKind, Id, Param};
 use serde::Serialize;
 use session::{Session, View};
 use std::path::{Path, PathBuf};
@@ -214,6 +215,49 @@ async fn waveform(s: Shared<'_>, hash: String) -> Reply<Vec<f32>> {
     Ok(sample.frames.chunks(part).map(|c| c.as_flattened().iter().fold(0.0f32, |m, x| m.max(x.abs()))).collect())
 }
 
+#[derive(Serialize)]
+struct EffectInfo {
+    kind: EffectKind,
+    label: &'static str,
+    params: &'static [Param],
+}
+
+#[tauri::command]
+fn effects() -> Vec<EffectInfo> {
+    EffectKind::ALL.map(|kind| EffectInfo { kind, label: kind.label(), params: kind.params() }).into()
+}
+
+/// Asks where to save, then renders. Returns nothing if the user cancels.
+#[tauri::command]
+async fn export(app: AppHandle, s: Shared<'_>, stems: bool) -> Reply<Option<export::Report>> {
+    let job = lock(&s).export();
+    let name = export::file_name(&job.project.name);
+    let dialog = app.dialog().file();
+    let choice = if stems {
+        dialog.set_title("Export stems as a new folder").set_file_name(format!("{name} stems")).blocking_save_file()
+    } else {
+        dialog.set_title("Export song").add_filter("WAV audio", &["wav"]).set_file_name(format!("{name}.wav")).blocking_save_file()
+    };
+    let Some(path) = choice else { return Ok(None) };
+    export_to(&job, path.into_path().map_err(text)?, stems).map(Some)
+}
+
+fn export_to(job: &export::Job, path: PathBuf, stems: bool) -> Reply<export::Report> {
+    if stems {
+        if path.exists() {
+            return Err("Something with that name already exists. Choose a new name.".into());
+        }
+        return job.stems(&path);
+    }
+    let named = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("wav"));
+    if named {
+        return job.song(&path);
+    }
+    // The dialog only asked about replacing the name as it was typed.
+    let path = PathBuf::from(format!("{}.wav", path.display()));
+    if path.exists() { Err("A file with that name already exists. Choose a new name.".into()) } else { job.song(&path) }
+}
+
 /// Asks before losing unsaved work. True means it is fine to continue.
 fn may_discard(app: &AppHandle) -> bool {
     let dirty = lock(&app.state()).dirty();
@@ -327,7 +371,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             view, edit, end_gesture, undo, redo, select_pattern, play, stop, set_song, edit_pattern, seek, record, set_tidy, focus_channel,
             release_keys, key, transport, preview_channel, browse,
-            pick_sample_folder, preview_file, add_file, add_audio, waveform, new_project, open_project, save_project, bench_done
+            pick_sample_folder, preview_file, add_file, add_audio, waveform, effects, export, new_project, open_project, save_project, bench_done
         ])
         .run(tauri::generate_context!());
     if let Err(e) = result {

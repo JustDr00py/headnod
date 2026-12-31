@@ -17,11 +17,15 @@ export interface Point { tick: number; value: number }
 export type Target =
   | { type: 'master' }
   | { type: 'trackGain' | 'trackPan'; track: number }
+  | { type: 'effect'; effect: number; kind: string; name: string }
   | { type: 'synth'; channel: number; setting: Exclude<keyof Synth, 'wave'> }
 /** Holds exactly one of a pattern, audio or automation. */
 export interface Clip { id: number; lane: number; start: number; length: number; pattern?: number; audio?: Audio; automation?: { target: Target; points: Point[] } }
-export interface Track { id: number; name: string; gain: number; pan: number; muted: boolean; solo: boolean }
-export interface Project { name: string; tempo: number; swing: number; channels: Channel[]; patterns: Pattern[]; song: { lanes: { name: string; muted: boolean }[]; clips: Clip[] }; mixer: { master_gain: number; tracks: Track[] } }
+export interface Effect { id: number; kind: string; on: boolean; values: Record<string, number>; key: number | null }
+export interface Param { name: string; label: string; min: number; max: number; log: boolean; default: number; unit: string; options: [number, string][] }
+export interface EffectSpec { kind: string; label: string; params: Param[] }
+export interface Track { effects: Effect[]; id: number; name: string; gain: number; pan: number; muted: boolean; solo: boolean }
+export interface Project { name: string; tempo: number; swing: number; channels: Channel[]; patterns: Pattern[]; song: { lanes: { name: string; muted: boolean }[]; clips: Clip[] }; mixer: { effects: Effect[]; master_gain: number; tracks: Track[] } }
 export interface View {
   project: Project; pattern: number; song: boolean; focus: number | null; recording: boolean; tidy: boolean; keyboards: string[]; canUndo: boolean; canRedo: boolean; dirty: boolean
   path: string | null; missing: string[]; audioError: string | null; revision: number
@@ -42,6 +46,12 @@ export type Command =
   | { type: 'setTrackPan'; track: number; pan: number }
   | { type: 'setTrackMuted'; track: number; muted: boolean }
   | { type: 'setTrackSolo'; track: number; solo: boolean }
+  | { type: 'addEffect'; track: number | null; kind: string }
+  | { type: 'removeEffect'; effect: number }
+  | { type: 'setEffect'; effect: number; name: string; value: number }
+  | { type: 'setEffectOn'; effect: number; on: boolean }
+  | { type: 'setEffectKey'; effect: number; track: number | null }
+  | { type: 'moveEffect'; effect: number; later: boolean }
   | { type: 'addPattern'; name: string }
   | { type: 'duplicatePattern'; pattern: number }
   | { type: 'removePattern'; pattern: number }
@@ -76,8 +86,8 @@ export function togglePanel(name: keyof Panels) {
   useStore.setState({ panels })
 }
 
-export const useStore = create<{ view: View | null; error: string | null; typing: boolean; panels: Panels; automate: { target: Target; x: number; y: number } | null }>(() => ({
-  view: null, error: null, typing: false, automate: null, panels: { browser: (globalThis.innerWidth ?? 0) >= 1200, mixer: true, synth: true, ...saved() },
+export const useStore = create<{ view: View | null; error: string | null; typing: boolean; effects: EffectSpec[]; info: string | null; panels: Panels; automate: { target: Target; x: number; y: number } | null }>(() => ({
+  view: null, error: null, typing: false, effects: [], info: null, automate: null, panels: { browser: (globalThis.innerWidth ?? 0) >= 1200, mixer: true, synth: true, ...saved() },
 }))
 
 /** Calls the backend, showing any failure to the user. */

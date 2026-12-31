@@ -1,4 +1,5 @@
 use crate::command::EditError;
+use crate::effect::EffectKind;
 use crate::project::{Id, PPQ, Project, SampleRef, STEP};
 use crate::synth::SynthSetting;
 use serde::{Deserialize, Serialize};
@@ -72,13 +73,14 @@ pub struct Point {
     pub value: f32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum Target {
     Master,
     TrackGain { track: Id },
     TrackPan { track: Id },
     Synth { channel: Id, setting: SynthSetting },
+    Effect { effect: Id, kind: EffectKind, name: String },
 }
 
 impl Audio {
@@ -112,6 +114,7 @@ impl Target {
             Target::Master | Target::TrackGain { .. } => (0.0, MAX_GAIN, false),
             Target::TrackPan { .. } => (-1.0, 1.0, false),
             Target::Synth { setting, .. } => setting.limits(),
+            Target::Effect { kind, name, .. } => kind.param(name).map_or((0.0, 1.0, false), |p| (p.min, p.max, p.log)),
         }
     }
     /// Converts a control position from 0 to 1 into the control's own unit.
@@ -170,6 +173,10 @@ impl Project {
             Target::TrackGain { track: id } => track(id).map(|t| t.gain),
             Target::TrackPan { track: id } => track(id).map(|t| t.pan),
             Target::Synth { channel, setting } => Some(self.channel(*channel)?.synth?.get(*setting)),
+            Target::Effect { effect, kind, name } => {
+                let e = self.effect(*effect).filter(|e| e.kind == *kind)?;
+                Some(e.get(kind.param(name)?))
+            }
         }
     }
 
@@ -252,6 +259,10 @@ impl Project {
         let unused: Vec<Id> = self.channels.iter().filter(|c| c.timeline && !used(c.id)).map(|c| c.id).collect();
         for id in unused {
             self.remove_channel(id);
+        }
+        let tracks: Vec<Id> = self.mixer.tracks.iter().map(|t| t.id).collect();
+        for e in self.chains_mut().flatten() {
+            e.key = e.key.filter(|k| tracks.contains(k));
         }
         // Removing a sound removes its mixer track, which may have been automated.
         self.drop_broken_clips();

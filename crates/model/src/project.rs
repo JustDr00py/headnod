@@ -1,4 +1,4 @@
-use crate::{Song, Synth};
+use crate::{Effect, Song, Synth};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -76,6 +76,9 @@ pub struct Note {
 pub struct Mixer {
     pub master_gain: f32,
     pub tracks: Vec<Track>,
+    /// Applied to the whole mix, before the master volume.
+    #[serde(default)]
+    pub effects: Vec<Effect>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -86,6 +89,9 @@ pub struct Track {
     pub pan: f32,
     pub muted: bool,
     pub solo: bool,
+    /// Applied in order, before the track's volume and pan.
+    #[serde(default)]
+    pub effects: Vec<Effect>,
 }
 
 impl Default for Project {
@@ -98,7 +104,7 @@ impl Default for Project {
             channels: vec![],
             patterns: vec![Pattern { id: 1, name: "Pattern 1".into(), steps: 16, notes: BTreeMap::new() }],
             song: Song::default(),
-            mixer: Mixer { master_gain: 0.8, tracks: vec![] },
+            mixer: Mixer { master_gain: 0.8, tracks: vec![], effects: vec![] },
             next_id: 2,
         }
     }
@@ -107,6 +113,16 @@ impl Default for Project {
 impl Project {
     pub fn channel(&self, id: Id) -> Option<&Channel> {
         self.channels.iter().find(|c| c.id == id)
+    }
+    /// Every effect chain, master first.
+    pub fn chains(&self) -> impl Iterator<Item = &Vec<Effect>> {
+        std::iter::once(&self.mixer.effects).chain(self.mixer.tracks.iter().map(|t| &t.effects))
+    }
+    pub(crate) fn chains_mut(&mut self) -> impl Iterator<Item = &mut Vec<Effect>> {
+        std::iter::once(&mut self.mixer.effects).chain(self.mixer.tracks.iter_mut().map(|t| &mut t.effects))
+    }
+    pub fn effect(&self, id: Id) -> Option<&Effect> {
+        self.chains().flatten().find(|e| e.id == id)
     }
     pub fn pattern(&self, id: Id) -> Option<&Pattern> {
         self.patterns.iter().find(|p| p.id == id)

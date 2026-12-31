@@ -1,5 +1,6 @@
-import { type ReactNode, useEffect, useRef } from 'react'
-import { type Command, edit, endGesture, type Project } from './store'
+import { type ReactNode, useEffect, useRef, useState } from 'react'
+import { Rack } from './Rack'
+import { type Command, type Effect, edit, endGesture, type Project } from './store'
 import { Automatable } from './Automatable'
 import { decibels, panText } from './controls'
 import { channelColor, INK } from './theme'
@@ -36,14 +37,23 @@ function Strip({ name, color, className = '', children }: { name: string; color:
 }
 
 export function Mixer({ project }: { project: Project }) {
-  const { tracks, master_gain } = project.mixer
+  const { tracks, master_gain, effects } = project.mixer
+  /** Whose effects are showing: a track, master, or nothing. */
+  const [open, setOpen] = useState<number | 'master' | null>(null)
+  const shown = open === 'master' || tracks.some((t) => t.id === open) ? open : null
+  const fx = (owner: number | 'master', name: string, chain: Effect[]) => (
+    <button className={shown === owner ? 'fx on' : chain.length ? 'fx used' : 'fx'} aria-expanded={shown === owner} aria-label={`${name} effects`} title={`${name} effects`}
+      onClick={() => setOpen(shown === owner ? null : owner)}>FX{chain.length > 0 && ` ${chain.length}`}</button>
+  )
   return (
     <section className="mixer" aria-label="Mixer">
+      {shown !== null && <Rack project={project} track={shown === 'master' ? null : shown} onClose={() => setOpen(null)} />}
       <div className="strips">
         {tracks.map((t, i) => {
           const source = project.channels.find((c) => c.track === t.id)
           return (
             <Strip key={t.id} name={t.name} color={source ? channelColor(source.id) : INK.strong}>
+              {fx(t.id, t.name, t.effects)}
               <Automatable target={{ type: 'trackPan', track: t.id }}><Knob small label={`${t.name} pan`} value={t.pan} min={-1} max={1} reset={0} show={panText} onChange={(pan) => edit({ type: 'setTrackPan', track: t.id, pan }, true)} /></Automatable>
               <div className="level">
                 <Automatable target={{ type: 'trackGain', track: t.id }}><Fader label={`${t.name} volume`} value={t.gain} reset={1} onChange={(gain) => ({ type: 'setTrackGain', track: t.id, gain })} /></Automatable>
@@ -59,6 +69,7 @@ export function Mixer({ project }: { project: Project }) {
         })}
       </div>
       <Strip name="Master" color={INK.cream} className="master">
+        {fx('master', 'Master', effects)}
         <div className="level">
           <Automatable target={{ type: 'master' }}><Fader label="Master volume" value={master_gain} reset={0.8} onChange={(gain) => ({ type: 'setMasterGain', gain })} /></Automatable>
           <Meter read={(s) => s.peaks[0]} />

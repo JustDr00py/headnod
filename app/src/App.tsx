@@ -10,7 +10,7 @@ import { Sequencer } from './Sequencer'
 import { BAR } from './song'
 import { Song } from './Song'
 import { clock } from './steps'
-import { call, edit, type Target, togglePanel, update, useStore } from './store'
+import { call, edit, type EffectSpec, type Target, togglePanel, update, useStore } from './store'
 import { patternColor } from './theme'
 import { onTransport } from './transport'
 import { Icon, Knob, Menu } from './ui'
@@ -21,6 +21,15 @@ let songPosition = 0
 const songBar = () => Math.floor(songPosition / BAR) * BAR
 const toggle = () => (playing ? update('stop') : call('play'))
 const create = (demo: boolean) => update('new_project', { demo })
+interface Report { path: string; files: number; seconds: number; peak: number }
+async function exportAudio(stems: boolean) {
+  useStore.setState({ info: 'Exporting… You can keep working.' })
+  const r = await call<Report | null>('export', { stems })
+  if (!r) return useStore.setState({ info: null })
+  const time = `${Math.floor(r.seconds / 60)}:${String(Math.floor(r.seconds % 60)).padStart(2, '0')}`
+  const loud = r.peak > 1 ? ' The loudest parts were cut off. Add a limiter to Master, or turn it down, and export again.' : ''
+  useStore.setState({ info: `Exported ${stems ? `${r.files} tracks` : time} to ${r.path}. Peak ${(20 * Math.log10(r.peak)).toFixed(1)} dB.${loud}` })
+}
 const save = (saveAs: boolean) => update('save_project', { saveAs })
 
 function shortcut(e: KeyboardEvent) {
@@ -77,10 +86,11 @@ function Transport({ recording }: { recording: boolean }) {
 }
 
 export function App() {
-  const { view, error, typing, panels, automate } = useStore()
+  const { view, error, typing, panels, automate, info, effects } = useStore()
   const [notes, setNotes] = useState(false)
   useEffect(() => {
     void update('view')
+    void call<EffectSpec[]>('effects').then((effects) => effects && useStore.setState({ effects }))
     addEventListener('keydown', shortcut)
     const stopKeys = computerKeys()
     const changes = listen('changed', () => update('view'))
@@ -90,7 +100,7 @@ export function App() {
       void changes.then((stop) => stop())
     }
   }, [])
-  if (!view) return error ? <p className="error">{error}</p> : null
+  if (!view || !effects.length) return error ? <p className="error">{error}</p> : null
   const { project } = view
   const pattern = project.patterns.find((p) => p.id === view.pattern) ?? project.patterns[0]!
   const focused = project.channels.find((c) => c.id === view.focus)
@@ -128,6 +138,8 @@ export function App() {
             { name: 'Open…', keys: 'Ctrl O', run: () => update('open_project') },
             { name: 'Save', keys: 'Ctrl S', run: () => save(false) },
             { name: 'Save as…', keys: 'Ctrl Shift S', run: () => save(true) },
+            { name: 'Export song as WAV…', run: () => exportAudio(false) },
+            { name: 'Export each track as WAV…', run: () => exportAudio(true) },
             { name: 'Open the demo', run: () => create(true) },
           ]}>
             <span>{view.path?.split('/').pop() ?? project.name}</span>
@@ -145,6 +157,7 @@ export function App() {
         </div>
       </header>
       {notice && <div className="error" role="alert">{notice}{error && <button onClick={() => useStore.setState({ error: null })}>Dismiss</button>}</div>}
+      {!notice && info && <div className="error info" role="status"><span>{info}</span>{!info.startsWith('Exporting') && <button onClick={() => useStore.setState({ info: null })}>Dismiss</button>}</div>}
       {panels.browser && <Browser song={view.song} addToSong={addToSong} />}
       <main>
         <div className="heading">

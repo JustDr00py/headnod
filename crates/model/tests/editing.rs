@@ -14,6 +14,9 @@ fn command() -> impl Strategy<Value = Command> {
         (0usize..8, id.clone(), 0u32..9000, 0u32..9000).prop_map(|(lane, pattern, start, length)| Command::AddClip { lane, pattern, start, length }),
         id.clone().prop_map(|clip| Command::MakeUnique { clip }),
         id.clone().prop_map(|clip| Command::RemoveClip { clip }),
+        id.clone().prop_map(|track| Command::AddEffect { track: Some(track), kind: EffectKind::Filter }),
+        id.clone().prop_map(|effect| Command::RemoveEffect { effect }),
+        (id.clone(), any::<bool>()).prop_map(|(effect, later)| Command::MoveEffect { effect, later }),
         id.clone().prop_map(|clip| Command::RepeatClip { clip }),
         (id.clone(), 0u32..9000).prop_map(|(clip, at)| Command::SplitClip { clip, at }),
         (0u32..9000, 0u32..9000).prop_map(|(start, length)| audio(start, length, None)),
@@ -200,4 +203,34 @@ fn clips_read_back_the_same_and_older_files_still_load() {
     p.apply(&Command::AddAutomation { target: Target::Master, lane: None, start: 0, length: BAR }).unwrap();
     let text = serde_json::to_string(&p).unwrap();
     assert_eq!(serde_json::from_str::<Project>(&text).unwrap(), p);
+}
+
+#[test]
+fn effects_are_checked_reordered_and_cleaned_up() {
+    let mut p = Project::default();
+    for name in ["Kick", "Bass"] {
+        p.apply(&Command::AddChannel { name: name.into(), sample: None }).unwrap();
+    }
+    let [kick, bass] = [0, 1].map(|i| p.mixer.tracks[i].id);
+    for kind in [EffectKind::Compressor, EffectKind::Filter] {
+        p.apply(&Command::AddEffect { track: Some(bass), kind }).unwrap();
+    }
+    let [comp, filter] = [0, 1].map(|i| p.mixer.tracks[1].effects[i].id);
+    p.apply(&Command::SetEffectKey { effect: comp, track: Some(kick) }).unwrap();
+    let set = |name: &str, value| Command::SetEffect { effect: filter, name: name.into(), value };
+    p.apply(&set("cutoff", 500.0)).unwrap();
+    for bad in [set("cutoff", f32::NAN), set("cutoff", 1e6), set("nothing", 0.0)] {
+        p.apply(&bad).unwrap_err();
+    }
+    let target = Target::Effect { effect: filter, kind: EffectKind::Filter, name: "cutoff".into() };
+    assert_eq!(p.control(&target), Some(500.0));
+    p.apply(&Command::AddAutomation { target, lane: None, start: 0, length: BAR }).unwrap();
+    p.apply(&Command::MoveEffect { effect: filter, later: false }).unwrap();
+    assert_eq!(p.mixer.tracks[1].effects.iter().map(|e| e.id).collect::<Vec<_>>(), [filter, comp]);
+    let text = serde_json::to_string(&p).unwrap();
+    assert_eq!(serde_json::from_str::<Project>(&text).unwrap(), p);
+    p.apply(&Command::RemoveEffect { effect: filter }).unwrap();
+    assert!(p.song.clips.is_empty());
+    p.apply(&Command::RemoveChannel { channel: p.channels[0].id }).unwrap();
+    assert_eq!(p.effect(comp).unwrap().key, None);
 }

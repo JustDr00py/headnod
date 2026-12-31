@@ -276,6 +276,14 @@ impl Session {
         self.edit(Command::AddAudio { name, sample, seconds, fit, lane, start, length }, false)
     }
 
+    /// Copies what an export needs.
+    pub fn export(&self) -> crate::export::Job {
+        let project = self.history.project().clone();
+        let hashes = project.channels.iter().filter_map(|c| c.sample.as_ref()).map(|s| s.hash.clone());
+        let samples = hashes.filter_map(|h| Some((h.clone(), self.bank.get(&h)?))).collect();
+        crate::export::Job { project, samples, pattern: self.pattern }
+    }
+
     pub fn sample(&self, hash: &str) -> Option<Arc<dsp::Sample>> {
         self.bank.get(hash)
     }

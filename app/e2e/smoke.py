@@ -1,6 +1,6 @@
 """Drives the real app through WebKitWebDriver: painting, velocity, undo, playback, patterns.
 
-Usage: python3 -I app/e2e/smoke.py [steps.png] [roll.png] [synth.png] [song.png] [audio.png]   (build the app first; plays silently)
+Usage: python3 -I app/e2e/smoke.py [steps.png] [roll.png] [synth.png] [song.png] [audio.png] [effects.png]   (build the app first; plays silently)
 """
 import base64, json, math, os, struct, subprocess, shutil, sys, tempfile, time, urllib.request, wave
 from pathlib import Path
@@ -259,6 +259,25 @@ try:
     click("Stop")
     invoke("undo")
     check("undo removes only the last point", len(clip("automation")[0]["automation"]["points"]), 2)
+    click("Bass effects")
+    for name in ["Compressor", "Reverb"]:
+        click("Add effect")
+        js("[...document.querySelectorAll('.rack [role=menuitem]')].find(b=>b.textContent===arguments[0]).click()", name)
+        time.sleep(0.3)
+    chain = lambda: next(t for t in song()["mixer"]["tracks"] if t["name"] == "Bass")["effects"]
+    check("effects are added in order", [e["kind"] for e in chain()], ["compressor", "reverb"])
+    knob = js("const r=document.querySelectorAll('.unit')[1].querySelector('[role=slider][aria-label=Decay]').getBoundingClientRect();return [r.x+r.width/2,r.y+15]")
+    mouse([go(*knob), press_, go(knob[0], knob[1] - 200), lift])
+    check("an effect knob turns to its limit", round(chain()[1]["values"]["decay"], 3), 8)
+    js("""const s=document.querySelector('[aria-label="Duck from"]');s.value=[...s.options].find(o=>o.text==='Kick').value;s.dispatchEvent(new Event('change',{bubbles:true}))""")
+    time.sleep(0.3)
+    check("the compressor can follow the kick", chain()[0]["key"], next(t["id"] for t in song()["mixer"]["tracks"] if t["name"] == "Kick"))
+    click("Move Reverb earlier")
+    check("effects can change places", [e["kind"] for e in chain()], ["reverb", "compressor"])
+    if len(sys.argv) > 6:
+        Path(sys.argv[6]).write_bytes(base64.b64decode(call("GET", f"/session/{session}/screenshot")))
+    click("Bypass Reverb")
+    check("an effect can be bypassed", chain()[0]["on"], False)
     check("no error is shown", js("return document.querySelectorAll('.error').length"), 0)
     if len(sys.argv) > 1:
         Path(sys.argv[1]).write_bytes(base64.b64decode(call("GET", f"/session/{session}/screenshot")))

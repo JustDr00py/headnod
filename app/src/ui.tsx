@@ -15,7 +15,7 @@ const ICONS = {
 }
 export const Icon = ({ name }: { name: keyof typeof ICONS }) => <svg className="icon" viewBox="0 0 16 16" aria-hidden>{ICONS[name]}</svg>
 
-export function Menu({ label, className, children, content }: { label: string; className?: string; children: ReactNode; content: { name: string; keys?: string; disabled?: boolean; run: () => void }[] }) {
+export function Menu({ label, className, up, children, content }: { label: string; up?: boolean; className?: string; children: ReactNode; content: { name: string; keys?: string; disabled?: boolean; run: () => void }[] }) {
   const [open, setOpen] = useState(false)
   const root = useRef<HTMLDivElement>(null)
   useEffect(() => {
@@ -28,7 +28,7 @@ export function Menu({ label, className, children, content }: { label: string; c
     <div className="menu" ref={root} onKeyDown={(e) => e.key === 'Escape' && setOpen(false)}>
       <button className={className} aria-label={label} title={label} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>{children}</button>
       {open && (
-        <div role="menu" className="popup">
+        <div role="menu" className={up ? 'popup up' : 'popup'}>
           {content.map((c) => (
             <button role="menuitem" key={c.name} disabled={c.disabled} onClick={() => { setOpen(false); c.run() }}>
               {c.name}{c.keys && <kbd>{c.keys}</kbd>}

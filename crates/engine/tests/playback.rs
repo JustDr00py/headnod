@@ -370,3 +370,101 @@ fn audio_and_automation_never_allocate_while_playing() {
         assert_no_alloc(|| r.process(&mut out));
     }
 }
+
+fn add_effect(p: &mut Project, track: Option<usize>, kind: EffectKind, values: &[(&str, f32)]) -> Id {
+    p.apply(&AddEffect { track: track.map(|i| p.mixer.tracks[i].id), kind }).unwrap();
+    let effect = p.next_id - 1;
+    for (name, value) in values {
+        p.apply(&SetEffect { effect, name: name.to_string(), value: *value }).unwrap();
+    }
+    effect
+}
+
+#[test]
+fn effects_apply_to_their_track_or_the_whole_mix() {
+    for track in [Some(0), None] {
+        let mut p = audio(0, BAR, 2.0, None);
+        let e = add_effect(&mut p, track, EffectKind::Limiter, &[("ceiling", -12.0)]);
+        let s = sample(96_000);
+        assert!((render_offline(song(&p, &s), RATE, 1)[50_000][0] - 0.2512).abs() < 1e-3);
+        p.apply(&SetEffectOn { effect: e, on: false }).unwrap();
+        assert!((render_offline(song(&p, &s), RATE, 1)[50_000][0] - 1.0).abs() < 1e-3);
+    }
+}
+
+#[test]
+fn a_compressor_follows_another_track_even_when_that_track_is_muted() {
+    let mut p = clicks(&[0]);
+    p.apply(&AddChannel { name: "Pad".into(), sample: Some(SampleRef { hash: "x".into(), name: "x".into() }) }).unwrap();
+    let pad = p.channels[1].id;
+    p.apply(&SetChannelGain { channel: pad, gain: 0.05 }).unwrap();
+    p.apply(&SetStep { pattern: 1, channel: pad, step: 0, velocity: Some(1.0) }).unwrap();
+    let kick = p.mixer.tracks[0].id;
+    p.apply(&SetTrackMuted { track: kick, muted: true }).unwrap();
+    let e = add_effect(&mut p, Some(1), EffectKind::Compressor, &[("threshold", -20.0), ("ratio", 20.0)]);
+    let level = |p: &Project| render_offline(plan(p, &sample(48_000)), RATE, 1)[40_000][0];
+    assert!((level(&p) - 0.05).abs() < 1e-3);
+    p.apply(&SetEffectKey { effect: e, track: Some(kick) }).unwrap();
+    assert!(level(&p) < 0.01);
+}
+
+#[test]
+fn exports_include_the_whole_echo_and_stop_after_it() {
+    let mut p = clicks(&[15]);
+    add_effect(&mut p, Some(0), EffectKind::Delay, &[("time", 16.0), ("feedback", 0.5), ("mix", 0.5)]);
+    let out = render_offline(plan(&p, &sample(100)), RATE, 1);
+    // One bar of 2 s, then echoes 2 s apart that halve until they pass -100 dB.
+    assert!(out.len() > 96_000 * 10 && out.len() < 96_000 * 17, "{}", out.len());
+    assert!(out.last().unwrap()[0].abs() > 0.0 || out.last().unwrap()[1].abs() > 0.0);
+}
+
+#[test]
+fn an_echo_carries_on_through_an_edit() {
+    let mut p = clicks(&[0]);
+    add_effect(&mut p, Some(0), EffectKind::Delay, &[("time", 4.0), ("mix", 0.5), ("width", 0.0)]);
+    let s = sample(100);
+    let (mut c, mut r) = new(RATE);
+    c.set_plan(plan(&p, &s)).unwrap();
+    c.play().unwrap();
+    let mut out = vec![[0.0; 2]; 30_000];
+    r.process(&mut out[..10_000]);
+    p.apply(&SetTrackPan { track: p.mixer.tracks[0].id, pan: 0.1 }).unwrap();
+    c.set_plan(plan(&p, &s)).unwrap();
+    assert_no_alloc(|| r.process(&mut out[10_000..]));
+    // A beat at 120 BPM is 24,000 frames.
+    assert!(out[24_050][0].abs() > 0.3, "{}", out[24_050][0]);
+}
+
+#[test]
+fn effect_settings_can_be_automated() {
+    let mut p = audio(0, BAR, 2.0, None);
+    let effect = add_effect(&mut p, None, EffectKind::Limiter, &[("release", 0.01)]);
+    let target = Target::Effect { effect, kind: EffectKind::Limiter, name: "ceiling".into() };
+    p.apply(&AddAutomation { target, lane: None, start: 0, length: BAR }).unwrap();
+    let mut clip = p.song.clips[1].clone();
+    let Content::Automation(a) = &mut clip.content else { panic!() };
+    (a.points[0].value, a.points[1].value) = (0.0, 1.0);
+    p.apply(&SetClip { clip }).unwrap();
+    let out = render_offline(song(&p, &sample(96_000)), RATE, 1);
+    // Halfway from -12 dB to 0 dB.
+    assert!((out[100][0] - 0.2512).abs() < 0.01 && (out[48_000][0] - 0.501).abs() < 0.01, "{} {}", out[100][0], out[48_000][0]);
+}
+
+#[test]
+fn a_full_chain_never_allocates_while_playing() {
+    let mut p = audio(0, BAR, 2.0, Some(BAR));
+    for kind in EffectKind::ALL {
+        add_effect(&mut p, Some(0), kind, &[]);
+        add_effect(&mut p, None, kind, &[]);
+    }
+    let s = ramp(96_000);
+    let (mut c, mut r) = new(RATE);
+    let mut out = vec![[0.0; 2]; 256];
+    c.play().unwrap();
+    for _ in 0..5 {
+        c.set_plan(song(&p, &s)).unwrap();
+        assert_no_alloc(|| r.process(&mut out));
+        assert_no_alloc(|| r.process(&mut out));
+    }
+    assert!(out.iter().flatten().all(|x| x.is_finite()));
+}

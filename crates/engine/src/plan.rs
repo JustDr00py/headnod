@@ -1,6 +1,6 @@
 use crate::renderer::Source;
-use dsp::{Frame, Sample, pan_gains};
-use model::{Automation, Content, Id, PPQ, Project, ROOT_PITCH, STEP, Synth, SynthSetting, Target};
+use dsp::{Context, EffectUnit, Frame, Sample, pan_gains};
+use model::{Automation, Content, Effect, EffectKind, Id, MAX_PARAMS, PPQ, Project, ROOT_PITCH, STEP, Synth, SynthSetting, Target};
 use std::sync::Arc;
 
 /// Most frames mixed in one pass; larger device buffers are split.
@@ -33,6 +33,52 @@ pub struct Plan {
     pub(crate) buses: Vec<Bus>,
     pub(crate) clips: Vec<PlanClip>,
     automation: Vec<Automated>,
+    /// Untouched copies of tracks that compressors follow: the bus, and its latest block.
+    keys: Vec<(usize, Vec<Frame>)>,
+}
+
+/// Frames between updates of an effect's settings.
+const EFFECT_BLOCK: usize = 64;
+
+struct PlanEffect {
+    id: Id,
+    kind: EffectKind,
+    unit: EffectUnit,
+    now: [f32; MAX_PARAMS],
+    target: [f32; MAX_PARAMS],
+    /// Glides between bypassed (0) and on (1).
+    level: f32,
+    on: bool,
+    /// Index into `Plan::keys`.
+    key: Option<usize>,
+}
+
+impl PlanEffect {
+    fn process(&mut self, buffer: &mut [Frame], keys: &[(usize, Vec<Frame>)], rate: f32, step: f32) {
+        let goal = if self.on { 1.0 } else { 0.0 };
+        if self.level == 0.0 && goal == 0.0 {
+            return;
+        }
+        let key = self.key.map(|i| &keys[i].1[..buffer.len()]);
+        for (i, chunk) in buffer.chunks_mut(EFFECT_BLOCK).enumerate() {
+            let glide = 1.0 - (-(chunk.len() as f32) / (0.01 * rate)).exp();
+            for (now, target) in self.now.iter_mut().zip(self.target) {
+                *now += (target - *now) * glide;
+            }
+            let mut dry = [[0.0; 2]; EFFECT_BLOCK];
+            dry[..chunk.len()].copy_from_slice(chunk);
+            let key = key.map(|k| &k[i * EFFECT_BLOCK..i * EFFECT_BLOCK + chunk.len()]);
+            self.unit.process(chunk, &self.now, &Context { rate, step, key });
+            if self.level == goal && goal == 1.0 {
+                continue;
+            }
+            let change = 1.0 / (0.01 * rate);
+            for (x, dry) in chunk.iter_mut().zip(dry) {
+                self.level += (goal - self.level).clamp(-change, change);
+                *x = std::array::from_fn(|s| dry[s] + (x[s] - dry[s]) * self.level);
+            }
+        }
+    }
 }
 
 /// Audio on the timeline. What it plays depends only on the song position, so seeking into the
@@ -83,6 +129,8 @@ enum Control {
     Volume(usize),
     Pan(usize),
     Synth(usize, SynthSetting),
+    /// Bus, place in its chain, and setting.
+    Effect(usize, usize, usize),
 }
 
 impl Automated {
@@ -119,11 +167,12 @@ pub(crate) struct Bus {
     /// `None` for master, which has no pan.
     pan: Option<f32>,
     on: bool,
+    effects: Vec<PlanEffect>,
 }
 
 impl Bus {
     fn new(id: Id, volume: f32, pan: Option<f32>, on: bool) -> Self {
-        let mut b = Self { id, gain: Smooth::new([0.0; 2]), buffer: vec![[0.0; 2]; BLOCK], volume, pan, on };
+        let mut b = Self { id, gain: Smooth::new([0.0; 2]), buffer: vec![[0.0; 2]; BLOCK], volume, pan, on, effects: vec![] };
         b.aim();
         b.gain = Smooth::new(b.gain.target);
         b
@@ -189,6 +238,11 @@ impl Plan {
         let mut buses = vec![Bus::new(0, project.mixer.master_gain, None, true)];
         buses.extend(project.mixer.tracks.iter().map(|t| Bus::new(t.id, t.gain, Some(t.pan), !t.muted && (!solo || t.solo))));
 
+        let mut keys: Vec<(usize, Vec<Frame>)> = vec![];
+        for (bus, chain) in project.chains().enumerate() {
+            buses[bus].effects = chain.iter().map(|e| plan_effect(project, e, &mut keys)).collect();
+        }
+
         let channels: Vec<_> = project.channels.iter().map(|c| {
             let track = c.track.and_then(|id| project.mixer.tracks.iter().position(|t| t.id == id));
             let on = !c.muted && (!solo || track.is_some());
@@ -225,7 +279,7 @@ impl Plan {
             Scene::Pattern(_) => (vec![], vec![]),
         };
         let speed = PPQ as f64 * project.tempo / 60.0;
-        Some(Self { speed, length: length as f64, events, channels, buses, clips, automation })
+        Some(Self { speed, length: length as f64, events, channels, buses, clips, automation, keys })
     }
 
     pub(crate) fn automated(&self) -> bool {
@@ -240,6 +294,7 @@ impl Plan {
             match a.control {
                 Control::Volume(i) => self.buses[i].volume = v,
                 Control::Pan(i) => self.buses[i].pan = Some(v),
+                Control::Effect(bus, i, param) => self.buses[bus].effects[i].target[param] = v,
                 Control::Synth(i, setting) => {
                     if let Some(s) = &mut self.channels[i].synth {
                         s.set(setting, v);
@@ -256,7 +311,29 @@ impl Plan {
     pub(crate) fn settle(&mut self) {
         for b in &mut self.buses {
             b.gain.now = b.gain.target;
+            for e in &mut b.effects {
+                e.now = e.target;
+            }
         }
+    }
+
+    /// Keeps the tracks that compressors follow, before any effect changes them.
+    pub(crate) fn save_keys(&mut self, frames: usize) {
+        for (bus, copy) in &mut self.keys {
+            copy[..frames].copy_from_slice(&self.buses[*bus].buffer[..frames]);
+        }
+    }
+
+    pub(crate) fn run_effects(&mut self, bus: usize, frames: usize, rate: f64) {
+        let step = (STEP as f64 / self.speed) as f32;
+        let Bus { effects, buffer, .. } = &mut self.buses[bus];
+        for e in effects {
+            e.process(&mut buffer[..frames], &self.keys, rate as f32, step);
+        }
+    }
+
+    pub(crate) fn has_effects(&self) -> bool {
+        self.buses.iter().any(|b| b.effects.iter().any(|e| e.on))
     }
 
     /// Continues gain glides from the plan being replaced. While playing at `tick`, clips that
@@ -271,6 +348,13 @@ impl Plan {
                 }
             }
         }
+        // Echoes and tails carry on through an edit. Swapping leaves the unused state to be freed with `old`.
+        for e in self.buses.iter_mut().flat_map(|b| &mut b.effects) {
+            if let Some(o) = old.buses.iter_mut().flat_map(|b| &mut b.effects).find(|o| (o.id, o.kind) == (e.id, e.kind)) {
+                std::mem::swap(&mut e.unit, &mut o.unit);
+                (e.now, e.level) = (o.now, o.level);
+            }
+        }
         for b in &mut self.buses {
             if let Some(o) = old.buses.iter().find(|o| o.id == b.id) {
                 b.gain.now = o.gain.now;
@@ -282,6 +366,22 @@ impl Plan {
             }
         }
     }
+}
+
+fn plan_effect(project: &Project, e: &Effect, keys: &mut Vec<(usize, Vec<Frame>)>) -> PlanEffect {
+    let mut target = [0.0; MAX_PARAMS];
+    for (t, p) in target.iter_mut().zip(e.kind.params()) {
+        *t = e.get(p);
+    }
+    let followed = e.key.filter(|_| e.kind == EffectKind::Compressor);
+    let key = followed.and_then(|id| project.mixer.tracks.iter().position(|t| t.id == id)).map(|i| {
+        keys.iter().position(|k| k.0 == i + 1).unwrap_or_else(|| {
+            keys.push((i + 1, vec![[0.0; 2]; BLOCK]));
+            keys.len() - 1
+        })
+    });
+    let level = if e.on { 1.0 } else { 0.0 };
+    PlanEffect { id: e.id, kind: e.kind, unit: EffectUnit::new(e.kind), now: target, target, level, on: e.on, key }
 }
 
 fn audio_clips(project: &Project, channels: &[PlanChannel], lane_on: impl Fn(&model::Clip) -> bool) -> Vec<PlanClip> {
@@ -320,17 +420,21 @@ fn automation(project: &Project, channels: &[PlanChannel], buses: &[Bus], lane_o
     for c in project.song.clips.iter().filter(|c| lane_on(c)) {
         let Content::Automation(a) = &c.content else { continue };
         let bus = |id: Id| buses.iter().position(|b| b.id == id);
-        let control = match a.target {
+        let control = match &a.target {
             Target::Master => Some(Control::Volume(0)),
-            Target::TrackGain { track } => bus(track).map(Control::Volume),
-            Target::TrackPan { track } => bus(track).map(Control::Pan),
-            Target::Synth { channel, setting } => channels.iter().position(|c| c.id == channel).map(|i| Control::Synth(i, setting)),
+            Target::TrackGain { track } => bus(*track).map(Control::Volume),
+            Target::TrackPan { track } => bus(*track).map(Control::Pan),
+            Target::Synth { channel, setting } => channels.iter().position(|c| c.id == *channel).map(|i| Control::Synth(i, *setting)),
+            Target::Effect { effect, name, .. } => buses.iter().enumerate().find_map(|(bus, b)| {
+                let i = b.effects.iter().position(|e| e.id == *effect)?;
+                Some(Control::Effect(bus, i, b.effects[i].kind.params().iter().position(|p| p.name == name)?))
+            }),
         };
         let (Some(control), Some(base)) = (control, project.control(&a.target)) else { continue };
         let clip = (c.start as f64, c.length as f64, a.clone());
         match out.iter_mut().find(|o| o.target == a.target) {
             Some(o) => o.clips.push(clip),
-            None => out.push(Automated { target: a.target, control, base, clips: vec![clip] }),
+            None => out.push(Automated { target: a.target.clone(), control, base, clips: vec![clip] }),
         }
     }
     for a in &mut out {

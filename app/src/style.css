@@ -146,7 +146,7 @@ main { grid-row: 3; grid-column: -2 / -1; min-width: 0; min-height: 0; display: 
 .timeline canvas { position: sticky; left: 0; display: block; touch-action: none; }
 
 /* Mixer */
-.mixer { grid-row: 4; grid-column: 1 / -1; min-width: 0; display: flex; gap: 8px; padding: 8px 12px; background: var(--panel); border-top: 1px solid #0b0f12; }
+.mixer { grid-row: 4; grid-column: 1 / -1; min-width: 0; display: flex; flex-wrap: wrap; gap: 8px; padding: 8px 12px; background: var(--panel); border-top: 1px solid #0b0f12; }
 .strips { flex: 1; min-width: 0; display: flex; gap: 5px; overflow-x: auto; }
 .strip { flex: none; width: 72px; display: flex; flex-direction: column; align-items: center; gap: 5px; padding: 7px 5px 6px; background: var(--well); border-radius: 7px; box-shadow: inset 0 2px var(--tint); }
 .strip strong { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; font-weight: 600; }
@@ -174,3 +174,24 @@ button.solo.on { background: #f2d06b; }
 .dragged { position: fixed; z-index: 30; padding: 4px 10px; border-radius: 6px; background: var(--cream); color: var(--base); pointer-events: none; }
 .browser p { margin-bottom: 8px; font-size: 12px; }
 .clipTools select { flex: none; }
+
+/* Effects */
+.error.info { background: #24483a; user-select: text; }
+.popup.up { top: auto; bottom: calc(100% + 5px); }
+.fx { width: 100%; padding: 1px 0; font-size: 11px; font-weight: 600; color: var(--soft); }
+.fx.used { color: var(--mint); }
+.fx.on { color: var(--base); }
+.rack { flex: 0 0 100%; min-width: 0; display: flex; gap: 10px; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
+.rack .title { flex: none; width: 92px; display: flex; flex-direction: column; align-items: flex-start; gap: 5px; }
+.rack .title strong { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.chain { flex: 1; min-width: 0; min-height: 96px; display: flex; gap: 6px; overflow-x: auto; }
+.unit { flex: none; padding: 5px 8px; background: var(--raised); border-radius: 8px; }
+.unit header { display: flex; align-items: center; gap: 6px; }
+.unit header strong { flex: 1; font-size: 12px; }
+.unit header .quiet { padding: 0 5px; font-size: 15px; }
+.unit .lamp { padding: 0; }
+.unit.off .lamp { background: var(--line); }
+.unit.off .knobs { opacity: .45; }
+.unit .knobs { display: flex; align-items: flex-end; gap: 2px; margin-top: 5px; }
+.unit label { flex-direction: column; align-items: flex-start; gap: 3px; font-size: 11px; margin: 0 4px; }
+.unit select { background-color: var(--base); }

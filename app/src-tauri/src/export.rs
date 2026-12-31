@@ -1,0 +1,129 @@
+//! Writes the finished song, or each track on its own, as WAV files.
+use dsp::Sample;
+use engine::{Plan, Scene, render_offline};
+use model::{Id, Project};
+use serde::Serialize;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+const RATE: u32 = 48_000;
+/// A track quieter than this, about -80 dB, is left out of the stems.
+const SILENCE: f32 = 1e-4;
+
+/// A copy of everything an export needs, so editing can go on while it runs.
+pub struct Job {
+    pub project: Project,
+    pub samples: HashMap<String, Arc<Sample>>,
+    pub pattern: Id,
+}
+
+#[derive(Serialize)]
+pub struct Report {
+    path: PathBuf,
+    files: usize,
+    seconds: f64,
+    /// Highest level, where 1 is the most a file can hold.
+    peak: f32,
+}
+
+impl Job {
+    fn render(&self, project: &Project) -> Result<(Sample, f32), String> {
+        // With no song yet, export what is playing: the pattern, four times.
+        let (scene, loops) = if project.song.clips.is_empty() { (Scene::Pattern(self.pattern), 4) } else { (Scene::Song, 1) };
+        let plan = Plan::compile(project, scene, |h| self.samples.get(h).cloned()).ok_or("There is nothing to export.")?;
+        let frames = render_offline(plan, RATE, loops);
+        let peak = frames.iter().flatten().fold(0.0f32, |m, x| m.max(x.abs()));
+        Ok((Sample { rate: RATE, frames }, peak))
+    }
+
+    pub fn song(&self, path: &Path) -> Result<Report, String> {
+        let (audio, peak) = self.render(&self.project)?;
+        if peak < SILENCE {
+            return Err("Nothing was exported, because the song is silent.".into());
+        }
+        project::export_wav(path, &audio).map_err(|e| e.to_string())?;
+        Ok(Report { path: path.into(), files: 1, seconds: audio.frames.len() as f64 / RATE as f64, peak })
+    }
+
+    /// One file per track that makes a sound, all starting together. Master effects are left out,
+    /// because they act on the whole mix.
+    pub fn stems(&self, folder: &Path) -> Result<Report, String> {
+        std::fs::create_dir(folder).map_err(|e| format!("Could not create the folder: {e}"))?;
+        let tracks = &self.project.mixer.tracks;
+        let next = AtomicUsize::new(0);
+        let work = || -> Result<Vec<(f64, f32)>, String> {
+            let mut done = vec![];
+            while let Some((i, track)) = Some(next.fetch_add(1, Relaxed)).and_then(|i| Some((i, tracks.get(i)?))) {
+                let mut p = self.project.clone();
+                p.mixer.effects.clear();
+                p.mixer.tracks.iter_mut().for_each(|t| t.solo = t.id == track.id);
+                let (audio, peak) = self.render(&p)?;
+                if peak >= SILENCE {
+                    let name = format!("{:02} {}.wav", i + 1, file_name(&track.name));
+                    project::export_wav(&folder.join(name), &audio).map_err(|e| e.to_string())?;
+                    done.push((audio.frames.len() as f64 / RATE as f64, peak));
+                }
+            }
+            Ok(done)
+        };
+        // Leave most of the processor to playback and the interface.
+        let workers = std::thread::available_parallelism().map_or(1, |n| (n.get() / 3).clamp(1, 4));
+        let done = std::thread::scope(|s| {
+            let threads: Vec<_> = (0..workers).map(|_| s.spawn(work)).collect();
+            threads.into_iter().map(|t| t.join().map_err(|_| "The export stopped unexpectedly.".to_string())?).collect::<Result<Vec<_>, _>>()
+        })?.concat();
+        let most = |f: fn(&(f64, f32)) -> f64| done.iter().map(f).fold(0.0, f64::max);
+        Ok(Report { path: folder.into(), files: done.len(), seconds: most(|d| d.0), peak: most(|d| d.1 as f64) as f32 })
+    }
+}
+
+/// Makes a track name safe to use as a file name on any system.
+pub fn file_name(name: &str) -> String {
+    let clean: String = name.chars().map(|c| if c.is_control() || "/\\:*?\"<>|".contains(c) { '-' } else { c }).take(80).collect();
+    let clean = clean.trim_matches([' ', '.']);
+    if clean.is_empty() { "Untitled".into() } else { clean.into() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use model::{Command, EffectKind};
+
+    fn job() -> Job {
+        let mut bank = project::Bank::default();
+        let project = project::demo(&mut bank).unwrap();
+        let hashes = project.channels.iter().filter_map(|c| c.sample.as_ref()).map(|s| s.hash.clone());
+        let samples = hashes.filter_map(|h| Some((h.clone(), bank.get(&h)?))).collect();
+        Job { project, samples, pattern: 1 }
+    }
+
+    #[test]
+    fn stems_add_up_to_the_song() {
+        let mut job = job();
+        // Shorter, so the test is quick.
+        job.project.song.clips.clear();
+        job.project.mixer.effects.clear();
+        let track = Some(job.project.mixer.tracks[0].id);
+        job.project.apply(&Command::AddEffect { track, kind: EffectKind::Drive }).unwrap();
+        let dir = std::env::temp_dir().join(format!("stems-{}", std::process::id()));
+        let report = job.stems(&dir).unwrap();
+        let (song, _) = job.render(&job.project).unwrap();
+        let stems: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|f| project::read_wav(&f.unwrap().path()).unwrap()).collect();
+        std::fs::remove_dir_all(&dir).unwrap();
+        // The demo uses eight of its ten sounds.
+        assert_eq!((report.files, stems.len()), (8, 8));
+        let worst = (0..song.frames.len()).step_by(7).map(|i| {
+            let sum: f32 = stems.iter().filter_map(|s| s.frames.get(i)).map(|f| f[0]).sum();
+            (sum - song.frames[i][0]).abs()
+        }).fold(0.0, f32::max);
+        assert!(worst < 1e-4, "{worst}");
+    }
+
+    #[test]
+    fn names_are_safe_for_files() {
+        assert_eq!(file_name("../Kick: 1/2"), "-Kick- 1-2");
+        assert_eq!(file_name(" .. "), "Untitled");
+    }
+}

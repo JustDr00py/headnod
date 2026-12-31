@@ -81,6 +81,21 @@ pub fn write_wav(path: &Path, sample: &Sample) -> Result<(), Error> {
     write_atomic(path, |f| Ok(f.write_all(bytes.get_ref())?))
 }
 
+/// Writes a 24-bit WAV, which every music program can read. Levels past full scale are cut off.
+pub fn export_wav(path: &Path, sample: &Sample) -> Result<(), Error> {
+    const FULL: f32 = 8_388_607.0;
+    let spec = hound::WavSpec {
+        channels: 2, sample_rate: sample.rate, bits_per_sample: 24, sample_format: hound::SampleFormat::Int,
+    };
+    let mut bytes = std::io::Cursor::new(vec![]);
+    let mut wav = hound::WavWriter::new(&mut bytes, spec)?;
+    for x in sample.frames.as_flattened() {
+        wav.write_sample((x.clamp(-1.0, 1.0) * FULL).round() as i32)?;
+    }
+    wav.finalize()?;
+    write_atomic(path, |f| Ok(f.write_all(bytes.get_ref())?))
+}
+
 /// Reads a WAV file. Mono plays on both sides; channels past the second are dropped.
 pub fn read_wav(path: &Path) -> Result<Sample, Error> {
     let mut wav = hound::WavReader::open(path)?;
