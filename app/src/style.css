@@ -262,3 +262,11 @@ select.hear { width: 110px; text-overflow: ellipsis; }
 .setting select { width: 100%; text-overflow: ellipsis; }
 .health { display: flex; align-items: center; gap: 12px; }
 dialog p.problem { color: var(--coral); }
+
+/* Dropping sounds */
+.name.target { background: var(--raised); outline: 2px solid var(--mint); outline-offset: -2px; }
+.rowTarget { position: absolute; left: 0; right: 0; border: 2px solid var(--mint); border-radius: 7px; background: #7fd1a81a; pointer-events: none; }
+.newRow { height: 34px; margin-top: 4px; display: grid; place-items: center; border: 2px dashed var(--mint); border-radius: 6px; color: var(--mint); }
+.dragged small { display: block; font-size: 11px; letter-spacing: 0; text-transform: none; color: #4a555d; }
+.swap { opacity: 0; }
+.browser li:hover .swap, .swap:focus-visible { opacity: 1; }

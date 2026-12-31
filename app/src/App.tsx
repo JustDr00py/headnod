@@ -1,8 +1,10 @@
 import { listen } from '@tauri-apps/api/event'
+import { getCurrentWebview } from '@tauri-apps/api/webview'
 import { useEffect, useRef, useState } from 'react'
 import { allActions } from './actions'
 import { Browser } from './Browser'
 import { sameTarget, targetName } from './controls'
+import { dragLeave, dragOver, dropSounds } from './drop'
 import { computerKeys, setTyping } from './keys'
 import { Mixer } from './Mixer'
 import { Palette } from './Palette'
@@ -133,7 +135,19 @@ export function App() {
     addEventListener('keydown', shortcut)
     const stopKeys = computerKeys()
     const changes = listen('changed', () => update('view'))
+    // Files dragged in from other programs. The position is called physical, but on Linux it is in page pixels.
+    const files = getCurrentWebview().onDragDropEvent(({ payload: p }) => {
+      if (p.type === 'leave' || document.querySelector('dialog[open]')) return dragLeave()
+      const { x, y } = p.position
+      if (p.type !== 'drop') return void dragOver(x, y)
+      const sounds = p.paths.filter((f) => /\.wav$/i.test(f))
+      if (!sounds.length) {
+        dragLeave()
+        useStore.setState({ error: 'Only WAV files can be added for now.' })
+      } else if (!dropSounds(sounds, x, y)) useStore.setState({ info: 'Drop sounds on the beat, or on a lane in the song.' })
+    })
     return () => {
+      void files.then((stop) => stop())
       removeEventListener('keydown', shortcut)
       stopKeys()
       void changes.then((stop) => stop())
@@ -205,7 +219,7 @@ export function App() {
       </header>
       {notice && <div className="error" role="alert">{notice}{error && <button onClick={() => useStore.setState({ error: null })}>Dismiss</button>}</div>}
       {!notice && info && <div className="error info" role="status"><span>{info}</span>{!info.startsWith('Exporting') && <button onClick={() => useStore.setState({ info: null })}>Dismiss</button>}</div>}
-      {panels.browser && <Browser song={view.song} addToSong={addToSong} />}
+      {panels.browser && <Browser song={view.song} addToSong={addToSong} focused={tab === 'Beat' && focused && !focused.timeline ? focused : undefined} />}
       <main>
         <div className="heading">
           <div className="tabs" role="tablist">

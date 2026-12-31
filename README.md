@@ -12,9 +12,10 @@ Loop recording that keeps every pass as a take, and choosing the best parts of e
 A crash loses at most the last moments of a recording in progress.
 Hearing yourself while recording, plain or through any mixer track.
 A choice of sound output and buffer size.
+Dropping WAV files on the beat, from the browser or a file manager, to replace or add sounds.
 An AppImage, which runs on most Linux systems without installing anything.
 A Flatpak, with sound, recording and MIDI keyboards working inside its sandbox.
-**Next:** re-recording part of a take.
+**Next:** layered sounds, then more drum kits.
 
 ## Build and run
 

@@ -382,3 +382,36 @@ fn recordings_can_share_a_track() {
     p.apply(&Command::RemoveClip { clip: p.song.clips[0].id }).unwrap();
     assert!(p.track(track).is_none());
 }
+
+#[test]
+fn replacing_a_sound_keeps_everything_else() {
+    let mut p = Project::default();
+    p.apply(&Command::AddSynth { name: "Bass".into(), synth: Default::default() }).unwrap();
+    let (id, track) = (p.channels[0].id, p.mixer.tracks[0].id);
+    let pattern = p.patterns[0].id;
+    for c in [
+        Command::SetStep { pattern, channel: id, step: 3, velocity: Some(0.7) },
+        Command::SetChannelGain { channel: id, gain: 0.4 },
+        Command::AddEffect { track: Some(track), kind: EffectKind::Reverb },
+        Command::AddAutomation { target: Target::Synth { channel: id, setting: SynthSetting::Cutoff }, lane: None, start: 0, length: BAR },
+    ] {
+        p.apply(&c).unwrap();
+    }
+    let mut h = History::new(p.clone());
+    let sample = SampleRef { hash: "a".into(), name: "Dusty".into() };
+    h.apply(Command::ReplaceSound { channel: id, name: "Dusty".into(), sample: sample.clone() }, false).unwrap();
+    let new = h.project();
+    assert_eq!((&new.channels[0].name, &new.channels[0].sample, new.channels[0].synth), (&"Dusty".to_string(), &Some(sample.clone()), None));
+    assert_eq!((new.channels[0].gain, new.mixer.tracks[0].name.as_str(), new.mixer.tracks[0].effects.len()), (0.4, "Dusty", 1));
+    assert_eq!(new.patterns, p.patterns);
+    assert!(new.song.clips.is_empty(), "there is no cutoff left to automate");
+    h.undo();
+    assert_eq!(*h.project(), p);
+
+    // A shared track, or one with its own name, keeps it.
+    p.apply(&Command::AddChannel { name: "Snare".into(), sample: None }).unwrap();
+    p.apply(&Command::RouteChannel { channel: p.channels[1].id, track: Some(track) }).unwrap();
+    p.apply(&Command::ReplaceSound { channel: id, name: "Other".into(), sample: sample.clone() }).unwrap();
+    assert_eq!(p.track(track).unwrap().name, "Bass");
+    assert!(p.apply(&Command::ReplaceSound { channel: 999, name: "x".into(), sample }).is_err());
+}

@@ -1,11 +1,10 @@
 import { type PointerEvent, useEffect, useRef, useState } from 'react'
+import { dragLeave, dragOver, dropSounds } from './drop'
 import { call, type Listing, update } from './store'
 
-export interface SoundDrop { path: string; x: number; y: number }
-
-export function Browser({ song, addToSong }: { song: boolean; addToSong: (path: string) => void }) {
+export function Browser({ song, addToSong, focused }: { song: boolean; addToSong: (path: string) => void; focused?: { id: number; name: string } | undefined }) {
   const [list, setList] = useState<Listing | null>(null)
-  const [dragged, setDragged] = useState<{ name: string; x: number; y: number } | null>(null)
+  const [dragged, setDragged] = useState<{ name: string; x: number; y: number; action: string } | null>(null)
   const press = useRef<{ name: string; x: number; y: number; moved: boolean } | null>(null)
   const show = (l: Listing | null | undefined) => {
     if (!l) return
@@ -22,9 +21,9 @@ export function Browser({ song, addToSong }: { song: boolean; addToSong: (path: 
   const add = (file: string) => (song ? addToSong(full(file)) : void update('add_file', { path: full(file) }))
   const move = (e: PointerEvent) => {
     const p = press.current
-    if (!p || !song) return
+    if (!p) return
     p.moved ||= Math.hypot(e.clientX - p.x, e.clientY - p.y) > 6
-    if (p.moved) setDragged({ name: p.name, x: e.clientX, y: e.clientY })
+    if (p.moved) setDragged({ name: p.name, x: e.clientX, y: e.clientY, action: dragOver(e.clientX, e.clientY) })
   }
   const up = (e: PointerEvent) => {
     const p = press.current
@@ -32,12 +31,12 @@ export function Browser({ song, addToSong }: { song: boolean; addToSong: (path: 
     setDragged(null)
     if (!p) return
     if (!p.moved) return void call('preview_file', { path: full(p.name) })
-    const detail: SoundDrop = { path: full(p.name), x: e.clientX, y: e.clientY }
-    document.elementFromPoint(e.clientX, e.clientY)?.closest('.timeline')?.dispatchEvent(new CustomEvent('sounddrop', { detail }))
+    dropSounds([full(p.name)], e.clientX, e.clientY)
   }
   const cancel = () => {
     press.current = null
     setDragged(null)
+    dragLeave()
   }
 
   return (
@@ -46,7 +45,7 @@ export function Browser({ song, addToSong }: { song: boolean; addToSong: (path: 
         <h2>Sounds</h2>
         <button title="Choose a sample folder" onClick={async () => show(await call<Listing | null>('pick_sample_folder'))}>Choose…</button>
       </header>
-      <p>{!list && 'Choose a folder of WAV files. '}{song ? 'Click to hear a sound. Drag it onto a lane, or press +, to add it to the song.' : 'Click to hear a sound, and press + to add it to your beat.'}</p>
+      <p>{!list && 'Choose a folder of WAV files. '}{song ? 'Click to hear a sound. Drag it onto a lane, or press +, to add it to the song.' : 'Click to hear a sound. Drag it onto a row to replace that sound, or below the rows to add it.'}</p>
       {list && (
         <ul>
           {list.parent && <li><button onClick={() => open(list.parent!)}>↑ Up a folder</button></li>}
@@ -58,13 +57,15 @@ export function Browser({ song, addToSong }: { song: boolean; addToSong: (path: 
                 e.currentTarget.setPointerCapture(e.pointerId)
                 press.current = { name: f, x: e.clientX, y: e.clientY, moved: false }
               }} onPointerMove={move} onPointerUp={up} onPointerCancel={cancel} onKeyDown={(e) => e.key === 'Enter' && call('preview_file', { path: full(f) })}>{f}</button>
+              {!song && focused && <button className="add swap" aria-label={`Replace ${focused.name} with ${f}`} title={`Replace ${focused.name} with this`}
+                onClick={() => update('replace_sound', { channel: focused.id, path: full(f) })}>⇄</button>}
               <button className="add" aria-label={`Add ${f}`} title={song ? 'Add to the song' : 'Add to the beat'} onClick={() => add(f)}>+</button>
             </li>
           ))}
           {!list.folders.length && !list.files.length && <li>No WAV files here.</li>}
         </ul>
       )}
-      {dragged && <div className="dragged" style={{ left: dragged.x + 12, top: dragged.y + 8 }}>{dragged.name}</div>}
+      {dragged && <div className="dragged" style={{ left: dragged.x + 12, top: dragged.y + 8 }}>{dragged.name}{dragged.action && <small>{dragged.action}</small>}</div>}
     </aside>
   )
 }

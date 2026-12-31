@@ -554,6 +554,15 @@ impl Session {
         self.edit(Command::AddChannel { name, sample }, false)
     }
 
+    /// Changes what a channel plays to a file.
+    pub fn replace_sound(&mut self, channel: Id, path: &Path, sample: dsp::Sample) -> Result<View, String> {
+        // A key held down would otherwise keep the old sound going.
+        self.release_keys()?;
+        let name = file_name(path);
+        let sample = self.bank.add(&name, sample);
+        self.edit(Command::ReplaceSound { channel, name, sample }, false)
+    }
+
     /// Puts a file on the timeline, fitted to the tempo if it is close to a whole number of bars.
     pub fn add_audio(&mut self, path: &Path, sample: dsp::Sample, lane: Option<usize>, start: u32) -> Result<View, String> {
         if sample.frames.is_empty() {

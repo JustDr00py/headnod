@@ -22,6 +22,8 @@ pub enum Command {
     RemoveChannel { channel: Id },
     RenameChannel { channel: Id, name: String },
     SetChannelSample { channel: Id, sample: Option<SampleRef> },
+    /// Changes what a channel plays, and its name to match. Its notes, level and effects stay.
+    ReplaceSound { channel: Id, name: String, sample: SampleRef },
     SetChannelGain { channel: Id, gain: f32 },
     SetChannelPan { channel: Id, pan: f32 },
     SetChannelMuted { channel: Id, muted: bool },
@@ -185,6 +187,23 @@ impl Project {
             }
             RenameChannel { channel, name } => self.channel_mut(*channel)?.name = name.clone(),
             SetChannelSample { channel, sample } => self.channel_mut(*channel)?.sample = sample.clone(),
+            ReplaceSound { channel, name, sample } => {
+                let c = self.channel_mut(*channel)?;
+                if c.timeline {
+                    return Err(EditError::Range("sound"));
+                }
+                (c.sample, c.synth) = (Some(sample.clone()), None);
+                let old = std::mem::replace(&mut c.name, name.clone());
+                let track = c.track;
+                // A mixer track is renamed too, unless the user named it or other sounds use it.
+                if self.channels.iter().filter(|c| c.track == track).count() == 1
+                    && let Some(t) = self.mixer.tracks.iter_mut().find(|t| Some(t.id) == track && t.name == old)
+                {
+                    t.name = name.clone();
+                }
+                // A synth's settings may have been automated.
+                self.prune();
+            }
             SetChannelGain { channel, gain } => {
                 self.channel_mut(*channel)?.gain = check(*gain, 0.0, 2.0, "gain")?
             }

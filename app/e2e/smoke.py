@@ -1,6 +1,6 @@
 """Drives the real app through WebKitWebDriver: painting, velocity, undo, playback, patterns, crash recovery.
 
-Usage: python3 -I app/e2e/smoke.py [steps.png] [roll.png] [synth.png] [song.png] [audio.png] [effects.png] [recover.png] [versions.png] [palette.png] [shared.png] [record.png] [takes.png] [hear.png] [sound.png]
+Usage: python3 -I app/e2e/smoke.py [steps.png] [roll.png] [synth.png] [song.png] [audio.png] [effects.png] [recover.png] [versions.png] [palette.png] [shared.png] [record.png] [takes.png] [hear.png] [sound.png] [drop.png]
 (build the app first, and the cli package for its demo project; plays silently)
 """
 import base64, json, math, os, signal, struct, subprocess, shutil, sys, tempfile, time, urllib.request, wave
@@ -619,6 +619,49 @@ try:
     check("the recording has none of the reverb", sum(x < 0.002 for x in shape) / len(shape) > 0.6, True)
     invoke("set_input", {"id": None})
     check("closing the input stops it", [invoke("view")["hear"], invoke("transport")["delay"]], [None, None])
+    # Dropping sounds on the beat, from the browser and from other programs.
+    invoke("set_song", {"song": False})
+    click("Beat")
+    time.sleep(0.3)
+    kinds = lambda: [c["name"] for c in song()["channels"] if not c["timeline"]]
+    at_row = lambda row: js("const n=[...document.querySelectorAll('.names .name')],r=n[Math.min(arguments[0],n.length-1)].getBoundingClientRect(),o=document.querySelector('.grid canvas').getBoundingClientRect();return [o.x+60,r.y+r.height/2+Math.max(0,arguments[0]-n.length+1)*42]", row)
+    file = js("const r=document.querySelector('[data-file]').getBoundingClientRect();return [r.x+20,r.y+8]")
+    was, whole = kinds(), song()
+    snare = was.index("Snare")
+    call("POST", f"/session/{session}/actions", {"actions": [{"type": "pointer", "id": "mouse", "parameters": {"pointerType": "mouse"}, "actions": [go(*file), press_, go(file[0] + 30, file[1] + 30), go(*at_row(snare))]}]})
+    time.sleep(0.3)
+    check("a dragged sound shows what it would replace", [js("return document.querySelector('.dragged small').textContent"), js("return document.querySelector('.name.target .sound').textContent"), js("return !!document.querySelector('.rowTarget')")], ["Replace Snare", "Snare", True])
+    if len(sys.argv) > 15:
+        Path(sys.argv[15]).write_bytes(base64.b64decode(call("GET", f"/session/{session}/screenshot")))
+    mouse([lift])
+    now = song()
+    row = lambda p, name: next(c for c in p["channels"] if c["name"] == name and not c["timeline"])
+    before, after = row(whole, "Snare"), row(now, "Loop")
+    strip = next(t for t in now["mixer"]["tracks"] if t["id"] == after["track"])
+    check("dropping it on a row replaces that sound", kinds(), was[:snare] + ["Loop"] + was[snare + 1:])
+    check("and keeps its steps, level and effects", [after["id"], after["gain"], now["patterns"] == whole["patterns"], strip["name"], len(strip["effects"])],
+          [before["id"], before["gain"], True, "Loop", len(next(t for t in whole["mixer"]["tracks"] if t["id"] == before["track"])["effects"])])
+    invoke("undo")
+    check("one undo brings the old sound back", song() == whole, True)
+    js("dispatchEvent(new Event('focus'))")
+    file_event = lambda kind, **p: js("window.__TAURI_INTERNALS__.invoke('plugin:event|emit_to',{target:{kind:'Webview',label:'main'},event:'tauri://drag-'+arguments[0],payload:arguments[1]})", kind, p)
+    x, y = at_row(len(was))
+    file_event("over", position={"x": x, "y": y})
+    time.sleep(0.3)
+    check("a file from another program shows where a new row would go", js("return !!document.querySelector('.newRow')"), True)
+    file_event("drop", paths=[f"{folder}/Loop.wav"], position={"x": x, "y": y})
+    time.sleep(0.5)
+    check("and is added there", [kinds(), js("return !!document.querySelector('.newRow')")], [was + ["Loop"], False])
+    invoke("undo")
+    x, y = at_row(0)
+    file_event("drop", paths=[f"{folder}/clicks.wav"], position={"x": x, "y": y})
+    time.sleep(0.5)
+    check("a file can replace a sound too", kinds()[0], "clicks")
+    invoke("undo")
+    file_event("drop", paths=[f"{folder}/notes.txt"], position={"x": x, "y": y})
+    time.sleep(0.3)
+    check("other files are refused with a reason", ["Only WAV" in js("return document.querySelector('.error')?.textContent ?? ''"), song() == whole], [True, True])
+    js("document.querySelector('.error button').click()")
     # Sound settings. A second virtual output stands in for a pair of headphones.
     other = f"other{os.getpid()}"
     extra.append(subprocess.run(["pactl", "load-module", "module-null-sink", f"sink_name={other}"], capture_output=True, text=True, check=True).stdout.strip())

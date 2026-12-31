@@ -1,6 +1,6 @@
 import { type KeyboardEvent, type PointerEvent, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import type { SoundDrop } from './Browser'
 import { allTargets, targetColor, targetName, targetText } from './controls'
+import { useDropZone } from './drop'
 import { useActions } from './palette'
 import { RecordBar } from './RecordBar'
 import { BAR, clipAt, clipNotes, HEAD, laneHeight, loopBetween, moveClip, partAt, passLength, refit, resizeClip, RULER, speedText, takeSpans, uses, valueAt, withPoint } from './song'
@@ -237,18 +237,19 @@ export function Song({ project, pattern, bar, input, taking, cycle, hear }: { pr
     const lane = Math.floor((y - RULER) / LANE)
     return { tick: Math.max(0, (e.clientX - box.left + view.current!.scrollLeft) / zoom), lane, y, ruler: y < RULER, head: y < RULER + lane * LANE + HEAD }
   }
-  const dropped = useRef((_: Event) => {})
-  dropped.current = (e) => {
-    const { path, x, y } = (e as CustomEvent<SoundDrop>).detail
-    const p = point({ clientX: x, clientY: y })
-    if (p.lane >= 0 && p.lane < lanes.length) void update('add_audio', { path, lane: p.lane, start: Math.floor(p.tick / snap) * snap })
-  }
-  useEffect(() => {
-    const target = view.current!
-    const drop = (e: Event) => dropped.current(e)
-    target.addEventListener('sounddrop', drop)
-    return () => target.removeEventListener('sounddrop', drop)
-  }, [])
+  useDropZone(view, {
+    over: (clientX, clientY) => {
+      const p = point({ clientX, clientY })
+      return lanes[p.lane] ? `Add to ${lanes[p.lane]!.name}, bar ${Math.floor(Math.floor(p.tick / snap) * snap / BAR) + 1}` : ''
+    },
+    leave: () => {},
+    // Several files go on lanes below each other, so that they start together.
+    drop: async (paths, clientX, clientY) => {
+      const p = point({ clientX, clientY })
+      if (!lanes[p.lane]) return
+      for (const [i, path] of paths.entries()) await update('add_audio', { path, lane: p.lane + i < lanes.length ? p.lane + i : null, start: Math.floor(p.tick / snap) * snap })
+    },
+  })
   const atEdge = (c: Clip, tick: number) => (c.start + c.length - tick) * zoom < Math.min(8, (c.length * zoom) / 3)
 
   /** Puts the held point where the pointer is. */

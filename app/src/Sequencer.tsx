@@ -1,5 +1,6 @@
 import { type PointerEvent, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { decibels } from './controls'
+import { useDropZone } from './drop'
 import { call, type Channel, edit, endGesture, type Pattern, ROOT_PITCH, STEP, update } from './store'
 import { GAP, padFor, passed, ROW, stepAt, stepX, velocities } from './steps'
 import { channelColor, INK } from './theme'
@@ -15,6 +16,10 @@ export function Sequencer({ channels, pattern, focus, onOpenNotes, onAddSynth }:
   const canvas = useRef<HTMLCanvasElement>(null)
   const head = useRef<HTMLDivElement>(null)
   const drag = useRef<{ row: number; velocity: number | null; step: number; startY: number; level: boolean } | null>(null)
+  const zone = useRef<HTMLElement>(null)
+  /** The row a dragged sound would replace. One past the last adds a row. */
+  const [target, setTarget] = useState<number | null>(null)
+  const playing = useRef(false)
   const [space, setSpace] = useState(0)
   const pad = padFor(space, pattern.steps)
   const width = stepX(pattern.steps - 1, pad) + pad
@@ -58,7 +63,30 @@ export function Sequencer({ channels, pattern, focus, onOpenNotes, onAddSynth }:
     })
   }, [channels, pattern, width, height, pad])
 
+  const rowAt = (y: number) => {
+    const row = Math.floor((y - canvas.current!.getBoundingClientRect().top) / ROW)
+    return row < 0 ? null : Math.min(row, channels.length)
+  }
+  useDropZone(zone, {
+    over: (_, y) => {
+      const row = rowAt(y)
+      setTarget(row)
+      return row === null ? '' : channels[row] ? `Replace ${channels[row].name}` : 'Add to the beat'
+    },
+    leave: () => setTarget(null),
+    drop: async (paths, _, y) => {
+      const row = rowAt(y)
+      if (row === null) return
+      const channel = channels[row]
+      // Several files replace one sound and add the rest.
+      if (channel) await update('replace_sound', { channel: channel.id, path: paths[0] })
+      for (const path of channel ? paths.slice(1) : paths) await update('add_file', { path })
+      if (channel && !playing.current) void call('preview_channel', { channel: channel.id, pitch: ROOT_PITCH })
+    },
+  })
+
   useEffect(() => onTransport((t) => {
+    playing.current = t.playing
     if (!head.current) return
     head.current.style.opacity = t.playing && !t.song ? '1' : '0'
     head.current.style.transform = `translateX(${stepX(Math.floor(t.position / STEP), pad)}px)`
@@ -106,11 +134,11 @@ export function Sequencer({ channels, pattern, focus, onOpenNotes, onAddSynth }:
   }
 
   return (
-    <section className="sequencer" aria-label="Step sequencer">
+    <section ref={zone} className="sequencer" aria-label="Step sequencer">
       <div className="names">
         <div className="ruler" />
-        {channels.map((c) => (
-          <div className={`name${c.id === focus ? ' focus' : ''}${c.muted ? ' muted' : ''}`} key={c.id} style={{ '--tint': channelColor(c.id) }}>
+        {channels.map((c, i) => (
+          <div className={`name${c.id === focus ? ' focus' : ''}${c.muted ? ' muted' : ''}${i === target ? ' target' : ''}`} key={c.id} style={{ '--tint': channelColor(c.id) }}>
             <button className="lamp" aria-pressed={!c.muted} aria-label={`${c.muted ? 'Unmute' : 'Mute'} ${c.name}`} title={c.muted ? 'Unmute' : 'Mute'}
               onClick={() => edit({ type: 'setChannelMuted', channel: c.id, muted: !c.muted })} />
             <button className="sound" title={`${c.name}: hear it, and play it from your keyboard`} onClick={() => {
@@ -123,7 +151,7 @@ export function Sequencer({ channels, pattern, focus, onOpenNotes, onAddSynth }:
               onChange={(gain) => edit({ type: 'setChannelGain', channel: c.id, gain }, true)} />
           </div>
         ))}
-        <button className="add" onClick={onAddSynth}><Icon name="plus" />Synth</button>
+        {target === channels.length ? <div className="newRow">Add a sound</div> : <button className="add" onClick={onAddSynth}><Icon name="plus" />Synth</button>}
       </div>
       <div className="grid" ref={grid}>
         <div style={{ width, position: 'relative' }}>
@@ -132,6 +160,7 @@ export function Sequencer({ channels, pattern, focus, onOpenNotes, onAddSynth }:
           </div>
           <canvas ref={canvas} data-pad={pad} data-gap={GAP} style={{ width, height, background: INK.well }} onPointerDown={down} onPointerMove={move}
             onPointerUp={release} onPointerCancel={up} onLostPointerCapture={up} onContextMenu={(e) => e.preventDefault()} />
+          {target !== null && target < channels.length && <div className="rowTarget" style={{ top: 18 + target * ROW, height: ROW }} />}
           <div ref={head} className="playhead" style={{ width: pad }} />
         </div>
       </div>

@@ -314,6 +314,12 @@ async fn add_file(s: Shared<'_>, path: PathBuf) -> Reply<View> {
 }
 
 #[tauri::command]
+async fn replace_sound(s: Shared<'_>, channel: Id, path: PathBuf) -> Reply<View> {
+    let sample = project::read_wav(&path).map_err(text)?;
+    lock(&s).replace_sound(channel, &path, sample)
+}
+
+#[tauri::command]
 async fn add_audio(s: Shared<'_>, path: PathBuf, lane: Option<usize>, start: u32) -> Reply<View> {
     let sample = project::read_wav(&path).map_err(text)?;
     lock(&s).add_audio(&path, sample, lane, start)
@@ -598,7 +604,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             view, edit, end_gesture, undo, redo, select_pattern, play, stop, set_song, edit_pattern, seek, record, inputs, outputs, set_sound, set_input, set_hear, set_side, record_audio, set_loop, set_metronome, set_tidy, focus_channel,
             release_keys, key, transport, preview_channel, browse,
-            pick_sample_folder, preview_file, add_file, add_audio, waveform, effects, export, new_project, open_project, save_project, versions, save_version, restore_version,
+            pick_sample_folder, preview_file, add_file, replace_sound, add_audio, waveform, effects, export, new_project, open_project, save_project, versions, save_version, restore_version,
             unsaved, recover, forget_unsaved, bench_done
         ])
         .run(tauri::generate_context!());
