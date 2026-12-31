@@ -10,7 +10,7 @@ const USAGE: &str = "usage:
   cli render <project-folder> <out.wav> render the song, or the first pattern four times
   cli check-instrument <file.sfz> [out.wav] load an instrument, and play each of its keys
   cli check-soundfont <file.sf2>           load every instrument in a SoundFont
-  cli check-plugins <folder>            find the CLAP plugins in a folder, and play each of them
+  cli check-plugins <folder>            find the plugins in a folder, and play each of them
   cli library <folder> <pack>...        download packs of the Sound Library into a folder
   cli check-load [tracks] [buffer]                silently play a big song for 10 seconds
   cli check-audio [seconds] [buffer] [output] list outputs, and silently test playback
@@ -62,12 +62,14 @@ fn check_plugin(program: &Path, found: &std::sync::Arc<plugins::Catalogue>, d: &
     q.apply(&Command::SetPluginState { owner, state, values: Default::default() })?;
     let (_, rack) = render(&q, &bank)?;
     let ids: Vec<u32> = settings.iter().map(|s| s.id).collect();
-    let other = rack.plugin(owner).ok_or("not running")?.lock().map_err(|e| e.to_string())?.settings(&ids)?;
+    let reopened = rack.plugin(owner).ok_or("not running")?;
+    let other = reopened.lock().map_err(|e| e.to_string())?.settings(&ids)?;
+    let exact = Some(reopened.lock().map_err(|e| e.to_string())?.save()?).filter(|s| !s.is_empty()) == plugin.lock().map_err(|e| e.to_string())?.save().ok();
     let all = plugin.lock().map_err(|e| e.to_string())?.settings(&ids)?;
     let alike = all.iter().zip(&other).filter(|(a, b)| a.id == b.id && (a.value - b.value).abs() <= (a.max - a.min) * 0.02).count();
     let peak = |x: &[dsp::Frame]| x.as_flattened().iter().fold(0.0f32, |m, x| m.max(x.abs()));
     let same = |a: &[dsp::Frame], b: &[dsp::Frame]| a.iter().zip(b).all(|(a, b)| a == b);
-    Ok(format!("{} settings, {delay} frames late, level {:.2} then {:.2}, changes the sound: {}, settings heard: {}, kept {kept} of {}, the same from its state of {size} bytes: {alike}, {took:.1} s for {:.1} s",
+    Ok(format!("{} settings, {delay} frames late, level {:.2} then {:.2}, changes the sound: {}, settings heard: {}, kept {kept} of {}, the same from its state of {size} bytes: {alike}, which it saves again exactly: {exact}, {took:.1} s for {:.1} s",
         settings.len(), peak(&before), peak(&after), !same(&plain, &before) || d.instrument, !same(&before, &after), wanted.values.len(), before.len() as f32 / 48_000.0))
 }
 

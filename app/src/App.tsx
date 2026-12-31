@@ -25,7 +25,7 @@ import { Sequencer } from './Sequencer'
 import { BAR } from './song'
 import { Song } from './Song'
 import { clock } from './steps'
-import { call, edit, type EffectSpec, type PluginKind, type Target, togglePanel, type Unsaved, type View, update, useStore } from './store'
+import { call, edit, type EffectSpec, type Pattern, type PluginKind, type Target, togglePanel, type Unsaved, type View, update, useStore } from './store'
 import { patternColor } from './theme'
 import { onTransport } from './transport'
 import { Icon, Knob, Menu } from './ui'
@@ -97,6 +97,32 @@ function Tempo({ value }: { value: number }) {
         onBlur={commit} onKeyDown={(e) => e.key === 'Enter' && commit()} />
       <small>BPM</small>
     </label>
+  )
+}
+
+/** A pattern's button, or a field while its name is typed. */
+function PatternTab({ pattern, on }: { pattern: Pattern; on: boolean }) {
+  const renaming = useStore((s) => s.renaming === pattern.id)
+  const done = (name?: string) => {
+    // Taking the field away also blurs it, which must not count twice.
+    if (useStore.getState().renaming !== pattern.id) return
+    useStore.setState({ renaming: null })
+    const wanted = name?.trim()
+    if (wanted && wanted !== pattern.name) void edit({ type: 'renamePattern', pattern: pattern.id, name: wanted })
+  }
+  const tint = { '--tint': patternColor(pattern.id) }
+  if (renaming) return (
+    <input autoFocus aria-label="Pattern name" maxLength={40} defaultValue={pattern.name} style={tint} onFocus={(e) => e.target.select()} onBlur={(e) => done(e.target.value)}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') done(e.currentTarget.value)
+        else if (e.key === 'Escape') done()
+        else return
+        e.stopPropagation()
+      }} />
+  )
+  return (
+    <button className={on ? 'on' : ''} aria-pressed={on} title="Double-click to rename" style={tint} onClick={() => update('select_pattern', { pattern: pattern.id })}
+      onDoubleClick={() => useStore.setState({ renaming: pattern.id })}>{pattern.name}</button>
   )
 }
 
@@ -259,12 +285,11 @@ export function App() {
             {['Beat', 'Notes', 'Song'].map((t) => <button key={t} role="tab" aria-selected={t === tab} disabled={t === 'Notes' && !focused} onClick={() => show(t)}>{t}</button>)}
           </div>
           <nav className="patterns" aria-label="Patterns">
-            {project.patterns.map((p) => (
-              <button key={p.id} className={p === pattern ? 'on' : ''} aria-pressed={p === pattern} style={{ '--tint': patternColor(p.id) }} onClick={() => update('select_pattern', { pattern: p.id })}>{p.name}</button>
-            ))}
+            {project.patterns.map((p) => <PatternTab key={p.id} pattern={p} on={p === pattern} />)}
           </nav>
           <button className="quiet" aria-label="New pattern" title="New pattern" onClick={() => edit({ type: 'addPattern', name: `Pattern ${project.patterns.length + 1}` })}><Icon name="plus" /></button>
           <Menu label="Pattern actions" className="quiet" content={[
+            { name: 'Rename pattern', run: () => useStore.setState({ renaming: pattern.id }) },
             { name: 'Duplicate pattern', run: () => edit({ type: 'duplicatePattern', pattern: pattern.id }) },
             { name: 'Delete pattern', disabled: project.patterns.length === 1, run: () => edit({ type: 'removePattern', pattern: pattern.id }) },
           ]}><Icon name="more" /></Menu>

@@ -162,6 +162,8 @@ export function PluginPanel({ project, owner, trouble }: { project: Project; own
   )
 }
 
+export const format = (p: PluginKind) => (p.id.startsWith('vst3:') ? 'VST3' : 'CLAP')
+
 /** The plugins on this computer, in the sound browser. */
 export function PluginList({ focused }: { focused?: Channel | undefined }) {
   const plugins = useStore((s) => s.plugins)
@@ -187,7 +189,7 @@ export function PluginList({ focused }: { focused?: Channel | undefined }) {
   }
   const row = (p: PluginKind) => (
     <li key={p.id}>
-      <span title={`${p.name} ${p.version}`}>{p.name}<small>{p.vendor}</small></span>
+      <span title={`${p.name} ${p.version}`}>{p.name}<small>{[p.vendor, format(p)].filter(Boolean).join(' · ')}</small></span>
       {p.instrument && focused && <button className="add swap" aria-label={`Replace ${focused.name} with ${p.name}`} title={`Replace ${focused.name} with this`}
         onClick={() => edit({ type: 'setPluginChannel', channel: focused.id, id: p.id, name: p.name })}>⇄</button>}
       <button className="add" aria-label={p.instrument ? `Add ${p.name}` : `Add ${p.name} to ${track}`} title={p.instrument ? 'Add to the beat' : `Add to ${track}`}
@@ -198,7 +200,7 @@ export function PluginList({ focused }: { focused?: Channel | undefined }) {
   return (
     <div className="plugins">
       <button disabled={looking} title="Search the plugin folders again" onClick={look}>{looking ? 'Looking…' : 'Look again'}</button>
-      {!plugins.length && <p>No CLAP plugins were found. Put them in one of these folders, then look again:</p>}
+      {!plugins.length && <p>No plugins were found. Put them in one of these folders, then look again:</p>}
       {!plugins.length && <ul>{list?.folders.map((f) => <li key={f}><small>{f}</small></li>)}</ul>}
       {instruments.length > 0 && <><h3>Instruments</h3><ul aria-label="Instruments">{instruments.map(row)}</ul></>}
       {effects.length > 0 && <><h3>Effects, for {track}</h3><ul aria-label="Effects">{effects.map(row)}</ul></>}

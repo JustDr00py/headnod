@@ -25,7 +25,8 @@ impl Catalogue {
     /// that `again` gives those with a problem another chance. `program` is as for `scan`.
     pub fn update(&self, program: &Path, folders: &[PathBuf], again: bool) -> Self {
         let files = files(folders).into_iter().filter_map(|path| {
-            let data = path.metadata().ok()?;
+            // A VST3 plugin is a folder, whose own date says little.
+            let data = crate::vst::library(&path).unwrap_or_else(|_| path.clone()).metadata().ok()?;
             let changed = data.modified().ok()?.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
             let size = data.len();
             let known = self.files.iter().find(|f| (&f.path, f.changed, f.size) == (&path, changed, size) && !(again && f.problem.is_some()));
@@ -53,10 +54,12 @@ impl Catalogue {
 
 /// The folders that hold plugins.
 pub fn folders() -> Vec<PathBuf> {
-    let own = std::env::var_os("CLAP_PATH");
-    let home = std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".clap"));
-    let usual = ["/usr/lib/clap", "/usr/lib64/clap", "/usr/local/lib/clap", "/usr/local/lib64/clap"];
-    own.iter().flat_map(std::env::split_paths).chain(home).chain(usual.map(Into::into)).collect()
+    ["clap", "vst3"].iter().flat_map(|kind| {
+        let own = std::env::var_os(format!("{}_PATH", kind.to_uppercase()));
+        let home = std::env::var_os("HOME").map(|h| PathBuf::from(h).join(format!(".{kind}")));
+        let usual = ["/usr/lib", "/usr/lib64", "/usr/local/lib", "/usr/local/lib64"].map(|f| Path::new(f).join(kind));
+        own.iter().flat_map(std::env::split_paths).chain(home).chain(usual).collect::<Vec<_>>()
+    }).collect()
 }
 
 /// Every plugin file in some folders and the folders inside them.
@@ -66,11 +69,12 @@ fn files(folders: &[PathBuf]) -> Vec<PathBuf> {
     while let Some((folder, depth)) = todo.pop() {
         for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
             let path = entry.path();
-            if path.is_dir() && depth < 5 {
-                todo.push((path, depth + 1));
-            } else if path.is_file() && path.extension().is_some_and(|e| e == "clap") {
+            let is = |kind| path.extension().is_some_and(|e| e == kind);
+            if is("vst3") || (is("clap") && path.is_file()) {
                 // The same file may be reached in several ways.
                 out.insert(path.canonicalize().unwrap_or(path));
+            } else if path.is_dir() && depth < 5 {
+                todo.push((path, depth + 1));
             }
         }
     }

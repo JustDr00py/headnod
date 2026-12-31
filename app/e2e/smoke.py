@@ -26,8 +26,12 @@ players = []
 clap = Path(data, "clap")
 clap.mkdir()
 shutil.copy(ROOT / "target/release/examples/libtest_plugin.so", clap / "Test.clap")
+vst = Path(data, "vst3")
+inside = vst / f"Other.vst3/Contents/{os.uname().machine}-linux"
+inside.mkdir(parents=True)
+shutil.copy(ROOT / "target/release/examples/libtest_vst.so", inside / "Other.so")
 (clap / "Broken.clap").write_text("not a plugin")
-driver = subprocess.Popen(["WebKitWebDriver", f"--port={PORT}"], env={**os.environ, "HEADNOD_DATA": data, "CLAP_PATH": str(clap), "TAURI_AUTOMATION": "true", "TAURI_WEBVIEW_AUTOMATION": "true"})
+driver = subprocess.Popen(["WebKitWebDriver", f"--port={PORT}"], env={**os.environ, "HEADNOD_DATA": data, "CLAP_PATH": str(clap), "VST3_PATH": str(vst), "TAURI_AUTOMATION": "true", "TAURI_WEBVIEW_AUTOMATION": "true"})
 session = None
 folder = None
 
@@ -235,6 +239,23 @@ try:
 
     click("Pattern actions")
     click("Duplicate")
+    v = invoke("view")
+    named = lambda: [p["name"] for p in invoke("view")["project"]["patterns"]]
+    before_names = named()
+    js("[...document.querySelectorAll('.patterns button')].at(-1).dispatchEvent(new MouseEvent('dblclick',{bubbles:true}))")
+    time.sleep(0.2)
+    check("double-clicking a pattern lets you name it", js("return document.activeElement.ariaLabel"), "Pattern name")
+    for letter in "Hook 1":
+        press(letter)
+    press("\ue007")
+    check("which renames it", [named(), js("return [...document.querySelectorAll('.patterns button')].at(-1).textContent"), invoke("view")["playing"] if "playing" in invoke("view") else False], [[*before_names[:-1], "Hook 1"], "Hook 1", False])
+    click("Pattern actions")
+    click("Rename pattern")
+    press("x")
+    press("\ue00c")
+    check("Escape keeps the old name", [named()[-1], js("return !!document.querySelector('.patterns input')")], ["Hook 1", False])
+    click("Undo")
+    check("a new name can be undone", named(), before_names)
     v = invoke("view")
     check("duplicate makes a second pattern", len(v["project"]["patterns"]), 2)
     check("unsaved work is flagged", v["dirty"], True)
@@ -878,8 +899,8 @@ try:
     words_in = lambda s: js("return document.querySelector(arguments[0])?.textContent??''", s)
     before, unplugged = hosts(), song()
     click("Plugins")
-    check("plugins are listed by what they do", until(lambda: js("return [...document.querySelectorAll('.plugins ul')].map((u)=>[...u.querySelectorAll('li span')].map((s)=>s.firstChild.textContent))"), [["Test tone"], ["Test trouble", "Test volume"]]),
-          [["Test tone"], ["Test trouble", "Test volume"]])
+    LISTED = [["Test toneHeadnod · CLAP", "Test toneHeadnod · VST3"], ["Test troubleHeadnod · CLAP", "Test volumeHeadnod · CLAP", "Test volumeHeadnod · VST3"]]
+    check("plugins are listed by what they do", until(lambda: js("return [...document.querySelectorAll('.plugins ul')].map((u)=>[...u.querySelectorAll('li span')].map((s)=>s.textContent))"), LISTED), LISTED)
     check("a broken one is named", "Broken.clap" in words_in(".plugins .problem"), True)
     click("Add Test tone")
     tone = song()["channels"][-1]
@@ -936,6 +957,21 @@ try:
     invoke("play")
     press("\ue00c")
     check("Escape closes the settings", js("return !!document.querySelector('.plugged')"), False)
+    js("[...document.querySelectorAll('.plugins li')].find((l)=>l.textContent.includes('Test volume')&&l.textContent.includes('VST3')).querySelector('.add').click()")
+    chain = lambda: song()["mixer"]["tracks"][place]["effects"]
+    until(lambda: len(chain()), 2)
+    until(troubles, {})
+    other = lambda: chain()[-1]["plugin"]
+    check("a VST3 plugin works next to CLAP ones", [other()["id"][:5], troubles()], ["vst3:", {}])
+    js("[...document.querySelectorAll('.unit .pluginButton button')].findLast((b)=>b.textContent==='Open window').click()")
+    check("and a change in its window arrives too", until(lambda: bool(other().get("state"))), True)
+    js("[...document.querySelectorAll('.unit .pluginButton button')].findLast((b)=>b.textContent.includes('ettings')).click()")
+    check("with its words and steps", [until(lambda: "25 %" in js("return document.querySelector('.plugged .knob[aria-label=Level]')?.title??''")), js("return !!document.querySelector('.plugged select')")], [True, True])
+    press("\ue00c")
+    for _ in range(4):
+        if len(chain()) > 1:
+            click("Undo")
+    check("and undo takes it away", [len(chain()), until(troubles, {})], [1, {}])
     click("Add Test trouble to Test tone")
     trouble = song()["mixer"]["tracks"][place]["effects"][-1]["id"]
     until(troubles, {})

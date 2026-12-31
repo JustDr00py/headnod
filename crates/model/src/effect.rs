@@ -37,7 +37,7 @@ pub struct Effect {
     pub plugin: Option<Plugin>,
 }
 
-/// A CLAP plugin. Its file is not named, because that is somewhere else on every computer.
+/// A CLAP or VST3 plugin. Its file is not named, because that is somewhere else on every computer.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Plugin {
     /// Its own id, such as `org.example.reverb`.

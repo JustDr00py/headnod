@@ -6,6 +6,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use thiserror::Error;
 
+/// Letters in the name of a pattern.
+const MOST_NAME: usize = 40;
+
 /// Every edit to a project. Serializable, so the same type serves the UI and the autosave journal.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
@@ -71,6 +74,7 @@ pub enum Command {
     AddPattern { name: String },
     /// Copies a pattern so it can be changed without affecting the original.
     DuplicatePattern { pattern: Id },
+    RenamePattern { pattern: Id, name: String },
     RemovePattern { pattern: Id },
     SetPatternSteps { pattern: Id, steps: u32 },
     /// Sets one sequencer step, or clears it when `velocity` is `None`.
@@ -448,6 +452,13 @@ impl Project {
             }
             DuplicatePattern { pattern } => {
                 self.copy_pattern(*pattern)?;
+            }
+            RenamePattern { pattern, name } => {
+                let name = name.trim();
+                if name.is_empty() || name.chars().count() > MOST_NAME {
+                    return Err(EditError::Range("name"));
+                }
+                self.pattern_mut(*pattern)?.name = name.into();
             }
             RemovePattern { pattern } => {
                 self.pattern_mut(*pattern)?;

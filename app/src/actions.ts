@@ -45,6 +45,7 @@ export function allActions(view: View, shell: Shell): Action[] {
 
   if (pattern) {
     add('Pattern', 'New pattern', () => edit({ type: 'addPattern', name: `Pattern ${project.patterns.length + 1}` }))
+    add('Pattern', `Rename ${pattern.name}`, () => useStore.setState({ renaming: pattern.id }))
     add('Pattern', `Duplicate ${pattern.name}`, () => edit({ type: 'duplicatePattern', pattern: pattern.id }))
     if (project.patterns.length > 1) add('Pattern', `Delete ${pattern.name}`, () => edit({ type: 'removePattern', pattern: pattern.id }))
     for (const steps of [8, 16, 32, 64]) if (steps !== pattern.steps) add('Pattern', `Set ${pattern.name} to ${steps} steps`, () => edit({ type: 'setPatternSteps', pattern: pattern.id, steps }))

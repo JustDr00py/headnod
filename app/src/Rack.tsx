@@ -1,7 +1,7 @@
 import { Automatable } from './Automatable'
 import { EqButton } from './EqPanel'
 import { feeds, paramText, percent } from './controls'
-import { PluginButton } from './PluginPanel'
+import { format, PluginButton } from './PluginPanel'
 import { type Effect, edit, type Project, useStore } from './store'
 import { Icon, Knob, Menu } from './ui'
 
@@ -82,7 +82,7 @@ export function Rack({ project, track, onClose }: { project: Project; track: num
       <div className="title">
         <strong>{owner?.name ?? 'Master'}</strong>
         <Menu label="Add effect" up content={[...specs.map((s) => ({ name: s.label, run: () => edit({ type: 'addEffect', track, kind: s.kind }) })),
-          ...plugins.map((p) => ({ name: `${p.name} (plugin)`, run: () => edit({ type: 'addPluginEffect', track, id: p.id, name: p.name }) }))]}><Icon name="plus" />Effect</Menu>
+          ...plugins.map((p) => ({ name: `${p.name} (${format(p)})`, run: () => edit({ type: 'addPluginEffect', track, id: p.id, name: p.name }) }))]}><Icon name="plus" />Effect</Menu>
         {owner?.shared && <button className="quiet" title="Remove this shared effect" onClick={() => edit({ type: 'removeShared', track: owner.id })}>Remove</button>}
         <button className="quiet" onClick={onClose}>Close</button>
       </div>

@@ -1,10 +1,12 @@
-//! Plays CLAP plugins. Each runs in a process of its own, so that one that crashes or hangs cannot
+//! Plays CLAP and VST3 plugins. Each runs in a process of its own, so that one that crashes or hangs cannot
 //! take the app with it. Sound passes through shared memory without any delay.
 mod catalogue;
+mod clap;
 #[cfg(target_os = "linux")]
 pub mod guard;
 mod runner;
 mod shared;
+mod vst;
 mod window;
 
 pub use catalogue::{Catalogue, Scanned, folders};

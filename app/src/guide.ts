@@ -39,6 +39,7 @@ export const GUIDE: Chapter[] = [
       ] },
       { title: 'Patterns', lines: [
         'A pattern is one loop, 8 to 64 steps long. A song is made of patterns.',
+        'Double-click a pattern to give it a name, such as Verse or Hook.',
         'To try a variation, choose **Duplicate pattern** in the menu next to the pattern names, and change the copy.',
       ] },
     ],
@@ -76,11 +77,12 @@ export const GUIDE: Chapter[] = [
         'Instruments that you use from **Folders** stay where they are on your disk. If you move or delete the file, projects cannot find it.',
       ] },
       { title: 'Plugins', lines: [
-        'Headnod can use CLAP plugins made by others. Put their files in a folder called .clap in your home folder, then press **Look again** under **Plugins** in **Sounds**.',
+        'Headnod can use CLAP and VST3 plugins made by others, if they are made for Linux. Put CLAP files in a folder called .clap in your home folder and VST3 ones in .vst3, then press **Look again** under **Plugins** in **Sounds**.',
         'The plus adds an instrument to the beat, or an effect to the track you are working on. Effects are also in the **Effect** menu of the mixer.',
         'Press **Open window** to use the plugin\'s own controls and presets. What you change there is saved with the project, and **Undo** takes it back. Not every plugin has a window.',
         'Press **Settings** for the same settings as knobs. Right-click a knob there to automate it.',
         'Some plugins need time to work. Headnod then holds everything else back, so that the beat stays together. What you play live is heard later too. If that bothers you while recording, turn such a plugin off for a while: its settings say how much it adds.',
+        'If a plugin comes in both kinds, use the CLAP one. A project keeps to the kind you chose.',
         'A plugin that crashes falls silent, and the rest plays on. Press **Open again** to restart it.',
       ] },
       { title: 'The synth', lines: [

@@ -12,7 +12,7 @@ export interface Synth {
 }
 /** `key` is the one that steps play. */
 export interface Instrument { path: string; name: string; key: number }
-/** A CLAP plugin, with the settings that were changed after what it saved itself. */
+/** A CLAP or VST3 plugin, with the settings that were changed after what it saved itself. */
 export interface Plugin { id: string; name: string; values: Record<string, number>; state?: string }
 export interface PluginSetting { id: number; name: string; group: string; min: number; max: number; default: number; /** What it is unless changed. */ value: number; stepped: boolean; automatable: boolean }
 export interface PluginKind { id: string; name: string; vendor: string; version: string; instrument: boolean }
@@ -97,6 +97,7 @@ export type Command =
   | { type: 'moveEffect'; effect: number; later: boolean }
   | { type: 'addPattern'; name: string }
   | { type: 'duplicatePattern'; pattern: number }
+  | { type: 'renamePattern'; pattern: number; name: string }
   | { type: 'removePattern'; pattern: number }
   | { type: 'setPatternSteps'; pattern: number; steps: number }
   | { type: 'addClip'; lane: number; pattern: number; start: number; length: number }
@@ -140,8 +141,8 @@ export function togglePanel(name: keyof Panels) {
   useStore.setState({ panels })
 }
 
-export const useStore = create<{ /** The EQ whose graph is open. */ eq: number | null; /** The channel or effect whose plugin settings are open. */ plugin: number | null; /** What is on this computer. */ plugins: PluginKind[]; /** Whether the Sound Library is open. */ library: boolean; /** A place that the sound browser should go to. */ goTo: string | null; view: View | null; error: string | null; typing: boolean; effects: EffectSpec[]; info: string | null; panels: Panels; /** Whose effects are showing. */ rack: number | 'master' | null; automate: { target: Target; x: number; y: number } | null }>(() => ({
-  eq: null, plugin: null, plugins: [], library: false, goTo: null, view: null, error: null, typing: false, effects: [], info: null, rack: null, automate: null, panels: { browser: (globalThis.innerWidth ?? 0) >= 1200, mixer: true, synth: true, layers: false, guide: false, ...saved() },
+export const useStore = create<{ /** The EQ whose graph is open. */ eq: number | null; /** The pattern whose name is being typed. */ renaming: number | null; /** The channel or effect whose plugin settings are open. */ plugin: number | null; /** What is on this computer. */ plugins: PluginKind[]; /** Whether the Sound Library is open. */ library: boolean; /** A place that the sound browser should go to. */ goTo: string | null; view: View | null; error: string | null; typing: boolean; effects: EffectSpec[]; info: string | null; panels: Panels; /** Whose effects are showing. */ rack: number | 'master' | null; automate: { target: Target; x: number; y: number } | null }>(() => ({
+  eq: null, renaming: null, plugin: null, plugins: [], library: false, goTo: null, view: null, error: null, typing: false, effects: [], info: null, rack: null, automate: null, panels: { browser: (globalThis.innerWidth ?? 0) >= 1200, mixer: true, synth: true, layers: false, guide: false, ...saved() },
 }))
 
 /** Shows a place in the sound browser, opening it if it is hidden. */

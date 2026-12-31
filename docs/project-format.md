@@ -15,7 +15,8 @@ linear, pan runs from -1 to 1, and velocity from 0 to 1.
 A channel with `synth` settings plays the built-in synth instead of its sample. Files without that field still
 load.
 
-A channel or effect with a `plugin` uses a CLAP plugin, found by its `id`. Once the user changed something in the
+A channel or effect with a `plugin` uses a CLAP or VST3 plugin, found by its `id`. That of a VST3 plugin is
+`vst3:` and its class id in hexadecimal. Once the user changed something in the
 plugin's own window, `state` is the hash of what it saved then. `values` are settings that were changed after that,
 by the plugin's numbers for them.
 

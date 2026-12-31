@@ -17,14 +17,13 @@ Dropping WAV files on the beat, from the browser or a file manager, to replace, 
 A built-in kit of recorded drums, free to use in anything.
 A Sound Library of free drums, basses, keys, strings and winds, downloaded only when you ask, checked, and easy to remove.
 Your own instruments and sample packs in the library too, from an archive, a folder or a link.
-CLAP plugins, as instruments and effects, each in a process of its own so that a crash cannot take the song with it. Their own windows open too, and what you change there is saved and can be undone. When a plugin needs time to work, everything else waits for it.
+CLAP and VST3 plugins, as instruments and effects, each in a process of its own so that a crash cannot take the song with it. Their own windows open too, and what you change there is saved and can be undone. When a plugin needs time to work, everything else waits for it.
 SFZ instruments and SoundFonts (SF2 and SF3), and FLAC, OGG, MP3 and AIFF files as well as WAV.
 Layers: up to six sounds on one row, each with its own level, tuning and start time.
 An AppImage, which runs on most Linux systems without installing anything.
 A Flatpak, with sound, recording and MIDI keyboards working inside its sandbox.
 A guide inside the app, beside the editors, that can be searched. Press F1.
 Mixing on several processor cores when a song is big enough to need it, with exactly the same sound as on one.
-**Next:** VST3 plugins.
 
 ## Build and run
 
@@ -57,3 +56,5 @@ Before it can go on Flathub, the repository has to be public and the `.metainfo.
     target/release/headnod --bench
 
 Project files are described in [docs/project-format.md](docs/project-format.md). Licence: GPL-3.0-or-later.
+
+VST is a registered trademark of Steinberg Media Technologies GmbH.

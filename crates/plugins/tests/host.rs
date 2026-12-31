@@ -183,3 +183,121 @@ fn what_happens_in_its_window_is_noticed() {
     other.load(&state).unwrap();
     assert_eq!((other.settings(&[]).unwrap()[1].value, other.marks().touched()), (0.25, 0));
 }
+
+/// The ids of the volume and the tone.
+const VST: [&str; 2] = ["vst3:484541444E4F445445535431564F4C55", "vst3:484541444E4F445445535431544F4E45"];
+
+/// A VST3 plugin is a folder.
+fn bundle() -> PathBuf {
+    static MADE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    MADE.get_or_init(|| {
+        let bundle = Path::new(HOST).with_file_name("vst3").join("Test.vst3");
+        let folder = bundle.join(format!("Contents/{}-linux", std::env::consts::ARCH));
+        std::fs::create_dir_all(&folder).unwrap();
+        // Another run may be using the old one, so it is replaced and not overwritten.
+        let new = folder.join(format!("{}.new", std::process::id()));
+        std::fs::copy(file().with_file_name("libtest_vst.so"), &new).unwrap();
+        std::fs::rename(new, folder.join("Test.so")).unwrap();
+        bundle
+    }).clone()
+}
+
+fn open_vst(i: usize) -> (Plugin, Line) {
+    Plugin::open(Path::new(HOST), &bundle(), VST[i], 48_000).unwrap()
+}
+
+#[test]
+fn vst3_plugins_are_found_in_their_folders() {
+    let dir = std::env::temp_dir().join(format!("vst3-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("Windows.vst3/Contents/x86_64-win")).unwrap();
+    let c = Catalogue::default().update(Path::new(HOST), &[dir.clone(), bundle().parent().unwrap().into()], false);
+    std::fs::remove_dir_all(dir).unwrap();
+    let other = c.files.iter().find(|f| f.path.ends_with("Windows.vst3")).unwrap();
+    assert_eq!(other.problem.as_deref(), Some("it was not made for this kind of computer"));
+    let found: Vec<_> = c.plugins().map(|(_, d)| (d.id.as_str(), d.name.as_str(), d.vendor.as_str(), d.version.as_str(), d.instrument)).collect();
+    assert_eq!(found, [(VST[0], "Test volume", "Headnod", "1.0", false), (VST[1], "Test tone", "Headnod", "1.0", true)]);
+}
+
+#[test]
+fn vst3_effects_follow_their_settings() {
+    let (mut p, mut line) = open_vst(0);
+    assert_eq!((p.info.sound, p.info.notes, p.latency()), (true, false, 0));
+    let s: Vec<_> = p.info.settings.iter().map(|s| (s.id, s.name.as_str(), s.group.as_str(), s.max, s.value, s.stepped, s.automatable)).collect();
+    // The meter and the wheel are not for the user. The third shows that messages arrive.
+    assert_eq!(s, [(3, "Mode", "Sound/Extra", 3.0, 0.0, true, true), (7, "Level", "", 1.0, 1.0, false, true), (5, "Told", "", 1.0, 0.5, false, false)]);
+    assert_eq!((p.text(7, 0.5).unwrap().as_str(), p.text(3, 2.0).unwrap().as_str()), ("50 %", "step 2"));
+    line.send(Event { at: 100, ..set(0.5) });
+    line.send(Event { at: 300, ..set(0.25) });
+    let mut audio: Vec<_> = (0..FRAMES).map(|i| [i as f32 / 512.0, -0.25]).collect();
+    let before = audio.clone();
+    assert_eq!(line.process(&mut audio, STOPPED, ENOUGH), Outcome::Done);
+    for (i, (x, b)) in audio.iter().zip(&before).enumerate() {
+        let gain = if i < 100 { 1.0 } else if i < 300 { 0.5 } else { 0.25 };
+        assert_eq!(*x, b.map(|b| b * gain), "frame {i}");
+    }
+    // The object with the settings knows as well.
+    assert_eq!(p.settings(&[]).unwrap()[1].value, 0.25);
+    line.send(Event { at: 0, kind: Kind::Set, id: 3, value: 2.0 });
+    assert_eq!(line.process(&mut audio, STOPPED, ENOUGH), Outcome::Done);
+    let state = p.save().unwrap();
+    let (mut q, _) = open_vst(0);
+    q.load(&state).unwrap();
+    assert_eq!(q.settings(&[]).unwrap().iter().map(|s| s.value).collect::<Vec<_>>(), [2.0, 0.25, 0.5]);
+    assert_eq!(q.save().unwrap(), state);
+    assert!(matches!(q.load(&[1]), Err(Error::Refused(_))) && matches!(q.load(&state[..14]), Err(Error::Refused(_))) && q.alive());
+    // Its last mode is late.
+    line.send(Event { at: 0, kind: Kind::Set, id: 3, value: 3.0 });
+    assert_eq!(line.process(&mut audio, STOPPED, ENOUGH), Outcome::Done);
+    p.settings(&[]).unwrap();
+    assert_eq!(p.latency(), 480);
+    let mut audio = [[1.0; 2]; FRAMES];
+    assert_eq!(line.process(&mut audio, STOPPED, ENOUGH), Outcome::Done);
+    assert_eq!((audio[479], audio[480]), ([0.0; 2], [0.25; 2]));
+}
+
+#[test]
+fn vst3_instruments_play_notes_on_the_exact_frame() {
+    let (p, mut line) = open_vst(1);
+    assert_eq!((p.info.sound, p.info.notes, p.info.window, p.info.settings.len()), (false, true, false, 0));
+    line.send(Event { at: 440, kind: Kind::NoteOff, id: 69, value: 0.0 });
+    line.send(Event { at: 40, kind: Kind::NoteOn, id: 69, value: 0.5 });
+    let mut audio = [[0.0; 2]; 480];
+    assert_eq!(line.process(&mut audio, STOPPED, ENOUGH), Outcome::Done);
+    for (i, x) in audio.iter().enumerate() {
+        let want = if (40..440).contains(&i) { (std::f32::consts::TAU * 440.0 * (i - 40) as f32 / 48_000.0).sin() * 0.5 } else { 0.0 };
+        assert!((x[0] - want).abs() < 1e-3, "frame {i}: {} instead of {want}", x[0]);
+    }
+    // Ending all notes ends those that are down.
+    line.send(Event { at: 0, kind: Kind::NoteOn, id: 60, value: 1.0 });
+    line.process(&mut audio, STOPPED, ENOUGH);
+    assert!(audio.iter().any(|x| x[0] > 0.9));
+    line.send(Event { at: 0, kind: Kind::Silence, id: 0, value: 0.0 });
+    line.process(&mut audio, STOPPED, ENOUGH);
+    assert!(audio.iter().all(|x| x[0] == 0.0));
+}
+
+/// Needs a screen, like the one for CLAP.
+#[test]
+fn what_happens_in_a_vst3_window_is_noticed_and_heard() {
+    if std::env::var_os("DISPLAY").is_none() {
+        return;
+    }
+    let (mut p, mut line) = open_vst(0);
+    for _ in 0..2 {
+        p.show("Test").unwrap();
+        assert!(p.marks().shown());
+        p.hide().unwrap();
+        assert!(!p.marks().shown());
+    }
+    p.show("Test").unwrap();
+    let end = Instant::now() + ENOUGH;
+    while p.marks().touched() == 0 && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!((p.marks().touched(), p.settings(&[]).unwrap()[1].value), (1, 0.25));
+    let mut audio = [[1.0; 2]; 64];
+    assert_eq!(line.process(&mut audio, STOPPED, ENOUGH), Outcome::Done);
+    assert_eq!(audio[63], [0.25; 2]);
+    p.hide().unwrap();
+    assert!(p.alive() && !p.marks().shown());
+}

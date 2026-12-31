@@ -11,6 +11,7 @@ fn command() -> impl Strategy<Value = Command> {
         (id.clone(), proptest::option::of(id.clone())).prop_map(|(channel, track)| Command::RouteChannel { channel, track }),
         id.clone().prop_map(|pattern| Command::DuplicatePattern { pattern }),
         id.clone().prop_map(|pattern| Command::RemovePattern { pattern }),
+        (id.clone(), " ?[a-z]{0,45}").prop_map(|(pattern, name)| Command::RenamePattern { pattern, name }),
         (0usize..8, id.clone(), 0u32..9000, 0u32..9000).prop_map(|(lane, pattern, start, length)| Command::AddClip { lane, pattern, start, length }),
         id.clone().prop_map(|clip| Command::MakeUnique { clip }),
         id.clone().prop_map(|clip| Command::RemoveClip { clip }),
@@ -562,4 +563,16 @@ fn plugins_are_edited_saved_and_cleaned_up() {
     assert_eq!((h.project().song.clips.len(), h.project().plugin(channel)), (0, None));
     h.undo();
     assert_eq!(h.project().plugin(channel).unwrap().id, "org.bells");
+}
+
+#[test]
+fn patterns_can_be_renamed() {
+    let mut p = Project::default();
+    p.apply(&Command::RenamePattern { pattern: 1, name: " Verse ".into() }).unwrap();
+    assert_eq!(p.patterns[0].name, "Verse");
+    for name in ["  ".to_string(), "x".repeat(41)] {
+        assert!(p.apply(&Command::RenamePattern { pattern: 1, name }).is_err());
+    }
+    assert!(p.apply(&Command::RenamePattern { pattern: 99, name: "Hook".into() }).is_err());
+    assert_eq!(p.patterns[0].name, "Verse");
 }
