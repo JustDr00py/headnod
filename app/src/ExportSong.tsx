@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { type Choice, type Format, loudnessText, LOUDNESS, remembered, type Report, reportText } from './export'
+import { type Choice, type Format, loudnessText, LOUDNESS, remember, remembered, type Report, reportText } from './export'
 import { Dialog } from './Safety'
 import { call, useStore } from './store'
 
@@ -17,13 +17,17 @@ async function run(stems: boolean, choice: Choice) {
 
 /** Asks how to export the song, or each of its tracks. */
 export function ExportSong({ stems, onClose }: { stems: boolean; onClose: () => void }) {
-  const [choice, setChoice] = useState<Choice>(() => remembered(stems))
+  const project = useStore((s) => s.view!.project.name)
+  const [choice, setChoice] = useState<Choice>(() => remembered(stems, project))
   const change = (next: Partial<Choice>) => setChoice({ ...choice, ...next })
   const go = () => {
-    localStorage.setItem(stems ? 'exportTracks' : 'export', JSON.stringify(choice))
+    remember(stems, project, choice)
     onClose()
     void run(stems, choice)
   }
+  const text = (name: 'title' | 'artist', label: string, hint: string) => (
+    <label className="text">{label}<input type="text" maxLength={200} placeholder={hint} value={choice[name]} onChange={(e) => change({ [name]: e.target.value })} onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) go() }} /></label>
+  )
   const level = LOUDNESS.find((l) => l.lufs === choice.loudness)
   return (
     <Dialog title={stems ? 'Export each track' : 'Export song'} className="export" onClose={onClose}>
@@ -40,6 +44,11 @@ export function ExportSong({ stems, onClose }: { stems: boolean; onClose: () => 
         </select>
         <p className="hint">{level?.hint}</p>
         {choice.loudness !== null && <label title="Drum hits are short and high. Turning down only their tips makes room for the rest to be louder."><input type="checkbox" checked={choice.soften} onChange={(e) => change({ soften: e.target.checked })} /><span>Soften peaks to get there <span className="hint">Without this, the song stays quieter if its peaks need the room.</span></span></label>}
+      </fieldset>}
+      {!stems && choice.format !== 'wav' && <fieldset>
+        <legend>What players show</legend>
+        {text('title', 'Title', 'The song’s name')}
+        {text('artist', 'Artist', 'Your name or the name you release under')}
       </fieldset>}
       <footer>
         <button onClick={onClose}>Cancel</button>

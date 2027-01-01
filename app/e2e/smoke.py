@@ -192,6 +192,15 @@ try:
     js("const s=document.querySelector('.export select');s.value='-14';s.dispatchEvent(new Event('change',{bubbles:true}))")
     time.sleep(0.3)
     check("matching its loudness offers to soften peaks", js("return document.querySelector('.export input[type=checkbox]')?.checked"), True)
+    check("a WAV has no title", js("return document.querySelectorAll('.export .text input').length"), 0)
+    js("document.querySelectorAll('.export input[type=radio]')[2].click()")
+    time.sleep(0.2)
+    texts = lambda: js("return [...document.querySelectorAll('.export .text input')].map((i)=>i.value)")
+    check("an MP3 can have a title and an artist", texts(), ["", ""])
+    js("document.querySelectorAll('.export .text input')[1].focus()")
+    for key in "Nas x":
+        press(key)
+    check("typing them does not play or switch anything", [texts(), invoke("transport")["playing"]], [["", "Nas x"], False])
     if len(sys.argv) > 37:
         Path(sys.argv[37]).write_bytes(base64.b64decode(call("GET", f"/session/{session}/screenshot")))
     click("Cancel")

@@ -1,6 +1,6 @@
 /** How a song is exported, and what is said about it afterwards. */
 export type Format = 'wav' | 'flac' | 'mp3'
-export interface Choice { format: Format; /** LUFS, or null for as it is mixed. */ loudness: number | null; soften: boolean }
+export interface Choice { format: Format; /** LUFS, or null for as it is mixed. */ loudness: number | null; soften: boolean; title: string; artist: string }
 export interface Report {
   path: string; outside: string[]; files: number; seconds: number; peak: number
   loudness: number | null; /** How loud it was before, and the most dB that a peak was turned down by. */ matched: [was: number, softened: number] | null
@@ -15,16 +15,24 @@ export const LOUDNESS: { lufs: number | null; label: string; hint: string }[] = 
 
 export const loudnessText = (lufs: number) => `${lufs < 0 ? '−' : ''}${Math.abs(lufs).toFixed(Number.isInteger(lufs) ? 0 : 1)} LUFS`
 
-/** What was chosen last time. */
-export function remembered(stems: boolean): Choice {
-  const usual: Choice = { format: 'wav', loudness: null, soften: true }
+/** A song is called like its project, unless that has no name yet. */
+const titled = (project: string) => (project === 'Untitled' ? '' : project)
+
+/** What was chosen last time. The title is only kept for the same project. */
+export function remembered(stems: boolean, project: string): Choice {
+  const usual: Choice = { format: 'wav', loudness: null, soften: true, title: titled(project), artist: '' }
   try {
-    const last = { ...usual, ...JSON.parse(localStorage.getItem(stems ? 'exportTracks' : 'export') ?? '{}') }
+    const { project: of, ...last } = { project: '', ...usual, ...JSON.parse(localStorage.getItem(stems ? 'exportTracks' : 'export') ?? '{}') }
+    if (of !== project || !titled(project)) last.title = usual.title
     const known = ['wav', 'flac', ...(stems ? [] : ['mp3'])].includes(last.format) && LOUDNESS.some((l) => l.lufs === last.loudness)
     return known ? last : usual
   } catch {
     return usual
   }
+}
+
+export function remember(stems: boolean, project: string, choice: Choice) {
+  localStorage.setItem(stems ? 'exportTracks' : 'export', JSON.stringify({ ...choice, project }))
 }
 
 export function reportText(r: Report, stems: boolean, choice: Choice): string {

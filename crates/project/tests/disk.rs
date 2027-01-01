@@ -482,8 +482,8 @@ fn compressed_files_hold_the_song() {
     let song = dsp::Sample { rate: 48_000, frames };
     let (wav, flac, mp3) = (dir.path().join("a.wav"), dir.path().join("a.flac"), dir.path().join("a.mp3"));
     export_wav(&wav, &song).unwrap();
-    export_flac(&flac, &song).unwrap();
-    export_mp3(&mp3, &song).unwrap();
+    export_flac(&flac, &song, &Tags::default()).unwrap();
+    export_mp3(&mp3, &song, &Tags::default()).unwrap();
     let (a, b) = (read_audio(&wav).unwrap(), read_audio(&flac).unwrap());
     assert_eq!((a.rate, a.frames.len()), (b.rate, b.frames.len()));
     assert!(a.frames.iter().zip(&b.frames).all(|(a, b)| (a[0] - b[0]).abs().max((a[1] - b[1]).abs()) < 1e-6), "FLAC loses nothing");
@@ -509,17 +509,37 @@ fn loud_noise_does_not_blow_up_a_flac() {
     let song = dsp::Sample { rate: 48_000, frames };
     let (wav, flac) = (dir.path().join("a.wav"), dir.path().join("a.flac"));
     export_wav(&wav, &song).unwrap();
-    export_flac(&flac, &song).unwrap();
+    export_flac(&flac, &song, &Tags::default()).unwrap();
     assert!(std::fs::metadata(&flac).unwrap().len() < std::fs::metadata(&wav).unwrap().len());
     assert!(read_audio(&wav).unwrap() == read_audio(&flac).unwrap(), "FLAC loses nothing");
+}
+
+#[test]
+fn files_say_what_the_song_is_called() {
+    let dir = tempfile::tempdir().unwrap();
+    let song = dsp::Sample { rate: 48_000, frames: (0..9000).map(|i| [(i as f32 / 20.0).sin() * 0.3; 2]).collect() };
+    let tags = Tags { title: " Nächte\nin 東京 ".into(), artist: "Björk 🎧".into() };
+    let (flac, mp3) = (dir.path().join("a.flac"), dir.path().join("a.mp3"));
+    for (path, write) in [(&flac, export_flac as fn(&Path, &dsp::Sample, &Tags) -> Result<(), Error>), (&mp3, export_mp3)] {
+        write(path, &song, &Tags::default()).unwrap();
+        let plain = (std::fs::read(path).unwrap(), read_audio(path).unwrap());
+        write(path, &song, &tags).unwrap();
+        assert!(read_audio(path).unwrap() == plain.1, "the sound stays the same");
+        assert!(!plain.0.windows(3).any(|w| w == b"ID3"));
+        assert!(std::fs::read(path).unwrap().len() > plain.0.len());
+    }
+    let has = |path: &Path, text: &[u8]| std::fs::read(path).unwrap().windows(text.len()).any(|w| w == text);
+    let wide = |text: &str| text.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>();
+    assert!(has(&flac, "TITLE=Nächte in 東京".as_bytes()) && has(&flac, "ARTIST=Björk 🎧".as_bytes()));
+    assert!(has(&mp3, &wide("Nächte in 東京")) && has(&mp3, &wide("Björk 🎧")));
 }
 
 #[test]
 fn levels_past_the_limit_are_cut_in_every_format() {
     let dir = tempfile::tempdir().unwrap();
     let loud = dsp::Sample { rate: 48_000, frames: vec![[3.0, -3.0]; 9000] };
-    for (name, write) in [("a.wav", export_wav as fn(&Path, &dsp::Sample) -> Result<(), Error>), ("a.flac", export_flac), ("a.mp3", export_mp3)] {
-        write(&dir.path().join(name), &loud).unwrap();
+    for (name, write) in [("a.wav", (|p, s, _| export_wav(p, s)) as fn(&Path, &dsp::Sample, &Tags) -> Result<(), Error>), ("a.flac", export_flac), ("a.mp3", export_mp3)] {
+        write(&dir.path().join(name), &loud, &Tags::default()).unwrap();
         let read = read_audio(&dir.path().join(name)).unwrap();
         let peak = read.frames[4000..5000].iter().fold(0.0f32, |m, f| m.max(f[0]));
         assert!((0.0..1.2).contains(&peak), "{name}: {peak}");

@@ -239,6 +239,7 @@ export const GUIDE: Chapter[] = [
         '**Export song…** makes one WAV, FLAC or MP3 file. If the song is empty, you get the current pattern four times.',
         '**Loudness** brings the song to how loud it should sound over its whole length, which LUFS measure. **Streaming** suits Spotify and YouTube. The message afterwards tells you how loud it was before.',
         'This is more than normalizing, which only looks at the single highest peak.',
+        'FLAC and MP3 files can have a **Title** and an **Artist**, which players show. Leave them empty for a file without.',
         '**Export each track…** makes one file for each track, for mixing somewhere else.',
         'If Headnod says that the loudest parts were cut off, turn down **Master** or add a **Limiter** to it.',
       ] },

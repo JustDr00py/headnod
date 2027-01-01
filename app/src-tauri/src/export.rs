@@ -3,7 +3,7 @@ use dsp::Sample;
 use engine::{Plan, Rack, Scene, cores, render_offline_with};
 use model::{Id, Project};
 use plugins::Catalogue;
-use project::Bank;
+use project::{Bank, Tags};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -30,24 +30,28 @@ impl Format {
         }
     }
 
-    fn write(self, path: &Path, audio: &Sample) -> Result<(), String> {
-        let write = match self {
-            Format::Wav => project::export_wav,
-            Format::Flac => project::export_flac,
-            Format::Mp3 => project::export_mp3,
-        };
-        write(path, audio).map_err(|e| e.to_string())
+    /// A WAV has no place for tags that all programs read.
+    fn write(self, path: &Path, audio: &Sample, tags: &Tags) -> Result<(), String> {
+        match self {
+            Format::Wav => project::export_wav(path, audio),
+            Format::Flac => project::export_flac(path, audio, tags),
+            Format::Mp3 => project::export_mp3(path, audio, tags),
+        }.map_err(|e| e.to_string())
     }
 }
 
 /// What the user chose.
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct Choice {
     pub format: Format,
     /// LUFS to bring the song to, or `None` to leave it as it is mixed.
     pub loudness: Option<f64>,
     /// Whether peaks may be turned down to get there.
     pub soften: bool,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub artist: String,
 }
 
 /// A copy of everything an export needs, so editing can go on while it runs.
@@ -109,7 +113,8 @@ impl Job {
             matched = Some((now.lufs, m.softened));
             (now, peak) = (m.now, m.now.peak);
         }
-        choice.format.write(path, &audio)?;
+        let tags = Tags { title: choice.title.clone(), artist: choice.artist.clone() };
+        choice.format.write(path, &audio, &tags)?;
         let loudness = Some(now.lufs).filter(|l| l.is_finite());
         Ok(Report { path: path.into(), files: 1, seconds: audio.frames.len() as f64 / RATE as f64, outside, peak, loudness, matched })
     }
@@ -146,7 +151,7 @@ impl Job {
                 let (audio, peak) = self.render(&p, 0)?;
                 if peak >= SILENCE {
                     let name = format!("{:02} {}.{}", i + 1, file_name(&track.name), format.ending());
-                    format.write(&folder.join(name), &audio)?;
+                    format.write(&folder.join(name), &audio, &Tags::default())?;
                     done.push((audio.frames.len() as f64 / RATE as f64, peak));
                 }
             }
@@ -211,14 +216,14 @@ mod tests {
         std::fs::create_dir(&dir).unwrap();
         for (format, loudness) in [(Format::Wav, None), (Format::Flac, Some(-14.0)), (Format::Mp3, Some(-9.0))] {
             let path = dir.join(format!("song.{}", format.ending()));
-            let report = job.song(&path, &Choice { format, loudness, soften: true }).unwrap();
+            let report = job.song(&path, &Choice { format, loudness, soften: true, title: "Night".into(), artist: String::new() }).unwrap();
             let heard = dsp::loud::measure(&project::read_audio(&path).unwrap());
             assert!((heard.lufs - report.loudness.unwrap()).abs() < 0.3, "{heard:?}");
             assert!(loudness.is_none_or(|l| (heard.lufs - l).abs() < 0.4 && heard.peak < 1.0), "{heard:?} for {loudness:?}");
             assert_eq!(report.matched.is_some(), loudness.is_some());
         }
         std::fs::remove_dir_all(&dir).unwrap();
-        assert!(job.song(&dir, &Choice { format: Format::Wav, loudness: Some(0.0), soften: true }).is_err());
+        assert!(job.song(&dir, &Choice { format: Format::Wav, loudness: Some(0.0), soften: true, title: String::new(), artist: String::new() }).is_err());
     }
 
     #[test]
