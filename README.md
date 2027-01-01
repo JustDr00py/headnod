@@ -7,6 +7,7 @@ and sounds.
 kit, WAV browser, song arrangement with audio clips and automation, auto-routed mixer with eight effects, a visual eight-band EQ among them, and shared reverb and delay, WAV, FLAC and MP3 export
 of the song or each track, loudness matching, undo, save and open. Unsaved work survives a crash, and every save keeps a version you can go back to.
 Ctrl+K finds any action by name.
+A walkthrough in the guide shows newcomers how to make a first beat, and a demo song shows where it can go.
 Audio recording into the song, with a count-in and automatic delay correction.
 Loop recording that keeps every pass as a take, and choosing the best parts of each.
 Re-recording just part of a take, with a bar of lead-in, keeping the old version too.

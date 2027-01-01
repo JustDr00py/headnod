@@ -15,6 +15,7 @@ import { computerKeys, setTyping } from './keys'
 import { Chop } from './Chop'
 import { EditSound } from './EditSound'
 import { ExportSong } from './ExportSong'
+import { Invitation, openDemo } from './Walk'
 import { StepTools } from './StepTools'
 import { Mixer } from './Mixer'
 import { NameField } from './NameField'
@@ -50,7 +51,7 @@ useStore.subscribe(({ view }, { view: before }) => {
 })
 const songBar = () => Math.floor(songPosition / BAR) * BAR
 const toggle = () => (playing ? update('stop') : call('play'))
-const create = (demo: boolean) => update('new_project', { demo })
+const create = () => update('new_project', { demo: false })
 const save = (saveAs: boolean) => update('save_project', { saveAs })
 
 /** Shows a bar of the song. */
@@ -84,7 +85,7 @@ function shortcut(e: KeyboardEvent) {
   const key = e.key.toLowerCase()
   const action = {
     z: () => update(e.shiftKey ? 'redo' : 'undo'), y: () => update('redo'),
-    s: () => save(e.shiftKey), o: () => update('open_project'), n: () => create(false),
+    s: () => save(e.shiftKey), o: () => update('open_project'), n: () => create(),
   }[key]
   if (!action) return
   e.preventDefault()
@@ -252,7 +253,7 @@ export function App() {
     else void show(place)
   }
   const menu = [
-    { name: 'New project', keys: 'Ctrl N', run: () => create(false) },
+    { name: 'New project', keys: 'Ctrl N', run: () => create() },
     { name: 'Open…', keys: 'Ctrl O', run: () => update('open_project') },
     { name: 'Save', keys: 'Ctrl S', run: () => save(false) },
     { name: 'Save as…', keys: 'Ctrl Shift S', run: () => save(true) },
@@ -264,7 +265,7 @@ export function App() {
     { name: 'Sound settings…', run: () => setDialog('sound') },
     { name: 'MIDI devices…', run: () => setDialog('midi') },
     { name: 'Guide', keys: 'F1', run: () => { if (!panels.guide) togglePanel('guide') } },
-    { name: 'Open the demo', run: () => create(true) },
+    { name: 'Open the demo', run: () => void openDemo() },
   ]
   openPalette.current = () => setPalette(allActions(view, { menu, playing, toggle, show, openNotes, addSynth, showAutomation, showPads }))
 
@@ -317,6 +318,7 @@ export function App() {
             <Sequencer tempo={project.tempo} channels={beats} pattern={pattern} focus={view.focus} onOpenNotes={openNotes} onAddSynth={() => addSynth('Round bass')} synths={view.synths} />
             {panels.pads && <PadPanel channels={beats} pads={view.pads} keyboards={view.keyboards} />}
           </div>
+          <Invitation />
           <StepTools channel={beats.find((c) => c.id === view.focus)} swing={project.swing} />
           {focused?.instrument && <InstrumentPanel channel={focused.id} instrument={focused.instrument} />}
           {focused?.external && <ExternalPanel channel={focused} external={focused.external} />}

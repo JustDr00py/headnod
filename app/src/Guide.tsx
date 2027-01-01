@@ -1,10 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
-import { GUIDE, lookUp, pieces, type Place, type Section } from './guide'
+import { GUIDE, lookUp, type Place, type Section } from './guide'
+import { Line } from './GuideLine'
 import { togglePanel } from './store'
-
-const Line = ({ text }: { text: string }) => <li>{pieces(text).map((p, i) => (
-  p.kind === 'key' ? <kbd key={i}>{p.text}</kbd> : p.kind === 'name' ? <b key={i}>{p.text}</b> : p.text
-))}</li>
+import { Walk } from './Walk'
 
 const Part = ({ section, from }: { section: Section; from?: string }) => (
   <section>
@@ -49,7 +47,7 @@ export function Guide({ visit }: { visit: (place: Place) => void }) {
         {query.trim() ? <>
           {found.map(({ chapter: c, section }) => <Part key={`${c.id} ${section.title}`} section={section} from={c.title} />)}
           {!found.length && <p>Nothing here matches. Try fewer or shorter words.</p>}
-        </> : <>
+        </> : chapter.id === 'start' ? <Walk visit={visit} next={next && { title: next.title, open: () => open(next.id) }} /> : <>
           {chapter.go && <button onClick={() => visit(chapter.go!.place)}>{chapter.go.label}</button>}
           {chapter.sections.map((s) => <Part key={s.title} section={s} />)}
           {next && <button className="next" onClick={() => open(next.id)}>Next: {next.title}</button>}

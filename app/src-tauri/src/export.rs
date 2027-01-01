@@ -209,6 +209,21 @@ mod tests {
     }
 
     #[test]
+    fn the_demo_is_a_whole_song_that_does_not_clip() {
+        let job = job();
+        let (song, peak) = job.render(&job.project, cores() / 2).unwrap();
+        // 36 bars of 90 BPM, and what rings on after them.
+        let seconds = song.frames.len() as f64 / RATE as f64;
+        assert!((96.0..104.0).contains(&seconds), "{seconds}");
+        assert!((0.5..0.95).contains(&peak), "{peak}");
+        // Every pattern is used, and the beat is louder than the intro.
+        assert!(job.project.patterns.iter().all(|p| job.project.song.clips.iter().any(|c| matches!(c.content, model::Content::Pattern(id) if id == p.id))));
+        let part = |from: f64, to: f64| dsp::loud::measure(&Sample { rate: RATE, frames: song.frames[(from * RATE as f64) as usize..(to * RATE as f64) as usize].to_vec() }).lufs;
+        let (intro, verse, hook) = (part(0.0, 10.6), part(10.7, 32.0), part(32.0, 53.3));
+        assert!(intro + 3.0 < verse && verse < hook, "{intro} {verse} {hook}");
+    }
+
+    #[test]
     fn a_song_is_brought_to_a_loudness_in_any_format() {
         let mut job = job();
         job.project.song.clips.clear();

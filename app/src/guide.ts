@@ -1,29 +1,13 @@
 /** The user guide. In its text, **words** are names on the screen and [[keys]] are keys to press. */
+import { STEPS } from './walk'
+
 export type Place = 'Beat' | 'Notes' | 'Song' | 'mixer' | 'browser' | 'library' | 'sound' | 'midi' | 'versions'
 export interface Section { title: string; lines: string[] }
 export interface Chapter { id: string; title: string; /** A button that opens what the chapter is about. */ go?: { place: Place; label: string }; sections: Section[] }
 
 export const GUIDE: Chapter[] = [
   {
-    id: 'start', title: 'Your first beat', go: { place: 'Beat', label: 'Go to Beat' }, sections: [
-      { title: 'Make a loop', lines: [
-        'In **Beat**, click squares to place sounds. Each row is one sound, and four squares are one beat.',
-        'Press [[Space]] to play. The pattern repeats while you change it.',
-        'For a classic boom bap feel, put the snare on 1.2 and 1.4, and the kick on 1.1 and around 1.3.',
-        'Set the tempo at the top. Boom bap usually sits between 85 and 95 BPM.',
-        'Turn up **Swing** to push every second step late. A little goes a long way.',
-      ] },
-      { title: 'Add a bassline', lines: [
-        'Press **Synth** below the rows. A round bass opens in **Notes**.',
-        'Click to draw notes, and drag their right edge to make them longer.',
-      ] },
-      { title: 'Turn it into a song', lines: [
-        'Go to **Song** and click on a lane to place the pattern. Place it several times, or drag its right edge to repeat it.',
-        'Make a second pattern with the plus next to the pattern names, and alternate them.',
-        'Save with [[Ctrl S]]. To share your song, choose **Export song…** in the project menu at the top left.',
-      ] },
-      { title: 'See a finished one', lines: ['Choose **Open the demo** in the project menu to look inside a complete beat.'] },
-    ],
+    id: 'start', title: 'Your first beat', sections: STEPS,
   },
   {
     id: 'beat', title: 'Drums and patterns', go: { place: 'Beat', label: 'Go to Beat' }, sections: [

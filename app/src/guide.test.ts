@@ -4,7 +4,7 @@ import { GUIDE, lookUp, pieces, plain } from './guide'
 const lines = GUIDE.flatMap((c) => c.sections.flatMap((s) => s.lines))
 
 test('names in the guide are really on the screen', () => {
-  const sources = import.meta.glob<string>(['./*.tsx', './*.ts', '!./*.test.ts', '!./guide.ts', '../../crates/model/src/effect.rs'], { query: '?raw', import: 'default', eager: true })
+  const sources = import.meta.glob<string>(['./*.tsx', './*.ts', '!./*.test.ts', '!./guide.ts', '!./walk.ts', '../../crates/model/src/effect.rs', '../../crates/dsp/src/kit.rs'], { query: '?raw', import: 'default', eager: true })
   expect(Object.keys(sources).some((f) => f.endsWith('effect.rs'))).toBe(true)
   // As shown between tags or in quotes, not as part of some other word.
   const all = Object.values(sources).join('\n')

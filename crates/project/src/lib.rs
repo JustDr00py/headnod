@@ -158,7 +158,9 @@ fn write_atomic(path: &Path, write: impl FnOnce(&mut BufWriter<File>) -> Result<
     file.flush()?;
     file.get_ref().sync_all()?;
     fs::rename(&temp, path)?;
+    // A name on its own is in this folder, which an empty path does not say.
     if let Some(dir) = path.parent() {
+        let dir = if dir.as_os_str().is_empty() { Path::new(".") } else { dir };
         File::open(dir)?.sync_all()?;
     }
     Ok(())

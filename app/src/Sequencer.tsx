@@ -9,6 +9,7 @@ import { feel, GAP, MAX_NUDGE, nextRoll, nudgeText, padFor, passed, ROW, stepAt,
 import { channelColor, INK } from './theme'
 import { onTransport } from './transport'
 import { Icon, Knob } from './ui'
+import { useWalk } from './walk'
 
 const clamp = (x: number) => Math.min(1, Math.max(0.05, x))
 
@@ -20,6 +21,8 @@ export function Sequencer({ tempo, channels, pattern, focus, onOpenNotes, onAddS
   const head = useRef<HTMLDivElement>(null)
   const drag = useRef<{ row: number; velocity: number | null; step: number; startY: number; level: boolean; /** Where a hit that is being moved was, and where the drag began. */ move?: { from: number; nudge: number; roll: number; startX: number } } | null>(null)
   const tool = useStore((s) => s.tool)
+  /** Squares that the walkthrough asks for. */
+  const wanted = useWalk((s) => s.showing?.squares)
   const zone = useRef<HTMLElement>(null)
   /** The row under a dragged sound, one past the last for a new row, and whether it would be a layer there. */
   const [aim, setAim] = useState<{ row: number; layer: boolean } | null>(null)
@@ -95,8 +98,18 @@ export function Sequencer({ tempo, channels, pattern, focus, onOpenNotes, onAddS
         g.fillStyle = INK.cream
         g.fillText(text, x + w / 2, y + h / 2 + 4)
       })
+      if (channel.name !== wanted?.row) return
+      g.globalAlpha = 1
+      g.strokeStyle = INK.cream
+      g.lineWidth = 2
+      for (const step of wanted.steps) {
+        if (step >= pattern.steps) continue
+        g.beginPath()
+        g.roundRect(stepX(step, pad) + 2, y, w, h, 5)
+        g.stroke()
+      }
     })
-  }, [channels, pattern, width, height, pad, tool, tempo])
+  }, [channels, pattern, width, height, pad, tool, tempo, wanted])
 
   const rowAt = (y: number) => {
     const row = Math.floor((y - canvas.current!.getBoundingClientRect().top) / ROW)

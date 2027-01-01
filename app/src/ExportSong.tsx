@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { type Choice, type Format, loudnessText, LOUDNESS, remember, remembered, type Report, reportText } from './export'
 import { Dialog } from './Safety'
 import { call, useStore } from './store'
+import { useWalk } from './walk'
 
 const FORMATS: { format: Format; label: string; hint: string }[] = [
   { format: 'wav', label: 'WAV', hint: 'Full quality, for mixing and for uploading to shops and streaming.' },
@@ -13,6 +14,7 @@ async function run(stems: boolean, choice: Choice) {
   useStore.setState({ info: 'Exporting… You can keep working.' })
   const r = await call<Report | null>('export', { stems, choice })
   useStore.setState({ info: r ? reportText(r, stems, choice) : null })
+  if (r && !stems) useWalk.setState({ exported: true })
 }
 
 /** Asks how to export the song, or each of its tracks. */

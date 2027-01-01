@@ -1,6 +1,6 @@
 """Drives the real app through WebKitWebDriver: painting, velocity, undo, playback, patterns, crash recovery.
 
-Usage: python3 -I app/e2e/smoke.py [steps.png] [roll.png] [synth.png] [song.png] [audio.png] [effects.png] [recover.png] [versions.png] [palette.png] [shared.png] [record.png] [takes.png] [hear.png] [sound.png] [drop.png] [layer.png] [layers.png] [instrument.png] [library.png] [shelf.png] [kit.png] [eq.png] [punch.png] [part.png] [font.png] [guide.png] [plugins.png] [yours.png] [pads.png] [chop.png] [external.png] [knob.png] [moves.png] [devices.png] [edit.png] [feel.png] [export.png]
+Usage: python3 -I app/e2e/smoke.py [steps.png] [roll.png] [synth.png] [song.png] [audio.png] [effects.png] [recover.png] [versions.png] [palette.png] [shared.png] [record.png] [takes.png] [hear.png] [sound.png] [drop.png] [layer.png] [layers.png] [instrument.png] [library.png] [shelf.png] [kit.png] [eq.png] [punch.png] [part.png] [font.png] [guide.png] [plugins.png] [yours.png] [pads.png] [chop.png] [external.png] [knob.png] [moves.png] [devices.png] [edit.png] [feel.png] [export.png] [walk.png]
 (build the app first, the cli package for its demo project, and the example test_plugin of the plugins package; plays silently)
 """
 import threading
@@ -166,6 +166,72 @@ try:
     time.sleep(1)
     start()
     invoke("edit", {"command": {"type": "setMasterGain", "gain": 0}, "gesture": False})
+
+    # The walkthrough, by doing what it says. Saving and exporting open windows of the system, so they are skipped.
+    step = lambda: js("return document.querySelector('.walk li.now h3')?.lastChild.textContent")
+    outlined = lambda: js("""const s=document.adoptedStyleSheets.flatMap((x)=>[...x.cssRules]).map((r)=>r.selectorText);
+        return s.length?[...document.querySelectorAll(s[0])].map((e)=>e.ariaLabel??e.textContent):[]""")
+    check("newcomers are invited", js("return !!document.querySelector('.invitation')"), True)
+    empty = invoke("view")["project"]
+    click("Make a beat step by step")
+    check("to the walkthrough, once", js("return [!!document.querySelector('.walk'),!!document.querySelector('.invitation')]"), [True, False])
+    js("[...document.querySelectorAll('.walk button')].find((b)=>b.textContent==='Start').click()")
+    time.sleep(0.3)
+    check("it starts with the kick", step(), "Put down the kick")
+    for s in (0, 7, 10):
+        drag([(s, 0)])
+    check("doing a step goes on to the next", step(), "Add the snare")
+    for s in (4, 12):
+        drag([(s, 1)])
+    check("what to press is outlined", [step(), outlined()], ["Listen to it", ["Play"]])
+    if len(sys.argv) > 38:
+        Path(sys.argv[38]).write_bytes(base64.b64decode(call("GET", f"/session/{session}/screenshot")))
+    click("Play")
+    time.sleep(0.4)
+    check("playing counts as well", step(), "Lay hi-hats over the top")
+    click("Stop")
+    for s in range(0, 16, 2):
+        drag([(s, 3)])
+    check("the next one wants another tool", [step(), outlined()], ["Make some hits softer", ["Volume"]])
+    if len(sys.argv) > 38:
+        Path(sys.argv[38]).with_suffix(".2.png").write_bytes(base64.b64decode(call("GET", f"/session/{session}/screenshot")))
+    click("Volume")
+    for s in (2, 6, 10, 14):
+        drag([(s, 3), (s, 3, 20), (s, 3, 40)])
+    check("softer hits are noticed", [step(), outlined()], ["Give it swing", ["Swing"]])
+    check("and clicking adds steps again", js("return document.querySelector('.stepTools .choice .on').textContent"), "Steps")
+    js("document.querySelector('.deck .knob[aria-label=Swing]').focus()")
+    for _ in range(40):
+        if step() != "Give it swing":
+            break
+        press("\ue013")
+    check("so is swing", [step(), outlined()], ["Play a bassline", ["Edit Bass notes"]])
+    js("document.querySelector('.sequencer [aria-label=\"Edit Bass notes\"]').click()")
+    time.sleep(0.5)
+    for t in (30, 1700, 2450):
+        roll([(t, 60)])
+    check("and a bassline", [step(), outlined()], ["Turn it into a song", ["Song"]])
+    js("document.querySelector('.tabs button:nth-child(3)').click()")
+    time.sleep(0.4)
+    invoke("edit", {"command": {"type": "addClip", "lane": 0, "pattern": 1, "start": 0, "length": 4 * 3840}, "gesture": False})
+    js("window.__TAURI_INTERNALS__.invoke('plugin:event|emit',{event:'changed',payload:null})")
+    time.sleep(0.5)
+    check("and a song", [step(), outlined()], ["Save it", ["Project menu"]])
+    click("Skip this step")
+    click("Skip this step")
+    check("steps can be skipped", js("return [document.querySelectorAll('.walk li.done').length,document.querySelector('.walk [role=status]').textContent]"), [10, "That is a whole song, from nothing. Well done."])
+    click("Start over")
+    check("it can start over", js("return [localStorage.getItem('walk'),document.adoptedStyleSheets.flatMap((s)=>[...s.cssRules]).length]"), [None, 0])
+    js("document.querySelector('.guide header button').click()")
+    js("document.querySelector('.tabs button').click()")
+    time.sleep(0.3)
+    for _ in range(80):
+        if not invoke("view")["canUndo"]:
+            break
+        click("Undo")
+    check("undo goes all the way back to an empty beat", [notes(r) for r in (0, 1, 3, 7)], [{}] * 4)
+    invoke("edit", {"command": {"type": "setMasterGain", "gain": 0}, "gesture": False})
+    check("with nothing left over", invoke("view")["project"] == empty, True)
 
     drag([(0, 0)])
     check("clicking a pad adds a step", notes(0), {0: 0.8})
@@ -947,7 +1013,7 @@ try:
     check("the shared effect menu is on screen", js(seen + "return h===e"), True)
     js(seen + "e.click()")
     time.sleep(0.5)
-    check("adding a shared effect shows what feeds it", [js("return document.querySelector('.rack')?.ariaLabel"), js("return document.querySelectorAll('.sends [role=slider]').length")], ["Delay effects", 10])
+    check("adding a shared effect shows what feeds it", [js("return document.querySelector('.rack')?.ariaLabel"), js("return document.querySelectorAll('.sends [role=slider]').length")], ["Delay effects", 11])
     x, y = js("const r=document.querySelector('.sends [role=slider][aria-label=Snare]').getBoundingClientRect();return [r.x+r.width/2,r.y+15]")
     move = lambda y: {"type": "pointerMove", "duration": 60, "x": round(x), "y": round(y)}
     call("POST", f"/session/{session}/actions", {"actions": [{"type": "pointer", "id": "mouse", "parameters": {"pointerType": "mouse"}, "actions": [move(y), {"type": "pointerDown", "button": 0}, move(y - 200), {"type": "pointerUp", "button": 0}]}]})
@@ -1101,7 +1167,7 @@ try:
     check("the recording in progress is offered", "With the recording in progress, 0:0" in js("return document.querySelector('dialog')?.textContent ?? ''"), True)
     js("[...document.querySelectorAll('dialog button')].find(b=>b.textContent==='Recover').click()")
     time.sleep(1.5)
-    clips = [c for c in song()["song"]["clips"] if c["start"] == 20 * 3840]
+    clips = [c for c in song()["song"]["clips"] if c["start"] == 20 * 3840 and c.get("audio")]
     check("it is back where it was recorded", [len(clips), invoke("view")["path"], invoke("view")["dirty"]], [1, beat, True])
     sound = clips[0]["audio"]
     check("at most the last moments are missing", 4.5 < sound["seconds"] < 7.5, True)
@@ -1366,7 +1432,7 @@ try:
     guide = lambda: js("return document.querySelector('.guide .page')?.innerText ?? ''")
     press(chr(0xE031))
     time.sleep(0.4)
-    check("F1 opens the guide", "Make a loop" in guide(), True)
+    check("F1 opens the guide", "Make a boom bap beat" in guide(), True)
     check("nothing is covered or cut off", js("const r=(s)=>document.querySelector(s).getBoundingClientRect(),g=r('.guide'),p=document.querySelector('.guide .page');const s=document.querySelector('.grid canvas');return [r('.grid canvas').left+16*s.dataset.pad+3*s.dataset.gap<=g.left+1,r('main').right<=g.left+1,r('.mixer').right<=g.left+1,g.right<=innerWidth,p.scrollWidth<=p.clientWidth,document.documentElement.scrollWidth<=innerWidth]"), [True] * 6)
     if len(sys.argv) > 26:
         Path(sys.argv[26]).write_bytes(base64.b64decode(call("GET", f"/session/{session}/screenshot")))
