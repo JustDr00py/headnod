@@ -20,7 +20,7 @@ export const GUIDE: Chapter[] = [
       { title: 'Turn it into a song', lines: [
         'Go to **Song** and click on a lane to place the pattern. Place it several times, or drag its right edge to repeat it.',
         'Make a second pattern with the plus next to the pattern names, and alternate them.',
-        'Save with [[Ctrl S]]. To share your song, choose **Export song as WAV…** in the project menu at the top left.',
+        'Save with [[Ctrl S]]. To share your song, choose **Export song…** in the project menu at the top left.',
       ] },
       { title: 'See a finished one', lines: ['Choose **Open the demo** in the project menu to look inside a complete beat.'] },
     ],
@@ -236,8 +236,10 @@ export const GUIDE: Chapter[] = [
         'Every save keeps a version. Open **Versions…** in the project menu to go back to one, or to name one so that it always stays.',
       ] },
       { title: 'Export', lines: [
-        '**Export song as WAV…** makes one file. If the song is empty, you get the current pattern four times.',
-        '**Export each track as WAV…** makes one file for each track, for mixing somewhere else.',
+        '**Export song…** makes one WAV, FLAC or MP3 file. If the song is empty, you get the current pattern four times.',
+        '**Loudness** brings the song to how loud it should sound over its whole length, which LUFS measure. **Streaming** suits Spotify and YouTube. The message afterwards tells you how loud it was before.',
+        'This is more than normalizing, which only looks at the single highest peak.',
+        '**Export each track…** makes one file for each track, for mixing somewhere else.',
         'If Headnod says that the loudest parts were cut off, turn down **Master** or add a **Limiter** to it.',
       ] },
     ],

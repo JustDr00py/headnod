@@ -2,6 +2,7 @@
 //! `plugins/<sha256>.state`.
 mod audio;
 mod demo;
+mod encode;
 mod safety;
 mod sfz;
 mod soundfont;
@@ -10,6 +11,7 @@ pub use audio::{FORMATS, read_audio};
 pub use sfz::read_instrument;
 pub use soundfont::{Program, programs};
 pub use demo::{BUILT_IN, built_in, demo, starter};
+pub use encode::{export_flac, export_mp3};
 pub use safety::{Recording, Recovery, Unsaved, Version, add_version, load_version, versions};
 
 use dsp::instrument::Instrument;
@@ -35,6 +37,8 @@ pub enum Error {
     Decode(String),
     #[error("could not load the instrument: {0}")]
     Instrument(String),
+    #[error("this file could not be made ({0})")]
+    Encode(String),
     #[error("this project was made by a newer version (format {0})")]
     TooNew(u32),
     #[error("project.json contains an invalid sample reference")]
@@ -173,16 +177,19 @@ pub fn write_wav(path: &Path, sample: &Sample) -> Result<(), Error> {
     write_atomic(path, |f| Ok(f.write_all(bytes.get_ref())?))
 }
 
+fn to_24_bit(x: f32) -> i32 {
+    (x.clamp(-1.0, 1.0) * 8_388_607.0).round() as i32
+}
+
 /// Writes a 24-bit WAV, which every music program can read. Levels past full scale are cut off.
 pub fn export_wav(path: &Path, sample: &Sample) -> Result<(), Error> {
-    const FULL: f32 = 8_388_607.0;
     let spec = hound::WavSpec {
         channels: 2, sample_rate: sample.rate, bits_per_sample: 24, sample_format: hound::SampleFormat::Int,
     };
     let mut bytes = std::io::Cursor::new(vec![]);
     let mut wav = hound::WavWriter::new(&mut bytes, spec)?;
     for x in sample.frames.as_flattened() {
-        wav.write_sample((x.clamp(-1.0, 1.0) * FULL).round() as i32)?;
+        wav.write_sample(to_24_bit(*x))?;
     }
     wav.finalize()?;
     write_atomic(path, |f| Ok(f.write_all(bytes.get_ref())?))

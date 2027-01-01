@@ -474,3 +474,54 @@ fn the_original_of_a_changed_sound_is_kept() {
     assert_eq!((opened, missing.len()), (p, 0));
     assert!(read.get(&original.hash).is_some() && read.get(&changed.hash).is_some());
 }
+
+#[test]
+fn compressed_files_hold_the_song() {
+    let dir = tempfile::tempdir().unwrap();
+    let frames = (0..96_000).map(|i| { let t = i as f32 / 48_000.0 * std::f32::consts::TAU; [0.6 * (t * 220.0).sin(), 0.4 * (t * 331.0).sin()] }).collect();
+    let song = dsp::Sample { rate: 48_000, frames };
+    let (wav, flac, mp3) = (dir.path().join("a.wav"), dir.path().join("a.flac"), dir.path().join("a.mp3"));
+    export_wav(&wav, &song).unwrap();
+    export_flac(&flac, &song).unwrap();
+    export_mp3(&mp3, &song).unwrap();
+    let (a, b) = (read_audio(&wav).unwrap(), read_audio(&flac).unwrap());
+    assert_eq!((a.rate, a.frames.len()), (b.rate, b.frames.len()));
+    assert!(a.frames.iter().zip(&b.frames).all(|(a, b)| (a[0] - b[0]).abs().max((a[1] - b[1]).abs()) < 1e-6), "FLAC loses nothing");
+    let size = |p: &Path| std::fs::metadata(p).unwrap().len();
+    assert!(size(&flac) < size(&wav) * 3 / 4);
+    // Two seconds of 320 kbit/s.
+    assert!((70_000..95_000).contains(&size(&mp3)), "{}", size(&mp3));
+    let c = read_audio(&mp3).unwrap();
+    assert!((96_000..100_000).contains(&c.frames.len()), "{}", c.frames.len());
+    // MP3 starts a little late. Where it fits best, it sounds the same.
+    let apart = |late: usize| (20_000..40_000).map(|i| (c.frames[i + late][0] - song.frames[i][0]).powi(2)).sum::<f32>() / 20_000.0;
+    let best = (0..2400).map(apart).fold(f32::MAX, f32::min);
+    assert!(best.sqrt() < 0.01, "{}", best.sqrt());
+}
+
+#[test]
+fn loud_noise_does_not_blow_up_a_flac() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut seed = 1u32;
+    let mut noise = || { seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5; seed as f32 / u32::MAX as f32 * 2.0 - 1.0 };
+    // From full level to silence, with a last block that is short.
+    let frames = (0..50_001).map(|i| { let level = (1.0 - i as f32 / 45_000.0).max(0.0).powi(3); [noise() * level, noise() * level] }).collect();
+    let song = dsp::Sample { rate: 48_000, frames };
+    let (wav, flac) = (dir.path().join("a.wav"), dir.path().join("a.flac"));
+    export_wav(&wav, &song).unwrap();
+    export_flac(&flac, &song).unwrap();
+    assert!(std::fs::metadata(&flac).unwrap().len() < std::fs::metadata(&wav).unwrap().len());
+    assert!(read_audio(&wav).unwrap() == read_audio(&flac).unwrap(), "FLAC loses nothing");
+}
+
+#[test]
+fn levels_past_the_limit_are_cut_in_every_format() {
+    let dir = tempfile::tempdir().unwrap();
+    let loud = dsp::Sample { rate: 48_000, frames: vec![[3.0, -3.0]; 9000] };
+    for (name, write) in [("a.wav", export_wav as fn(&Path, &dsp::Sample) -> Result<(), Error>), ("a.flac", export_flac), ("a.mp3", export_mp3)] {
+        write(&dir.path().join(name), &loud).unwrap();
+        let read = read_audio(&dir.path().join(name)).unwrap();
+        let peak = read.frames[4000..5000].iter().fold(0.0f32, |m, f| m.max(f[0]));
+        assert!((0.0..1.2).contains(&peak), "{name}: {peak}");
+    }
+}

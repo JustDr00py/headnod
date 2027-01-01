@@ -14,6 +14,7 @@ import { LayerPanel } from './LayerPanel'
 import { computerKeys, setTyping } from './keys'
 import { Chop } from './Chop'
 import { EditSound } from './EditSound'
+import { ExportSong } from './ExportSong'
 import { StepTools } from './StepTools'
 import { Mixer } from './Mixer'
 import { NameField } from './NameField'
@@ -50,16 +51,6 @@ useStore.subscribe(({ view }, { view: before }) => {
 const songBar = () => Math.floor(songPosition / BAR) * BAR
 const toggle = () => (playing ? update('stop') : call('play'))
 const create = (demo: boolean) => update('new_project', { demo })
-interface Report { path: string; outside: string[]; files: number; seconds: number; peak: number }
-async function exportAudio(stems: boolean) {
-  useStore.setState({ info: 'Exporting… You can keep working.' })
-  const r = await call<Report | null>('export', { stems })
-  if (!r) return useStore.setState({ info: null })
-  const time = `${Math.floor(r.seconds / 60)}:${String(Math.floor(r.seconds % 60)).padStart(2, '0')}`
-  const loud = r.peak > 1 ? ' The loudest parts were cut off. Add a limiter to Master, or turn it down, and export again.' : ''
-  const without = r.outside.length ? ` Without ${r.outside.join(', ')}, which plays outside of Headnod. Record it into the song to include it.` : ''
-  useStore.setState({ info: `Exported ${stems ? `${r.files} tracks` : time} to ${r.path}. Peak ${(20 * Math.log10(r.peak)).toFixed(1)} dB.${loud}${without}` })
-}
 const save = (saveAs: boolean) => update('save_project', { saveAs })
 
 /** Shows a bar of the song. */
@@ -155,7 +146,7 @@ function Transport({ view }: { view: View }) {
 export function App() {
   const { view, error, typing, panels, automate, info, effects, library, eq, plugin, chopping, editing } = useStore()
   const [notes, setNotes] = useState(false)
-  const [dialog, setDialog] = useState<'recover' | 'versions' | 'sound' | 'midi' | null>(null)
+  const [dialog, setDialog] = useState<'recover' | 'versions' | 'sound' | 'midi' | 'export' | 'exportTracks' | null>(null)
   const [unsaved, setUnsaved] = useState<Unsaved[]>([])
   const [palette, setPalette] = useState<Action[] | null>(null)
   const openPalette = useRef(() => {})
@@ -267,8 +258,8 @@ export function App() {
     { name: 'Save as…', keys: 'Ctrl Shift S', run: () => save(true) },
     { name: 'Versions…', run: () => setDialog('versions') },
     ...(unsaved.length ? [{ name: 'Recover unsaved work…', run: () => setDialog('recover') }] : []),
-    { name: 'Export song as WAV…', run: () => exportAudio(false) },
-    { name: 'Export each track as WAV…', run: () => exportAudio(true) },
+    { name: 'Export song…', run: () => setDialog('export') },
+    { name: 'Export each track…', run: () => setDialog('exportTracks') },
     { name: 'Sound Library…', run: () => useStore.setState({ library: true }) },
     { name: 'Sound settings…', run: () => setDialog('sound') },
     { name: 'MIDI devices…', run: () => setDialog('midi') },
@@ -352,6 +343,7 @@ export function App() {
       </div>}
       {dialog === 'recover' && unsaved.length > 0 && <Recover unsaved={unsaved} onClose={() => setDialog(null)} />}
       {dialog === 'versions' && <Versions view={view} onClose={() => setDialog(null)} />}
+      {(dialog === 'export' || dialog === 'exportTracks') && <ExportSong stems={dialog === 'exportTracks'} onClose={() => setDialog(null)} />}
       {dialog === 'midi' && <MidiDevices onClose={() => setDialog(null)} />}
       {dialog === 'sound' && <SoundSettings view={view} toggle={toggle} onClose={() => setDialog(null)} />}
       {editing && <EditSound {...editing} tempo={project.tempo} />}

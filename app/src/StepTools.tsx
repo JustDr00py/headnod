@@ -3,7 +3,7 @@ import { channelColor } from './theme'
 import { Knob } from './ui'
 
 const TOOLS: { tool: Tool; label: string; hint: string }[] = [
-  { tool: 'steps', label: 'Steps', hint: 'Click or drag to paint steps · right-drag or Shift-drag up and down to set how hard one hits' },
+  { tool: 'steps', label: 'Steps', hint: 'Click or drag to paint steps · Shift-drag up or down for how hard one hits' },
   { tool: 'volume', label: 'Volume', hint: 'Drag up or down on a step to set how hard it hits' },
   { tool: 'timing', label: 'Timing', hint: 'Drag a step left for early or right for late · double-click to put it back' },
   { tool: 'rolls', label: 'Rolls', hint: 'Click a step to hit it 2, 3, 4, 6 or 8 times · right-click to go back' },

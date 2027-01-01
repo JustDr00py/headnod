@@ -1,10 +1,10 @@
-//! Writes the finished song, or each track on its own, as WAV files.
+//! Writes the finished song, or each track on its own, as WAV, FLAC or MP3 files.
 use dsp::Sample;
 use engine::{Plan, Rack, Scene, cores, render_offline_with};
 use model::{Id, Project};
 use plugins::Catalogue;
 use project::Bank;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
@@ -12,6 +12,43 @@ use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 const RATE: u32 = 48_000;
 /// A track quieter than this, about -80 dB, is left out of the stems.
 const SILENCE: f32 = 1e-4;
+
+#[derive(Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Format {
+    Wav,
+    Flac,
+    Mp3,
+}
+
+impl Format {
+    pub fn ending(self) -> &'static str {
+        match self {
+            Format::Wav => "wav",
+            Format::Flac => "flac",
+            Format::Mp3 => "mp3",
+        }
+    }
+
+    fn write(self, path: &Path, audio: &Sample) -> Result<(), String> {
+        let write = match self {
+            Format::Wav => project::export_wav,
+            Format::Flac => project::export_flac,
+            Format::Mp3 => project::export_mp3,
+        };
+        write(path, audio).map_err(|e| e.to_string())
+    }
+}
+
+/// What the user chose.
+#[derive(Clone, Copy, Deserialize)]
+pub struct Choice {
+    pub format: Format,
+    /// LUFS to bring the song to, or `None` to leave it as it is mixed.
+    pub loudness: Option<f64>,
+    /// Whether peaks may be turned down to get there.
+    pub soften: bool,
+}
 
 /// A copy of everything an export needs, so editing can go on while it runs.
 pub struct Job {
@@ -30,6 +67,10 @@ pub struct Report {
     outside: Vec<String>,
     /// Highest level, where 1 is the most a file can hold.
     peak: f32,
+    /// How loud the song is, in LUFS. Nothing for stems, or if it is too short to tell.
+    loudness: Option<f64>,
+    /// The same before it was matched, and the most dB that a peak was turned down by.
+    matched: Option<(f64, f32)>,
 }
 
 impl Job {
@@ -49,8 +90,11 @@ impl Job {
         Ok((Sample { rate: RATE, frames }, peak))
     }
 
-    pub fn song(&self, path: &Path) -> Result<Report, String> {
-        let (audio, peak) = self.render(&self.project, cores() / 2)?;
+    pub fn song(&self, path: &Path, choice: &Choice) -> Result<Report, String> {
+        if choice.loudness.is_some_and(|l| !(-40.0..=-5.0).contains(&l)) {
+            return Err("That loudness is out of range.".into());
+        }
+        let (mut audio, mut peak) = self.render(&self.project, cores() / 2)?;
         let outside = self.outside();
         if peak < SILENCE && !outside.is_empty() {
             return Err(format!("Nothing was exported, because {} plays outside of Headnod. Record it into the song first.", outside.join(", ")));
@@ -58,8 +102,16 @@ impl Job {
         if peak < SILENCE {
             return Err("Nothing was exported, because the song is silent.".into());
         }
-        project::export_wav(path, &audio).map_err(|e| e.to_string())?;
-        Ok(Report { path: path.into(), files: 1, seconds: audio.frames.len() as f64 / RATE as f64, outside, peak })
+        let mut now = dsp::loud::measure(&audio);
+        let mut matched = None;
+        if let Some(target) = choice.loudness.filter(|_| now.lufs.is_finite()) {
+            let m = dsp::loud::match_to(&mut audio, target, choice.soften);
+            matched = Some((now.lufs, m.softened));
+            (now, peak) = (m.now, m.now.peak);
+        }
+        choice.format.write(path, &audio)?;
+        let loudness = Some(now.lufs).filter(|l| l.is_finite());
+        Ok(Report { path: path.into(), files: 1, seconds: audio.frames.len() as f64 / RATE as f64, outside, peak, loudness, matched })
     }
 
     /// Unmuted rows with notes that play synthesizers outside.
@@ -71,7 +123,10 @@ impl Job {
     /// One file per track that makes a sound, all starting together. Shared effects get files of
     /// their own, so the files add up to the mix. Master effects are left out, because they act on
     /// the whole mix.
-    pub fn stems(&self, folder: &Path) -> Result<Report, String> {
+    pub fn stems(&self, folder: &Path, format: Format) -> Result<Report, String> {
+        if format == Format::Mp3 {
+            return Err("Stems cannot be MP3, because that would shift them slightly.".into());
+        }
         std::fs::create_dir(folder).map_err(|e| format!("Could not create the folder: {e}"))?;
         let tracks = &self.project.mixer.tracks;
         let next = AtomicUsize::new(0);
@@ -90,8 +145,8 @@ impl Job {
                 }
                 let (audio, peak) = self.render(&p, 0)?;
                 if peak >= SILENCE {
-                    let name = format!("{:02} {}.wav", i + 1, file_name(&track.name));
-                    project::export_wav(&folder.join(name), &audio).map_err(|e| e.to_string())?;
+                    let name = format!("{:02} {}.{}", i + 1, file_name(&track.name), format.ending());
+                    format.write(&folder.join(name), &audio)?;
                     done.push((audio.frames.len() as f64 / RATE as f64, peak));
                 }
             }
@@ -104,7 +159,7 @@ impl Job {
             threads.into_iter().map(|t| t.join().map_err(|_| "The export stopped unexpectedly.".to_string())?).collect::<Result<Vec<_>, _>>()
         })?.concat();
         let most = |f: fn(&(f64, f32)) -> f64| done.iter().map(f).fold(0.0, f64::max);
-        Ok(Report { path: folder.into(), files: done.len(), seconds: most(|d| d.0), outside: self.outside(), peak: most(|d| d.1 as f64) as f32 })
+        Ok(Report { path: folder.into(), files: done.len(), seconds: most(|d| d.0), outside: self.outside(), peak: most(|d| d.1 as f64) as f32, loudness: None, matched: None })
     }
 }
 
@@ -135,9 +190,9 @@ mod tests {
         let track = Some(job.project.mixer.tracks[0].id);
         job.project.apply(&Command::AddEffect { track, kind: EffectKind::Drive }).unwrap();
         let dir = std::env::temp_dir().join(format!("stems-{}", std::process::id()));
-        let report = job.stems(&dir).unwrap();
+        let report = job.stems(&dir, Format::Flac).unwrap();
         let (song, _) = job.render(&job.project, 0).unwrap();
-        let stems: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|f| project::read_wav(&f.unwrap().path()).unwrap()).collect();
+        let stems: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|f| project::read_audio(&f.unwrap().path()).unwrap()).collect();
         std::fs::remove_dir_all(&dir).unwrap();
         // The demo uses eight of its ten sounds, and one shared effect.
         assert_eq!((report.files, stems.len()), (9, 9));
@@ -146,6 +201,24 @@ mod tests {
             (sum - song.frames[i][0]).abs()
         }).fold(0.0, f32::max);
         assert!(worst < 1e-4, "{worst}");
+    }
+
+    #[test]
+    fn a_song_is_brought_to_a_loudness_in_any_format() {
+        let mut job = job();
+        job.project.song.clips.clear();
+        let dir = std::env::temp_dir().join(format!("loud-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        for (format, loudness) in [(Format::Wav, None), (Format::Flac, Some(-14.0)), (Format::Mp3, Some(-9.0))] {
+            let path = dir.join(format!("song.{}", format.ending()));
+            let report = job.song(&path, &Choice { format, loudness, soften: true }).unwrap();
+            let heard = dsp::loud::measure(&project::read_audio(&path).unwrap());
+            assert!((heard.lufs - report.loudness.unwrap()).abs() < 0.3, "{heard:?}");
+            assert!(loudness.is_none_or(|l| (heard.lufs - l).abs() < 0.4 && heard.peak < 1.0), "{heard:?} for {loudness:?}");
+            assert_eq!(report.matched.is_some(), loudness.is_some());
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(job.song(&dir, &Choice { format: Format::Wav, loudness: Some(0.0), soften: true }).is_err());
     }
 
     #[test]

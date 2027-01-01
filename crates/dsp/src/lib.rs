@@ -2,6 +2,7 @@
 mod effects;
 pub mod chop;
 pub mod edit;
+pub mod loud;
 pub mod eq;
 pub mod instrument;
 pub mod kit;

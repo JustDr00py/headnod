@@ -938,34 +938,35 @@ fn restart_plugin(s: Shared, owner: Id) -> Reply<View> {
 
 /// Asks where to save, then renders. Returns nothing if the user cancels.
 #[tauri::command]
-async fn export(app: AppHandle, s: Shared<'_>, stems: bool) -> Reply<Option<export::Report>> {
+async fn export(app: AppHandle, s: Shared<'_>, stems: bool, choice: export::Choice) -> Reply<Option<export::Report>> {
     take_changes(&app, true);
     let job = lock(&s).export();
     let name = export::file_name(&job.project.name);
     let dialog = app.dialog().file();
-    let choice = if stems {
+    let ending = choice.format.ending();
+    let picked = if stems {
         dialog.set_title("Export stems as a new folder").set_file_name(format!("{name} stems")).blocking_save_file()
     } else {
-        dialog.set_title("Export song").add_filter("WAV audio", &["wav"]).set_file_name(format!("{name}.wav")).blocking_save_file()
+        dialog.set_title("Export song").add_filter(format!("{} audio", ending.to_uppercase()), &[ending]).set_file_name(format!("{name}.{ending}")).blocking_save_file()
     };
-    let Some(path) = choice else { return Ok(None) };
-    export_to(&job, path.into_path().map_err(text)?, stems).map(Some)
+    let Some(path) = picked else { return Ok(None) };
+    export_to(&job, path.into_path().map_err(text)?, stems, &choice).map(Some)
 }
 
-fn export_to(job: &export::Job, path: PathBuf, stems: bool) -> Reply<export::Report> {
+fn export_to(job: &export::Job, path: PathBuf, stems: bool, choice: &export::Choice) -> Reply<export::Report> {
     if stems {
         if path.exists() {
             return Err("Something with that name already exists. Choose a new name.".into());
         }
-        return job.stems(&path);
+        return job.stems(&path, choice.format);
     }
-    let named = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("wav"));
+    let named = path.extension().is_some_and(|e| e.eq_ignore_ascii_case(choice.format.ending()));
     if named {
-        return job.song(&path);
+        return job.song(&path, choice);
     }
     // The dialog only asked about replacing the name as it was typed.
-    let path = PathBuf::from(format!("{}.wav", path.display()));
-    if path.exists() { Err("A file with that name already exists. Choose a new name.".into()) } else { job.song(&path) }
+    let path = PathBuf::from(format!("{}.{}", path.display(), choice.format.ending()));
+    if path.exists() { Err("A file with that name already exists. Choose a new name.".into()) } else { job.song(&path, choice) }
 }
 
 /// Asks before losing unsaved work. True means it is fine to continue.

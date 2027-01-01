@@ -1,6 +1,6 @@
 """Drives the real app through WebKitWebDriver: painting, velocity, undo, playback, patterns, crash recovery.
 
-Usage: python3 -I app/e2e/smoke.py [steps.png] [roll.png] [synth.png] [song.png] [audio.png] [effects.png] [recover.png] [versions.png] [palette.png] [shared.png] [record.png] [takes.png] [hear.png] [sound.png] [drop.png] [layer.png] [layers.png] [instrument.png] [library.png] [shelf.png] [kit.png] [eq.png] [punch.png] [part.png] [font.png] [guide.png] [plugins.png] [yours.png] [pads.png] [chop.png] [external.png] [knob.png] [moves.png] [devices.png] [edit.png] [feel.png]
+Usage: python3 -I app/e2e/smoke.py [steps.png] [roll.png] [synth.png] [song.png] [audio.png] [effects.png] [recover.png] [versions.png] [palette.png] [shared.png] [record.png] [takes.png] [hear.png] [sound.png] [drop.png] [layer.png] [layers.png] [instrument.png] [library.png] [shelf.png] [kit.png] [eq.png] [punch.png] [part.png] [font.png] [guide.png] [plugins.png] [yours.png] [pads.png] [chop.png] [external.png] [knob.png] [moves.png] [devices.png] [edit.png] [feel.png] [export.png]
 (build the app first, the cli package for its demo project, and the example test_plugin of the plugins package; plays silently)
 """
 import threading
@@ -11,6 +11,11 @@ ROOT = Path(__file__).resolve().parents[2]
 PORT = 4455
 # Set HEADNOD_BIN to test a packaged copy.
 BINARY = os.environ.get("HEADNOD_BIN", str(ROOT / "target/release/headnod"))
+# Set HEADNOD_SIZE, such as 954x1152, for a window of that size where nothing else decides it. Running on a
+# screen of its own keeps the user's mouse out of the test and the test out of the user's way:
+# dbus-run-session -- mutter --headless --wayland --virtual-monitor 1920x1200 --wayland-display=test
+# It prints which DISPLAY it uses, which the windows of plugins need.
+SIZE = os.environ.get("HEADNOD_SIZE")
 data = tempfile.mkdtemp(prefix="smoke-data-")
 # All sound goes to a temporary virtual device, which the recording test also listens to. Neither the
 # speakers nor the microphone are used.
@@ -50,9 +55,21 @@ def start(*args):
     global session
     session = call("POST", "/session", {"capabilities": {"alwaysMatch": {"webkitgtk:browserOptions": {"binary": BINARY, "args": list(args)}}}})["sessionId"]
     time.sleep(2)
+    if SIZE:
+        call("POST", f"/session/{session}/window/rect", dict(zip(("width", "height"), map(int, SIZE.split("x")))))
+        time.sleep(0.5)
+        # A window that starts out wide opens the sound browser, which a narrow one leaves closed.
+        if not start.sized:
+            js("if (document.querySelector('.browser')) [...document.querySelectorAll('.status button')].find((b)=>b.textContent.includes('Sounds')).click()")
+            time.sleep(0.3)
+        start.sized = True
+        print("window", js("return [innerWidth,innerHeight,!!document.querySelector('.browser')]"), flush=True)
     got = invoke("view")
     if got["sound"]["output"] != f"pipewire:{sink}" or got["audioError"]:
         raise RuntimeError(f"the app is not using the test's output: {got['sound']} {got['audioError']}")
+
+
+start.sized = False
 
 
 def crash():
@@ -165,6 +182,24 @@ try:
     check("Shift-drag down lowers velocity", notes(0), {0: 0.4})
     drag([(0, 0)])
     check("clicking a lit pad clears it", notes(0), {})
+
+    # How to export. Saving is not tried, because that opens a window of the system.
+    js("document.querySelector('.menu button[aria-haspopup=menu]').click()")
+    time.sleep(0.3)
+    click("Export song…")
+    formats = lambda: js("return [...document.querySelectorAll('.export input[type=radio]')].map((r)=>r.parentElement.querySelector('b').textContent)")
+    check("a song can be WAV, FLAC or MP3", formats(), ["WAV", "FLAC", "MP3"])
+    js("const s=document.querySelector('.export select');s.value='-14';s.dispatchEvent(new Event('change',{bubbles:true}))")
+    time.sleep(0.3)
+    check("matching its loudness offers to soften peaks", js("return document.querySelector('.export input[type=checkbox]')?.checked"), True)
+    if len(sys.argv) > 37:
+        Path(sys.argv[37]).write_bytes(base64.b64decode(call("GET", f"/session/{session}/screenshot")))
+    click("Cancel")
+    js("document.querySelector('.menu button[aria-haspopup=menu]').click()")
+    time.sleep(0.3)
+    click("Export each track…")
+    check("tracks cannot be MP3, and keep their loudness", [formats(), js("return !!document.querySelector('.export select')")], [["WAV", "FLAC"], False])
+    click("Cancel")
 
     # How single hits are played. Row 1 has steps 4 to 7.
     plain = invoke("view")["project"]

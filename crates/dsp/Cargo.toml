@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+ebur128 = "0.1.11"
 model.workspace = true
 signalsmith-stretch-rust = "0.1.1"
 

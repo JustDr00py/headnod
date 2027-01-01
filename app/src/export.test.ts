@@ -1,0 +1,18 @@
+import { expect, test } from 'vitest'
+import { type Choice, loudnessText, type Report, reportText } from './export'
+
+const report: Report = { path: '/a.wav', outside: [], files: 1, seconds: 83, peak: 0.5, loudness: -17.24, matched: null }
+const choice: Choice = { format: 'wav', loudness: null, soften: true }
+
+test('a report says how loud the song is', () => {
+  expect(reportText(report, false, choice)).toBe('Exported 1:23 to /a.wav. Loudness −17.2 LUFS. Peak −6.0 dB.')
+  expect(reportText({ ...report, files: 4, loudness: null }, true, choice)).toBe('Exported 4 tracks to /a.wav. Peak −6.0 dB.')
+  expect(reportText({ ...report, peak: 1.5 }, false, choice)).toContain('cut off')
+})
+
+test('and what was done to match it', () => {
+  const matched = { ...report, loudness: -14, peak: 0.891, matched: [-17.24, 2.5] as [number, number] }
+  expect(reportText(matched, false, { ...choice, loudness: -14 })).toBe('Exported 1:23 to /a.wav. Loudness −14 LUFS, was −17.2 LUFS. Peak −1.0 dB. The highest peaks were softened by 2.5 dB.')
+  expect(reportText({ ...matched, loudness: -15.2, matched: [-17.24, 0] }, false, { ...choice, loudness: -14 })).toContain('no room')
+  expect(loudnessText(-9)).toBe('−9 LUFS')
+})
