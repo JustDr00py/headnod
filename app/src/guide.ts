@@ -1,5 +1,5 @@
 /** The user guide. In its text, **words** are names on the screen and [[keys]] are keys to press. */
-export type Place = 'Beat' | 'Notes' | 'Song' | 'mixer' | 'browser' | 'library' | 'sound' | 'versions'
+export type Place = 'Beat' | 'Notes' | 'Song' | 'mixer' | 'browser' | 'library' | 'sound' | 'midi' | 'versions'
 export interface Section { title: string; lines: string[] }
 export interface Chapter { id: string; title: string; /** A button that opens what the chapter is about. */ go?: { place: Place; label: string }; sections: Section[] }
 
@@ -43,6 +43,11 @@ export const GUIDE: Chapter[] = [
         'The keys [[1]] to [[4]] and the three rows of letters below them play the pads too. While **Keyboard** is on, they play notes instead.',
         'A MIDI pad controller works when you plug it in. If its pads play the wrong rows, press **Set up a controller** and hit each pad once.',
         'Press the red button to record what you play into the pattern.',
+      ] },
+      { title: 'MIDI devices', lines: [
+        'Keyboards, pads, knobs and synths work as soon as they are plugged in. Press **MIDI** at the bottom right to see them all, with what you last did on each.',
+        'Turn off **Use its keys and knobs** for one that should not play along.',
+        'With **Follows the tempo**, a drum machine, sequencer or arpeggiator starts, stops and keeps time with Headnod. Set it to external clock or MIDI sync. Not every device can do this.',
       ] },
       { title: 'Play your own synth', lines: [
         'Connect a synth by USB and switch it on. A button with its name appears below the sounds. Click it to add a row that plays the synth.',

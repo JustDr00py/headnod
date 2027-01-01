@@ -11,6 +11,9 @@ const CLOSE: f32 = 0.004;
 /// More points than this are never needed, and a project holds 10,000 for each clip.
 const MOST: usize = 5_000;
 
+/// Points that are thinned out together.
+const SECTION: usize = 256;
+
 /// One control, during one pass over the song.
 struct Move {
     target: Target,
@@ -114,7 +117,9 @@ impl Move {
 /// Leaves out points that are close to the line between others.
 fn thin(path: &[(u32, f32)], close: f32) -> Vec<(u32, f32)> {
     let mut keep = vec![false; path.len()];
-    let mut parts = vec![(0, path.len() - 1)];
+    // In short sections, because a long and busy path as a whole would take seconds.
+    let end = path.len() - 1;
+    let mut parts: Vec<_> = (0..=end).step_by(SECTION).map(|a| (a, (a + SECTION).min(end))).collect();
     while let Some((a, b)) = parts.pop() {
         (keep[a], keep[b]) = (true, true);
         let (from, to) = (path[a], path[b]);
@@ -195,8 +200,10 @@ mod tests {
 
     #[test]
     fn a_long_and_busy_one_still_fits() {
+        let start = std::time::Instant::now();
         let m = recorded((0..60_000).map(|i| (i as f64 * 20.0, if i % 2 == 0 { 0.0 } else { 1.0 })), 0.0);
         assert!(m.automation.points.len() <= MOST);
+        assert!(start.elapsed().as_secs() < 2, "it took {:?}", start.elapsed());
         let mut p = Project::default();
         p.apply(&Command::AddMoves { moves: vec![m, recorded([(3.0, 0.5), (3.0, 0.6), (2.0, 0.7)], 0.0)] }).unwrap();
     }

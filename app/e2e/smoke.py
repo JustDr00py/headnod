@@ -1,6 +1,6 @@
 """Drives the real app through WebKitWebDriver: painting, velocity, undo, playback, patterns, crash recovery.
 
-Usage: python3 -I app/e2e/smoke.py [steps.png] [roll.png] [synth.png] [song.png] [audio.png] [effects.png] [recover.png] [versions.png] [palette.png] [shared.png] [record.png] [takes.png] [hear.png] [sound.png] [drop.png] [layer.png] [layers.png] [instrument.png] [library.png] [shelf.png] [kit.png] [eq.png] [punch.png] [part.png] [font.png] [guide.png] [plugins.png] [yours.png] [pads.png] [chop.png] [external.png] [knob.png] [moves.png]
+Usage: python3 -I app/e2e/smoke.py [steps.png] [roll.png] [synth.png] [song.png] [audio.png] [effects.png] [recover.png] [versions.png] [palette.png] [shared.png] [record.png] [takes.png] [hear.png] [sound.png] [drop.png] [layer.png] [layers.png] [instrument.png] [library.png] [shelf.png] [kit.png] [eq.png] [punch.png] [part.png] [font.png] [guide.png] [plugins.png] [yours.png] [pads.png] [chop.png] [external.png] [knob.png] [moves.png] [devices.png]
 (build the app first, the cli package for its demo project, and the example test_plugin of the plugins package; plays silently)
 """
 import threading
@@ -390,6 +390,37 @@ try:
             click("Unlink the MIDI knob")
             time.sleep(0.3)
             check("it can be unlinked", [invoke("view")["project"].get("knobs", []), js(f"return !!{FADER}.querySelector('i.linked')")], [[], False])
+            # The devices window.
+            click("MIDI: Test pads, Test synth")
+            time.sleep(0.4)
+            listed = lambda: js("return [...document.querySelectorAll('.devices li')].map((l)=>[l.querySelector('b').textContent,l.querySelector('.last').textContent,l.querySelectorAll('input').length])")
+            check("all devices are listed", [[n, c] for n, _, c in listed()], [["Test pads", 1], ["Test synth", 2]])
+            send_pads(178, 21, 90)
+            time.sleep(0.4)
+            check("with what was done on them", listed()[0][1], "Knob 21 at 90 on channel 3")
+            tick = lambda n: (js("document.querySelectorAll('.devices input')[arguments[0]].click()", n), time.sleep(0.4))
+            tick(0)
+            check("one can be ignored", [m[0] for m in what_it_gets(lambda: (send_pads(0, 80, 100), send_pads(0, 80, 0)))], [])
+            check("which still shows what it does", listed()[0][1], "G♯5 on channel 1")
+            tick(0)
+            check("and used again", [m[0] for m in what_it_gets(lambda: (send_pads(0, 80, 100), send_pads(0, 80, 0)))], [146, 130])
+            tick(2)
+            if len(sys.argv) > 34:
+                Path(sys.argv[34]).write_bytes(base64.b64decode(call("GET", f"/session/{session}/screenshot")))
+            click("Done")
+            time.sleep(2.2)
+            got.clear()
+            invoke("play")
+            time.sleep(4)
+            invoke("stop")
+            time.sleep(0.4)
+            said = [m[0] for _, m in got if m[0] >= 248]
+            pulses = [t for t, m in got if m == [248]]
+            length = 60 / before_synth["tempo"] / 24
+            off = sorted(abs(t - pulses[24] - i * length) * 1000 for i, t in enumerate(pulses[24:]))
+            print(f"     {len(pulses)} pulses, {off[len(off) // 2]:.2f} ms off in the middle, {off[-1]:.2f} ms at worst")
+            check("a device can follow the tempo", [said[0], said[-1], set(said[1:-1]), off[-1] < 5], [250, 252, {248}, True])
+            invoke("set_midi_device", {"name": next(d["name"] for d in invoke("midi_devices") if d["clock"]), "on": True, "clock": False})
             # Movements are recorded into the song, whoever makes them.
             untouched, selected = invoke("view")["project"], invoke("view")["focus"]
             controls = lambda: {c["automation"]["target"]["type"]: c for c in invoke("view")["project"]["song"]["clips"] if "automation" in c}

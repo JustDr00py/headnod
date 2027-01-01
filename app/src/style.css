@@ -76,6 +76,13 @@ main { grid-row: 3; grid-column: main; min-width: 0; min-height: 0; display: fle
 .status button.on { background: var(--raised); color: var(--cream); }
 .status label { margin-left: 8px; }
 .status .help { margin-left: 8px; }
+.devices .about { flex: 1 1 100%; }
+.devices li { flex-wrap: wrap; justify-content: flex-start; gap: 8px 18px; }
+.devices li > button { margin-left: auto; }
+.devices .last { display: flex; align-items: center; gap: 7px; font-variant-numeric: tabular-nums; }
+.devices i { width: 8px; height: 8px; border-radius: 50%; background: var(--line); }
+.devices i.lit { animation: lit 0.5s; }
+@keyframes lit { from { background: var(--mint); } }
 .status .midi { margin-left: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* Heading */

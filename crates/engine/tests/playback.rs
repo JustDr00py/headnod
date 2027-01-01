@@ -1177,3 +1177,24 @@ fn the_song_can_move_the_wheels() {
     p.song.clips.clear();
     assert_eq!(play(&mut c, &p, &|_| (), 2), [Bend(0.0), Wheel(0.0)]);
 }
+
+#[test]
+fn what_follows_the_tempo_gets_even_pulses() {
+    use external::Act::*;
+    // At 120 BPM a pulse lasts 1000 frames, and this pattern a bar, 96 pulses.
+    let mut p = clicks(&[0]);
+    p.apply(&SetTempo { bpm: 120.0 }).unwrap();
+    let got = orders(&p, |c| { c.clock(true).unwrap(); c.play().unwrap() }, 300);
+    assert_eq!(got[..3], [(0, Start), (0, Clock), (1000, Clock)]);
+    // It plays on through the end of the pattern without a hitch.
+    assert_eq!(got.len(), 1 + 210);
+    assert!(got[1..].iter().enumerate().all(|(i, o)| (o.0 - i as i64 * 1000).abs() <= 1 && o.1 == Clock), "{got:?}");
+    // From elsewhere, it starts with the next step.
+    let got = orders(&p, |c| { c.clock(true).unwrap(); c.seek(250.0).unwrap(); c.play().unwrap() }, 30);
+    assert_eq!(got[0].1, Continue(2));
+    assert_eq!((got[1].1, (got[1].0 - (480 - 250) * 25).abs() <= 1), (Clock, true));
+    // Without anyone who follows, nothing is said.
+    assert_eq!(orders(&p, |c| c.play().unwrap(), 30), []);
+    let got = orders(&p, |c| { c.clock(true).unwrap(); c.play().unwrap() }, 1);
+    assert_eq!(got.len(), 2);
+}

@@ -24,6 +24,13 @@ pub enum Act {
     Bend(f32),
     /// From 0 to 1.
     Wheel(f32),
+    /// The song starts from its beginning, for everything that follows the tempo. The row does not matter for these.
+    Start,
+    /// The song starts elsewhere, by its number of steps.
+    Continue(u16),
+    Stop,
+    /// One of 24 in a beat.
+    Clock,
 }
 
 /// The audio thread's side.
@@ -64,6 +71,9 @@ struct Player {
     /// In the order of time, and of arrival.
     queue: BTreeMap<(i64, u64), Order>,
     count: u64,
+    /// Connections that follow the tempo, and whether they run.
+    clocks: HashSet<String>,
+    running: bool,
     /// The note that sounds on each key, and where.
     sounding: HashMap<(Id, u8), (u64, External)>,
 }
@@ -81,6 +91,10 @@ impl Player {
     fn play(&mut self, time: i64, send: &mut impl FnMut(&str, &[u8])) {
         while self.next().is_some_and(|at| at <= time) {
             let Some((_, Order { row, act, .. })) = self.queue.pop_first() else { return };
+            if let Act::Start | Act::Continue(_) | Act::Stop | Act::Clock = act {
+                self.tell(act, send);
+                continue;
+            }
             let Some(to) = self.rows.get(&row).cloned() else { continue };
             match act {
                 Act::On { note, pitch, velocity } => {
@@ -95,8 +109,36 @@ impl Player {
                     send(&to.port, &[0xE0 | to.channel, (value & 127) as u8, (value >> 7) as u8]);
                 }
                 Act::Wheel(amount) => send(&to.port, &[0xB0 | to.channel, 1, (amount.clamp(0.0, 1.0) * 127.0).round() as u8]),
+                Act::Start | Act::Continue(_) | Act::Stop | Act::Clock => {}
             }
         }
+    }
+
+    /// Tells everything that follows the tempo.
+    fn tell(&mut self, act: Act, send: &mut impl FnMut(&str, &[u8])) {
+        for port in &self.clocks {
+            match act {
+                Act::Start => send(port, &[0xFA]),
+                Act::Continue(steps) => {
+                    let steps = steps.min(16_383);
+                    send(port, &[0xF2, (steps & 127) as u8, (steps >> 7) as u8]);
+                    send(port, &[0xFB]);
+                }
+                Act::Stop => send(port, &[0xFC]),
+                _ => send(port, &[0xF8]),
+            }
+        }
+        match act {
+            Act::Start | Act::Continue(_) => self.running = true,
+            Act::Stop => self.running = false,
+            _ => {}
+        }
+    }
+
+    fn set_clocks(&mut self, clocks: HashSet<String>, send: &mut impl FnMut(&str, &[u8])) {
+        // One that no longer follows would play on by itself.
+        self.clocks.difference(&clocks).filter(|_| self.running).for_each(|port| send(port, &[0xFC]));
+        self.clocks = clocks;
     }
 
     /// Ends the note on a key, if it is still the same one.
@@ -121,6 +163,9 @@ impl Player {
         for ((_, pitch), (_, at)) in self.sounding.drain() {
             send(&at.port, &[0x80 | at.channel, pitch & 127, 0]);
         }
+        if self.running {
+            self.tell(Act::Stop, send);
+        }
     }
 }
 
@@ -133,7 +178,7 @@ fn choose(to: &External, send: &mut impl FnMut(&str, &[u8])) {
 
 enum Message {
     Orders(Consumer<Order>),
-    Rows(HashMap<Id, External>),
+    Rows(HashMap<Id, External>, HashSet<String>),
     Open(String, midir::MidiOutputConnection),
     Gone(String),
     Silence(Sender<()>),
@@ -161,9 +206,12 @@ impl Externals {
         let _ = self.player.send(Message::Orders(orders));
     }
 
-    pub fn set(&self, rows: HashMap<Id, External>) {
-        let _ = self.wanted.send(rows.values().map(|r| r.port.clone()).collect());
-        let _ = self.player.send(Message::Rows(rows));
+    /// What rows play, and the connections that follow the tempo.
+    pub fn set(&self, rows: HashMap<Id, External>, clocks: HashSet<String>) {
+        // The player hears of it first, so that it can still say goodbye.
+        let wanted = rows.values().map(|r| r.port.clone()).chain(clocks.iter().cloned()).collect();
+        let _ = self.player.send(Message::Rows(rows, clocks));
+        let _ = self.wanted.send(wanted);
     }
 
     /// Ends all notes, and waits until that is done.
@@ -191,7 +239,7 @@ fn run(messages: &Receiver<Message>) {
     let mut raised = false;
     loop {
         // Checking often costs little, and the audio thread must not have to wake anyone.
-        let wait = if player.rows.is_empty() { Duration::from_millis(200) } else { Duration::from_millis(1) };
+        let wait = if player.rows.is_empty() && player.clocks.is_empty() { Duration::from_millis(200) } else { Duration::from_millis(1) };
         let wait = player.next().map_or(wait, |at| wait.min(Duration::from_nanos((at - now()).max(0) as u64)));
         let message = match messages.recv_timeout(wait) {
             Ok(m) => Some(m),
@@ -213,12 +261,13 @@ fn run(messages: &Receiver<Message>) {
                 player.silence(&mut send);
                 orders = Some(new);
             }
-            Some(Message::Rows(rows)) => {
-                if !raised && !rows.is_empty() {
+            Some(Message::Rows(rows, clocks)) => {
+                if !(raised || rows.is_empty() && clocks.is_empty()) {
                     raised = true;
                     // Notes would be a little less even without it.
                     let _ = crate::device::priority::high(process, thread);
                 }
+                player.set_clocks(clocks, &mut send);
                 player.set(rows, &mut send);
             }
             Some(Message::Silence(done)) => {
@@ -315,6 +364,22 @@ mod tests {
         assert_eq!(sent(&mut p, 100), [[0x92, 64, 127]]);
         assert_eq!(sent(&mut p, 499), [[0u8; 3]; 0]);
         assert_eq!(sent(&mut p, 900), [[0x92, 60, 127], [0x82, 60, 0]]);
+    }
+
+    #[test]
+    fn some_follow_the_tempo() {
+        let mut p = Player::default();
+        let mut all = vec![];
+        let mut send = |port: &str, bytes: &[u8]| all.push((port.to_string(), bytes.to_vec()));
+        p.set_clocks(HashSet::from(["Drums".into()]), &mut send);
+        for act in [Act::Start, Act::Clock, Act::Stop, Act::Continue(200), Act::Clock] {
+            p.add(Order { at: 1, row: 0, act });
+        }
+        p.play(1, &mut send);
+        p.set_clocks(HashSet::new(), &mut send);
+        p.silence(&mut send);
+        let bytes: Vec<_> = all.into_iter().map(|(port, bytes)| { assert_eq!(port, "Drums"); bytes }).collect();
+        assert_eq!(bytes, [vec![0xFA], vec![0xF8], vec![0xFC], vec![0xF2, 72, 1], vec![0xFB], vec![0xF8], vec![0xFC]]);
     }
 
     #[test]

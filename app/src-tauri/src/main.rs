@@ -247,6 +247,16 @@ fn record_moves(s: Shared) -> Reply<View> {
 }
 
 #[tauri::command]
+fn midi_devices(s: Shared) -> Vec<session::Device> {
+    lock(&s).midi_devices()
+}
+
+#[tauri::command]
+fn set_midi_device(s: Shared, name: String, on: bool, clock: bool) -> Reply<View> {
+    lock(&s).set_midi_device(name, on, clock)
+}
+
+#[tauri::command]
 fn link_knob(s: Shared, target: Option<Target>) -> View {
     lock(&s).link_knob(target)
 }
@@ -1057,6 +1067,7 @@ fn main() {
             let data = if bench { None } else { Some(test_data.map_or_else(usual, Ok)?) };
             let window_data = data.as_ref().map(|d| d.join("window"));
             let pad_file = data.as_ref().map(|d| d.join("pads.json"));
+            let device_file = data.as_ref().map(|d| d.join("midi.json"));
             let sound_file = data.as_ref().map(|d| d.join("sound.json"));
             let library = data.as_ref().map(|d| d.join("library"));
             app.manage(Plugins { file: data.as_ref().map(|d| d.join("plugins.json")), looking: Mutex::default() });
@@ -1067,6 +1078,7 @@ fn main() {
             app.manage(Shelf { library: library.map(Library::new), jobs: Mutex::default(), failed: Mutex::default(), adding: Mutex::default() });
             let (mut session, arrivals) = Session::new(bench, bench || demo, sound_file.as_deref().map(Sound::load).unwrap_or_default())?;
             session.load_pads(pad_file);
+            session.load_devices(device_file);
             if let Some(path) = std::env::args_os().skip(1).find(|a| !a.to_string_lossy().starts_with('-')) {
                 session.open_first(path.into());
             }
@@ -1174,7 +1186,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             view, edit, end_gesture, undo, redo, select_pattern, play, stop, set_song, edit_pattern, seek, record, inputs, outputs, set_sound, set_input, set_hear, set_side, record_audio, punch_in, set_loop, set_metronome, set_tidy, focus_channel,
-            release_keys, key, pad, show_pads, record_moves, link_knob, learn_pads, finish_pads, forget_pads, transport, preview_channel, browse, library, install_pack, cancel_pack, remove_pack, own_sounds, add_own, pick_own, cancel_own, remove_own,
+            release_keys, key, pad, show_pads, record_moves, midi_devices, set_midi_device, link_knob, learn_pads, finish_pads, forget_pads, transport, preview_channel, browse, library, install_pack, cancel_pack, remove_pack, own_sounds, add_own, pick_own, cancel_own, remove_own,
             pick_sample_folder, preview_file, add_file, replace_sound, instrument_info, add_layer, add_audio, waveform, find_hits, hear_piece, chop, effects, eq_curve, spectrum, plugins, find_plugins, plugin_info, plugin_text, show_plugin, restart_plugin, export, new_project, open_project, save_project, versions, save_version, restore_version,
             unsaved, recover, forget_unsaved, bench_done
         ])

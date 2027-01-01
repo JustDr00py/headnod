@@ -1,14 +1,14 @@
 use crate::moves::{self, Performance};
 use dsp::instrument::Instrument;
 use engine::device::{self, Output};
-use engine::external::Externals;
+use engine::external::{Externals, plain};
 use engine::midi::{self, Midi, MidiNote};
 use engine::record::{Input, Side, skip_frames};
 use engine::{Arrival, Look, Controller, Plan, Rack, Scene, Seen, Trouble};
 use model::{Audio, BAR, Command, Content, External, History, Id, Layout, MAX_SONG, MAX_TAKES, MidiKnob, Note, PPQ, Part, Project, STEP, Takes, Target, recorded_length, recorded_start, until_heard};
 use project::{Bank, Recording, Unsaved, Version};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
@@ -61,6 +61,39 @@ pub struct Paused {
 pub const PADS: usize = 16;
 /// The note that most controllers send for their first pad.
 const FIRST_PAD: u8 = 36;
+
+/// What the user chose for MIDI devices, by name.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Devices {
+    /// Those whose keys and knobs are ignored.
+    off: BTreeSet<String>,
+    /// Those that follow the tempo.
+    clock: BTreeSet<String>,
+    #[serde(skip)]
+    file: Option<PathBuf>,
+}
+
+/// A MIDI device that is connected.
+#[derive(Serialize)]
+pub struct Device {
+    name: String,
+    /// Whether it has keys, pads or knobs, and whether it can be played.
+    sends: bool,
+    plays: bool,
+    on: bool,
+    clock: bool,
+    /// What was done on it last, and how much so far.
+    last: Option<(u64, Done)>,
+}
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Done {
+    Note { channel: u8, pitch: u8 },
+    Control { channel: u8, number: u8, value: f32 },
+    Bend { value: f32 },
+}
 
 /// What can hold a note down.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -177,6 +210,9 @@ pub struct Session {
     performance: Option<(Performance, f64)>,
     /// Synthesizers outside, once the app is ready to look for them, the rows that they play, and those that are connected.
     externals: Option<Externals>,
+    devices: Devices,
+    /// What was done last on each device, and how much so far.
+    done: HashMap<String, (u64, Done)>,
     outside: HashMap<Id, External>,
     pub synths: Vec<String>,
     waiting: Vec<Waiting>,
@@ -359,7 +395,7 @@ impl Session {
         };
         let mut s = Self {
             history: History::default(), output, sound, silent, path: None, audio_error, bank: Bank::default(), rack, heard: HashSet::new(), pattern: 1,
-            song: false, focus: None, held: HashMap::new(), pedal: false, kept: HashSet::new(), wheels: (0.0, 0.0), linking: None, turned: HashMap::new(), knobs: HashMap::new(), last_turn: None, last_turned: None, fresh: false, performance: None, externals: None, outside: HashMap::new(), synths: vec![], waiting: vec![], pads: Pads::default(), struck: vec![], pieces: vec![], recording: false, input: None, taking: None, hear: None, cycle: None, metronome: false,
+            song: false, focus: None, held: HashMap::new(), pedal: false, kept: HashSet::new(), wheels: (0.0, 0.0), linking: None, turned: HashMap::new(), knobs: HashMap::new(), last_turn: None, last_turned: None, fresh: false, performance: None, externals: None, devices: Devices::default(), done: HashMap::new(), outside: HashMap::new(), synths: vec![], waiting: vec![], pads: Pads::default(), struck: vec![], pieces: vec![], recording: false, input: None, taking: None, hear: None, cycle: None, metronome: false,
             tidy: true, keyboards: vec![],
             saved: Project::default(), unsaved: vec![], unprotected: None, not_opened: None, revision: 0,
         };
@@ -405,7 +441,7 @@ impl Session {
             hear: self.hear,
             metronome: self.metronome,
             tidy: self.tidy,
-            keyboards: self.keyboards.clone(),
+            keyboards: self.keyboards.iter().filter(|k| !self.devices.off.contains(plain(k))).cloned().collect(),
             synths: self.synths.clone(),
             linking: self.linking.clone(),
             pads: PadSetup { known: self.pads.keys.len(), learning: self.pads.learning.as_ref().map(Vec::len) },
@@ -433,7 +469,7 @@ impl Session {
         if outside != self.outside {
             self.outside = outside;
             if let Some(e) = &self.externals {
-                e.set(self.outside.clone());
+                e.set(self.outside.clone(), self.clocks());
             }
         }
         let rate = self.rate();
@@ -696,6 +732,19 @@ impl Session {
 
     /// Something done on the keyboard called `from`.
     pub fn midi(&mut self, from: &str, message: Midi) -> Result<bool, String> {
+        let done = match message {
+            Midi::Note(MidiNote { velocity: None, .. }) => None,
+            Midi::Note(n) => Some(Done::Note { channel: n.channel, pitch: n.pitch }),
+            Midi::Bend(value) => Some(Done::Bend { value }),
+            Midi::Control { channel, number, value } => Some(Done::Control { channel, number, value }),
+        };
+        if let Some(done) = done {
+            let count = self.done.get(from).map_or(0, |d| d.0);
+            self.done.insert(from.into(), (count + 1, done));
+        }
+        if self.devices.off.contains(from) {
+            return Ok(false);
+        }
         match message {
             Midi::Note(note) => return self.midi_note(from, note),
             Midi::Bend(amount) => {
@@ -801,7 +850,8 @@ impl Session {
         if let Some(orders) = self.output.as_mut().and_then(|(c, _)| c.take_orders()) {
             externals.follow(orders);
         }
-        externals.set(self.outside.clone());
+        let _ = self.send_clock();
+        externals.set(self.outside.clone(), self.clocks());
         self.externals = Some(externals);
     }
 
@@ -858,6 +908,56 @@ impl Session {
             None => self.pads.learning = None,
         }
         self.release_keys()
+    }
+
+    pub fn load_devices(&mut self, file: Option<PathBuf>) {
+        let known = file.as_ref().and_then(|f| std::fs::read(f).ok()).and_then(|t| serde_json::from_slice(&t).ok());
+        self.devices = Devices { file, ..known.unwrap_or_default() };
+    }
+
+    fn clocks(&self) -> HashSet<String> {
+        self.devices.clock.iter().cloned().collect()
+    }
+
+    /// Everything that is connected, by name.
+    pub fn midi_devices(&self) -> Vec<Device> {
+        let keys: BTreeSet<_> = self.keyboards.iter().map(|k| plain(k)).collect();
+        let synths: BTreeSet<_> = self.synths.iter().map(String::as_str).collect();
+        keys.union(&synths).map(|name| Device {
+            name: name.to_string(),
+            sends: keys.contains(name),
+            plays: synths.contains(name),
+            on: !self.devices.off.contains(*name),
+            clock: self.devices.clock.contains(*name),
+            last: self.done.get(*name).copied(),
+        }).collect()
+    }
+
+    /// Chooses whether a device's keys and knobs do anything, and whether it follows the tempo.
+    pub fn set_midi_device(&mut self, name: String, on: bool, clock: bool) -> Result<View, String> {
+        let choose = |list: &mut BTreeSet<String>, yes: bool| if yes { list.insert(name.clone()) } else { list.remove(&name) };
+        if choose(&mut self.devices.off, !on) && !on {
+            // Nothing would let go of its keys and wheels any more.
+            self.pedal = false;
+            self.release_keys()?;
+            self.wheels = (0.0, 0.0);
+            self.turn_wheels();
+        }
+        choose(&mut self.devices.clock, clock);
+        self.send_clock()?;
+        if let Some(e) = &self.externals {
+            e.set(self.outside.clone(), self.clocks());
+        }
+        if let Some(file) = &self.devices.file {
+            let text = serde_json::to_vec(&self.devices).map_err(|e| e.to_string())?;
+            std::fs::write(file, text).map_err(|e| format!("This works now, but it could not be kept: {e}"))?;
+        }
+        Ok(self.view())
+    }
+
+    fn send_clock(&mut self) -> Result<(), String> {
+        let on = !self.devices.clock.is_empty();
+        self.output.as_mut().map_or(Ok(()), |(c, _)| c.clock(on)).map_err(|e| e.to_string())
     }
 
     pub fn load_pads(&mut self, file: Option<PathBuf>) {
@@ -1021,6 +1121,7 @@ impl Session {
         self.send_loop()?;
         if self.output.is_some() {
             self.set_metronome(self.metronome)?;
+            self.send_clock()?;
         }
         self.seek(paused.position)?;
         Ok(self.view())

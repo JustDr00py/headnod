@@ -24,6 +24,7 @@ import { recordPressed, usePunchOut } from './RecordBar'
 import { Recover, Versions } from './Safety'
 import { EqPanel } from './EqPanel'
 import { addOwn, Library } from './Library'
+import { MidiDevices } from './MidiDevices'
 import { SoundSettings } from './SoundSettings'
 import { Sequencer } from './Sequencer'
 import { BAR } from './song'
@@ -147,7 +148,7 @@ function Transport({ view }: { view: View }) {
 export function App() {
   const { view, error, typing, panels, automate, info, effects, library, eq, plugin, chopping } = useStore()
   const [notes, setNotes] = useState(false)
-  const [dialog, setDialog] = useState<'recover' | 'versions' | 'sound' | null>(null)
+  const [dialog, setDialog] = useState<'recover' | 'versions' | 'sound' | 'midi' | null>(null)
   const [unsaved, setUnsaved] = useState<Unsaved[]>([])
   const [palette, setPalette] = useState<Action[] | null>(null)
   const openPalette = useRef(() => {})
@@ -248,7 +249,7 @@ export function App() {
   }
   const visit = (place: Place) => {
     if (place === 'library') useStore.setState({ library: true })
-    else if (place === 'sound' || place === 'versions') setDialog(place)
+    else if (place === 'sound' || place === 'midi' || place === 'versions') setDialog(place)
     else if (place === 'mixer' || place === 'browser') { if (!panels[place]) togglePanel(place) }
     else void show(place)
   }
@@ -263,6 +264,7 @@ export function App() {
     { name: 'Export each track as WAV…', run: () => exportAudio(true) },
     { name: 'Sound Library…', run: () => useStore.setState({ library: true }) },
     { name: 'Sound settings…', run: () => setDialog('sound') },
+    { name: 'MIDI devices…', run: () => setDialog('midi') },
     { name: 'Guide', keys: 'F1', run: () => { if (!panels.guide) togglePanel('guide') } },
     { name: 'Open the demo', run: () => create(true) },
   ]
@@ -343,6 +345,7 @@ export function App() {
       </div>}
       {dialog === 'recover' && unsaved.length > 0 && <Recover unsaved={unsaved} onClose={() => setDialog(null)} />}
       {dialog === 'versions' && <Versions view={view} onClose={() => setDialog(null)} />}
+      {dialog === 'midi' && <MidiDevices onClose={() => setDialog(null)} />}
       {dialog === 'sound' && <SoundSettings view={view} toggle={toggle} onClose={() => setDialog(null)} />}
       {chopping && <Chop {...chopping} view={view} />}
       {library && <Library onClose={() => useStore.setState({ library: false })} />}
@@ -355,7 +358,7 @@ export function App() {
           title="Z to M and Q to U play notes, with black keys on the row above. Press [ or ] to change octave."><Icon name="keys" />Keyboard{typing && focused ? `: ${focused.name}` : ''}</button>
         <label title="Move recorded notes onto the nearest step"><input type="checkbox" checked={view.tidy} onChange={(e) => update('set_tidy', { tidy: e.target.checked })} />Tidy timing</label>
         <button className={panels.guide ? 'help on' : 'help'} aria-pressed={panels.guide} title="How to use Headnod (F1)" onClick={() => togglePanel('guide')}>Guide</button>
-        <span className="midi">{view.keyboards.length ? `MIDI: ${view.keyboards.map(synthName).join(', ')}` : 'No MIDI keyboard'}</span>
+        <button className="midi" title="Your keyboards, pads, knobs and synths" onClick={() => setDialog('midi')}>{view.keyboards.length ? `MIDI: ${view.keyboards.map(synthName).join(', ')}` : 'MIDI devices'}</button>
       </footer>
     </div>
   )

@@ -6,7 +6,7 @@ use crate::pool::{Each, Pool};
 use crate::plan::{BLOCK, LayerSound, Layers, Plan, Smooth, pitch_ratio};
 use dsp::instrument::{Instrument, InstrumentVoice};
 use dsp::{Frame, Sample, SynthVoice, pan_gains};
-use model::{BAR, CHANNEL_GAIN, Id, PPQ, Synth};
+use model::{BAR, CHANNEL_GAIN, Id, PPQ, STEP, Synth};
 use plugins::Moment;
 use rtrb::{Consumer, Producer, PushError, RingBuffer};
 use std::sync::Arc;
@@ -45,6 +45,8 @@ enum Message {
     Seek(f64),
     Record { tick: f64, beats: u32 },
     Metronome(bool),
+    /// Whether something outside follows the tempo.
+    Clock(bool),
     Loop(Option<(f64, f64)>),
     Preview(Source, u8),
     NoteOn { channel: Id, pitch: u8, velocity: f32 },
@@ -150,6 +152,10 @@ impl Controller {
         self.send(Message::Loop(ticks.filter(|(from, to)| from < to)))
     }
     /// Clicks on every beat while playing.
+    pub fn clock(&mut self, on: bool) -> Result<(), Stalled> {
+        self.send(Message::Clock(on))
+    }
+
     pub fn metronome(&mut self, on: bool) -> Result<(), Stalled> {
         self.send(Message::Metronome(on))
     }
@@ -317,6 +323,11 @@ pub struct Renderer {
     /// Frames left before a recording starts.
     count_in: usize,
     metronome: bool,
+    /// Whether something outside follows the tempo, and where it should be now if it runs.
+    clock: bool,
+    clocked: Option<f64>,
+    /// Pulses before this tick are left out.
+    pulse_from: f64,
     click: Click,
     /// The stretch that repeats, and whether playback is in it or on its way there.
     cycle: Option<(f64, f64)>,
@@ -400,6 +411,9 @@ pub fn new(rate: u32) -> (Controller, Renderer) {
         endless: false,
         count_in: 0,
         metronome: false,
+        clock: false,
+        clocked: None,
+        pulse_from: 0.0,
         click: Click { due: [None; 4], age: 1.0, pitch: 0.0 },
         cycle: None,
         looping: false,
@@ -551,6 +565,41 @@ impl Renderer {
         self.playing = true;
     }
 
+    /// Sends 24 pulses a beat to what follows the tempo, for `n` frames that began at `tick`.
+    fn tell_time(&mut self, tick: f64, from: usize, n: usize) {
+        const PULSE: f64 = PPQ as f64 / 24.0;
+        let per_frame = self.per_frame();
+        if per_frame <= 0.0 {
+            return;
+        }
+        // Going back by whole bars, as loops do, keeps the beat, so nobody has to know.
+        let off = self.clocked.map(|c| (tick - c) / BAR as f64);
+        if off.is_none_or(|bars| (bars - bars.round()).abs() * BAR as f64 > 1.0) {
+            if off.is_some() {
+                self.desk.send(from, 0, Act::Stop);
+            }
+            let step = (tick / STEP as f64 - 1e-6).ceil().max(0.0);
+            let act = if step == 0.0 { Act::Start } else { Act::Continue(step.min(u16::MAX as f64) as u16) };
+            self.desk.send(from, 0, act);
+            // They count from that step on, so pulses begin there.
+            self.pulse_from = step * STEP as f64;
+        } else if tick < self.pulse_from - STEP as f64 {
+            self.pulse_from = 0.0;
+        }
+        let mut next = (tick / PULSE - 0.999 * per_frame / PULSE).floor() + 1.0;
+        loop {
+            let frame = ((next * PULSE - tick) / per_frame - 1e-3).ceil().max(0.0) as usize;
+            if frame >= n {
+                break;
+            }
+            if next * PULSE >= self.pulse_from - 1e-6 {
+                self.desk.send(from + frame, 0, Act::Clock);
+            }
+            next += 1.0;
+        }
+        self.clocked = Some(tick + n as f64 * per_frame);
+    }
+
     /// Adds clicks for the beats in `n` frames that began at `tick`.
     fn click_beats(&mut self, tick: f64, from: usize, n: usize) {
         let beat = self.frames_per_beat();
@@ -597,6 +646,7 @@ impl Renderer {
                 self.start_playing();
             }
             Message::Metronome(on) => self.metronome = on,
+            Message::Clock(on) => self.clock = on,
             Message::Hear(track) => self.hear = track,
             Message::Watch(watch) => self.tap.watch = watch,
             Message::Input(monitor) => {
@@ -820,6 +870,10 @@ impl Renderer {
             }
         }
 
+        if self.clocked.is_some() && !(self.playing && self.clock) {
+            self.clocked = None;
+            self.desk.send(0, 0, Act::Stop);
+        }
         let mut at = 0;
         while at < frames {
             self.frame = at;
@@ -831,6 +885,9 @@ impl Renderer {
                 mix_clips(plan, at..at + n, frames, tick, self.rate, edge);
                 if self.metronome {
                     self.click_beats(tick, at, n);
+                }
+                if self.clock {
+                    self.tell_time(tick, at, n);
                 }
             }
             at += n;
