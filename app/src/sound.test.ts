@@ -7,6 +7,7 @@ const clip = (audio: object, length = 3840): Clip => ({ id: 7, lane: 0, start: 0
 
 test('an edited sound opens with its original and settings', () => {
   expect(layerEdit(1, 0, sample)).toMatchObject({ hash: 'old', edit: { tune: 3 }, bars: 0 })
+  expect(layerEdit(1, 0, { ...sample, made: { ...sample.made, ticks: 1920 } }).bars).toBe(0.5)
   expect(layerEdit(1, 0, { hash: 'a', name: 'A' })).toMatchObject({ hash: 'a', edit: PLAIN })
 })
 

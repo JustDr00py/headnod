@@ -711,7 +711,7 @@ fn wheels_belong_to_sounds_that_are_played() {
 fn changed_sounds_remember_what_they_were() {
     let mut p = Project::default();
     let plain = |hash: &str| SampleRef { hash: hash.into(), name: "Loop".into(), made: None };
-    let made = |hash: &str, edit: Edit| SampleRef { made: Some(Box::new(Made { from: "a".into(), edit })), ..plain(hash) };
+    let made = |hash: &str, edit: Edit| SampleRef { made: Some(Box::new(Made { from: "a".into(), edit, ticks: None })), ..plain(hash) };
     p.apply(&Command::AddChannel { name: "Loop".into(), sample: Some(plain("a")) }).unwrap();
     let channel = p.channels[0].id;
     p.apply(&Command::AddLayer { channel, sample: plain("x") }).unwrap();
@@ -737,4 +737,28 @@ fn changed_sounds_remember_what_they_were() {
     p.apply(&change("c")).unwrap();
     assert_eq!((p.channels.iter().filter(|c| c.timeline).count(), p.mixer.tracks.len()), (2, tracks));
     assert!(p.apply(&Command::EditSound { channel: p.channels[1].id, layer: 0, sample: plain("z") }).is_err());
+}
+
+#[test]
+fn a_tempo_change_swaps_the_sounds_that_follow_it() {
+    let mut h = History::default();
+    let sound = |hash: &str, ticks| SampleRef { hash: hash.into(), name: "Loop".into(), made: Some(Box::new(Made { from: "a".into(), edit: Edit::default(), ticks })) };
+    let follows = sound("b", Some(BAR as f64));
+    h.apply(Command::AddChannel { name: "Loop".into(), sample: Some(follows.clone()) }, false).unwrap();
+    // The same audio, but this one does not follow.
+    h.apply(Command::AddLayer { channel: h.project().channels[0].id, sample: sound("b", None) }, false).unwrap();
+    h.apply(Command::AddAudio { name: "Loop".into(), sample: follows.clone(), seconds: 2.0, fit: Some(BAR), lane: None, start: 0, length: BAR, track: None }, false).unwrap();
+    let clip = h.project().song.clips[0].id;
+    h.apply(Command::SplitClip { clip, at: BAR / 2 }, false).unwrap();
+    let before = h.project().clone();
+    let change = |seconds| Command::Retime { bpm: 60.0, sounds: vec![Stretched { from: follows.clone(), to: sound("c", Some(BAR as f64)), seconds }] };
+    assert!(h.apply(change(0.0), false).is_err());
+    h.apply(change(4.0), false).unwrap();
+    let p = h.project();
+    let hashes: Vec<_> = p.channels.iter().flat_map(|c| c.samples()).map(|(s, _)| s.hash.as_str()).collect();
+    assert_eq!((p.tempo, hashes), (60.0, vec!["c", "b", "c"]));
+    let audio: Vec<_> = p.song.clips.iter().map(|c| match &c.content { Content::Audio(a) => (a.seconds, a.offset), _ => panic!("no audio") }).collect();
+    assert_eq!(audio, [(4.0, 0.0), (4.0, 2.0)]);
+    h.undo();
+    assert_eq!(*h.project(), before);
 }

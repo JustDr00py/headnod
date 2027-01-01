@@ -14,12 +14,22 @@ fn typed(name: &str) -> Result<&str, EditError> {
     if name.is_empty() || name.chars().count() > MOST_NAME { Err(EditError::Range("name")) } else { Ok(name) }
 }
 
+/// A sound that was stretched again, and how long it is now.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Stretched {
+    pub from: SampleRef,
+    pub to: SampleRef,
+    pub seconds: f64,
+}
+
 /// Every edit to a project. Serializable, so the same type serves the UI and the autosave journal.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Command {
     SetProjectName { name: String },
     SetTempo { bpm: f64 },
+    /// Sets the tempo along with the sounds that were stretched to follow it.
+    Retime { bpm: f64, sounds: Vec<Stretched> },
     SetSwing { amount: f32 },
     SetMasterGain { gain: f32 },
     /// Also creates a mixer track for the channel and routes to it.
@@ -251,6 +261,27 @@ impl Project {
                 }
                 self.tempo = *bpm;
             }
+            Retime { bpm, sounds } => {
+                sounds.iter().try_for_each(|s| s.to.check())?;
+                if !sounds.iter().all(|s| s.seconds > 0.0 && s.seconds.is_finite()) {
+                    return Err(EditError::Range("length"));
+                }
+                self.apply(&SetTempo { bpm: *bpm })?;
+                for c in &mut self.channels {
+                    let id = c.id;
+                    for sample in c.sample.iter_mut().chain(c.layers.iter_mut().map(|l| &mut l.sample)) {
+                        let Some(new) = sounds.iter().find(|s| s.from == *sample) else { continue };
+                        *sample = new.to.clone();
+                        for clip in &mut self.song.clips {
+                            if let Content::Audio(a) = &mut clip.content && a.channel == id {
+                                // A clip that starts later in the sound still does.
+                                a.offset *= new.seconds / a.seconds;
+                                a.seconds = new.seconds;
+                            }
+                        }
+                    }
+                }
+            }
             SetSwing { amount } => self.swing = check(*amount, 0.0, 1.0, "swing")?,
             SetMasterGain { gain } => self.mixer.master_gain = check(*gain, 0.0, 2.0, "gain")?,
             AddChannel { name, sample } => {
@@ -292,6 +323,7 @@ impl Project {
                 self.prune();
             }
             AddPieces { name, pieces, layout, mute } => {
+                pieces.iter().try_for_each(|p| p.check())?;
                 if !(1..=MAX_PIECES).contains(&pieces.len()) {
                     return Err(EditError::Range("number of pieces"));
                 }

@@ -218,6 +218,9 @@ pub struct Made {
     /// The hash of the original.
     pub from: String,
     pub edit: Edit,
+    /// Ticks that it lasts at any tempo. Its length is worked out again when the tempo changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ticks: Option<f64>,
 }
 
 impl SampleRef {
@@ -227,7 +230,11 @@ impl SampleRef {
     }
 
     pub(crate) fn check(&self) -> Result<(), EditError> {
-        self.made.as_ref().map_or(Ok(()), |m| m.edit.check())
+        let Some(m) = &self.made else { return Ok(()) };
+        if m.ticks.is_some_and(|t| !(1.0..=1e9).contains(&t)) {
+            return Err(EditError::Range("length"));
+        }
+        m.edit.check()
     }
 }
 

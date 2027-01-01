@@ -5,7 +5,7 @@ use engine::external::{Externals, plain};
 use engine::midi::{self, Midi, MidiNote};
 use engine::record::{Input, Side, skip_frames};
 use engine::{Arrival, Look, Controller, Plan, Rack, Scene, Seen, Trouble};
-use model::{Audio, BAR, Command, Content, Edit, External, History, Id, Layout, MAX_SONG, MAX_TAKES, Made, MidiKnob, Note, PPQ, Part, Project, STEP, SampleRef, Takes, Target, recorded_length, recorded_start, until_heard};
+use model::{Audio, BAR, Command, Content, Edit, External, History, Id, Layout, MAX_SONG, MAX_TAKES, Made, MidiKnob, Note, PPQ, Part, Project, STEP, SampleRef, Stretched, Takes, Target, recorded_length, recorded_start, until_heard};
 use project::{Bank, Recording, Unsaved, Version};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -130,13 +130,19 @@ impl Pads {
     }
 }
 
+/// A sound that has to be stretched again.
+pub struct Stretch {
+    sound: SampleRef,
+    pub edit: Edit,
+    pub original: Arc<dsp::Sample>,
+}
+
 /// Where a sound is used.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Place {
     Layer { channel: Id, layer: usize },
-    /// `fit` is how many ticks it is to last, if it should follow the bars.
-    Clip { clip: Id, fit: Option<u32> },
+    Clip(Id),
 }
 
 /// How a controller is set up.
@@ -570,7 +576,7 @@ impl Session {
     }
 
     pub fn edit(&mut self, command: Command, gesture: bool) -> Result<View, String> {
-        if matches!(command, Command::SetTempo { .. }) {
+        if matches!(command, Command::SetTempo { .. } | Command::Retime { .. }) {
             self.not_taking()?;
         }
         if self.performance.is_some() {
@@ -1360,8 +1366,41 @@ impl Session {
         self.hear(dsp::chop::piece(&sample, from, to))
     }
 
+    /// The sounds that have to be stretched again to last as long as they should at a tempo.
+    pub fn to_stretch(&self, bpm: f64) -> Result<Vec<Stretch>, String> {
+        self.not_taking()?;
+        if !(20.0..=400.0).contains(&bpm) {
+            return Err(model::EditError::Range("tempo").to_string());
+        }
+        let mut all: Vec<Stretch> = vec![];
+        for (sound, _) in self.history.project().channels.iter().flat_map(|c| c.samples()) {
+            let Some(made) = &sound.made else { continue };
+            let (Some(ticks), Some(original)) = (made.ticks, self.bank.get(&made.from)) else { continue };
+            let length = dsp::edit::length_for(ticks, &made.edit, &original, bpm);
+            if (length - made.edit.length).abs() > 1e-5 && !all.iter().any(|s| s.sound == *sound) {
+                all.push(Stretch { sound: sound.clone(), edit: Edit { length, ..made.edit.clone() }, original });
+            }
+        }
+        Ok(all)
+    }
+
+    /// Changes the tempo, and the sounds with it. Gives the work back if the project needs other ones by now.
+    pub fn retime(&mut self, bpm: f64, work: &[Stretch], made: &mut Vec<dsp::Sample>) -> Result<Option<View>, String> {
+        let now = self.to_stretch(bpm)?;
+        if now.len() != work.len() || now.iter().zip(work).any(|(a, b)| a.sound != b.sound || a.edit != b.edit) {
+            return Ok(None);
+        }
+        let sounds = now.into_iter().zip(made.drain(..)).map(|(s, sample)| {
+            let seconds = sample.frames.len() as f64 / sample.rate.max(1) as f64;
+            let made = s.sound.made.clone().map(|m| Box::new(Made { edit: s.edit, ..*m }));
+            let to = SampleRef { made, ..self.bank.add(&s.sound.name, sample) };
+            Stretched { from: s.sound, to, seconds }
+        }).collect();
+        self.edit(Command::Retime { bpm, sounds }, false).map(Some)
+    }
+
     /// Puts a changed sound where the one before was. `from` is the hash of the original.
-    pub fn edit_sound(&mut self, place: Place, from: String, name: &str, edit: Edit, sound: Option<dsp::Sample>) -> Result<View, String> {
+    pub fn edit_sound(&mut self, place: Place, from: String, name: &str, edit: Edit, ticks: Option<f64>, sound: Option<dsp::Sample>) -> Result<View, String> {
         self.not_taking()?;
         let original = self.bank.get(&from).ok_or("This sound's file is missing.")?;
         let seconds = |s: &dsp::Sample| s.frames.len() as f64 / s.rate.max(1) as f64;
@@ -1370,14 +1409,15 @@ impl Session {
             Some(s) if s.frames.is_empty() => return Err("Nothing would be left of this sound.".into()),
             Some(s) => {
                 let seconds = seconds(&s);
-                let made = Some(Box::new(Made { from, edit }));
+                let made = Some(Box::new(Made { from, edit, ticks }));
                 (seconds, SampleRef { made, ..self.bank.add(name, s) })
             }
             None => (seconds(&original), SampleRef { hash: from, name: name.into(), made: None }),
         };
         match place {
             Place::Layer { channel, layer } => self.edit(Command::EditSound { channel, layer, sample }, false),
-            Place::Clip { clip, fit } => {
+            Place::Clip(clip) => {
+                let fit = ticks.map(|t| t.round() as u32);
                 let old = self.history.project().song.clips.iter().find(|c| c.id == clip).ok_or("That clip is gone.")?;
                 let ticks = seconds * self.history.project().tempo / 60.0 * PPQ as f64;
                 let whole = fit.unwrap_or(((ticks / STEP as f64 - 1e-3).ceil().max(1.0) as u32).saturating_mul(STEP));
@@ -1399,15 +1439,34 @@ impl Session {
         self.audio()?.preview(piece, model::ROOT_PITCH).map_err(|e| e.to_string())
     }
 
+    /// How to make the pieces between cuts, in seconds, so that the whole loop lasts some bars at any tempo.
+    pub fn following_pieces(&self, hash: &str, cuts: &[f64], bars: u32) -> Result<Vec<(Arc<dsp::Sample>, Made)>, String> {
+        let sample = self.bank.get(hash).ok_or("This sound's file is missing.")?;
+        let whole = sample.frames.len() as f64 / sample.rate.max(1) as f64;
+        let tempo = self.history.project().tempo;
+        cuts.iter().enumerate().map(|(i, &from)| {
+            let to = cuts.get(i + 1).copied();
+            let ticks = (to.unwrap_or(whole) - from) / whole * (bars * BAR) as f64;
+            let part = Edit { from, to, ..Edit::default() };
+            let edit = Edit { length: dsp::edit::length_for(ticks, &part, &sample, tempo), ..part };
+            edit.check().map_err(|_| "These cuts are too close together.")?;
+            Ok((sample.clone(), Made { from: hash.into(), edit, ticks: Some(ticks) }))
+        }).collect()
+    }
+
     /// Makes a row of each piece between cuts, in seconds. With `bars`, lays them out in the current pattern as a loop of that length.
-    pub fn chop(&mut self, hash: &str, name: &str, cuts: &[f64], bars: Option<u32>, mute: Option<Id>) -> Result<View, String> {
+    /// `made` has the pieces if they were already rendered.
+    pub fn chop(&mut self, hash: &str, name: &str, cuts: &[f64], bars: Option<u32>, mute: Option<Id>, made: Option<Vec<(dsp::Sample, Made)>>) -> Result<View, String> {
         let sample = self.bank.get(hash).ok_or("This sound's file is missing.")?;
         let whole = sample.frames.len() as f64 / sample.rate as f64;
         if cuts.is_empty() || cuts.len() > model::MAX_PIECES || !cuts.is_sorted_by(|a, b| a + 0.01 <= *b) || cuts[0] < 0.0 || cuts[cuts.len() - 1] >= whole {
             return Err("These cuts are too close together.".into());
         }
         let ends = cuts[1..].iter().copied().chain([whole]);
-        let pieces = cuts.iter().zip(ends).enumerate().map(|(i, (from, to))| self.bank.add(&format!("{name} {}", i + 1), dsp::chop::piece(&sample, *from, to))).collect();
+        let pieces = match made {
+            Some(made) => made.into_iter().enumerate().map(|(i, (s, m))| SampleRef { made: Some(Box::new(m)), ..self.bank.add(&format!("{name} {}", i + 1), s) }).collect(),
+            None => cuts.iter().zip(ends).enumerate().map(|(i, (from, to))| self.bank.add(&format!("{name} {}", i + 1), dsp::chop::piece(&sample, *from, to))).collect(),
+        };
         let layout = bars.map(|bars| {
             let length = bars * BAR;
             Layout { pattern: self.pattern, length, starts: cuts.iter().map(|c| (c / whole * length as f64) as u32).collect() }

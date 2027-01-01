@@ -409,7 +409,7 @@ impl Project {
 
     /// The timeline channel that plays a sample, made if this is its first clip.
     pub(crate) fn timeline_channel(&mut self, name: &str, sample: &SampleRef, track: Option<Id>) -> Id {
-        let same = |c: &&crate::Channel| c.timeline && c.sample.as_ref().is_some_and(|s| s.hash == sample.hash);
+        let same = |c: &&crate::Channel| c.timeline && c.sample.as_ref().is_some_and(|s| s.hash == sample.hash && s.made == sample.made);
         if let Some(c) = self.channels.iter().find(same) {
             return c.id;
         }

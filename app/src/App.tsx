@@ -67,7 +67,7 @@ async function goToBar(bar: number) {
   await call('seek', { tick: (bar - 1) * BAR })
 }
 const withNumber = (query: string) => numbered(query, {
-  tempo: (bpm) => edit({ type: 'setTempo', bpm }), swing: (percent) => edit({ type: 'setSwing', amount: percent / 100 }), bar: goToBar,
+  tempo: (bpm) => update('set_tempo', { bpm }), swing: (percent) => edit({ type: 'setSwing', amount: percent / 100 }), bar: goToBar,
 })
 
 function shortcut(e: KeyboardEvent) {
@@ -101,14 +101,19 @@ function shortcut(e: KeyboardEvent) {
 
 function Tempo({ value }: { value: number }) {
   const [draft, setDraft] = useState<string | null>(null)
-  const commit = () => {
-    if (draft !== null && draft !== '' && Number(draft) !== value) void edit({ type: 'setTempo', bpm: Number(draft) })
+  const busy = useRef(false)
+  // Shows the new tempo while sounds are stretched to it.
+  const commit = async () => {
+    if (busy.current) return
+    busy.current = true
+    if (draft !== null && draft !== '' && Number(draft) !== value) await update('set_tempo', { bpm: Number(draft) })
+    busy.current = false
     setDraft(null)
   }
   return (
     <label className="readout" title="Tempo in beats per minute">
       <input type="number" aria-label="Tempo" min={20} max={400} value={draft ?? Math.round(value * 100) / 100} onChange={(e) => setDraft(e.target.value)}
-        onBlur={commit} onKeyDown={(e) => e.key === 'Enter' && commit()} />
+        onBlur={commit} onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()} />
       <small>BPM</small>
     </label>
   )

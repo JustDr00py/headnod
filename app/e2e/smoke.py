@@ -547,7 +547,7 @@ try:
     click("Chop…")
     time.sleep(0.5)
     cut_into = lambda: js("return document.querySelector('.chop canvas')?.ariaLabel")
-    check("a loop is cut at its hits, and its length is recognised", [cut_into(), js("return document.querySelector('.chop label select[value], .chop label:last-child select').value")], ["Break, cut into 4 pieces", "1"])
+    check("a loop is cut at its hits, and its length is recognised", [cut_into(), js("return document.querySelector('.chop label:nth-of-type(3) select').value")], ["Break, cut into 4 pieces", "1"])
     x, y, w, h = js("const r=document.querySelector('.chop canvas').getBoundingClientRect();return [r.x,r.y,r.width,r.height]")
     point = lambda part: {"type": "pointerMove", "duration": 40, "x": round(x + w * part), "y": round(y + h / 2)}
     pointer = lambda *steps: (call("POST", f"/session/{session}/actions", {"actions": [{"type": "pointer", "id": "mouse", "parameters": {"pointerType": "mouse"}, "actions": list(steps)}]}), time.sleep(0.3))
@@ -566,6 +566,16 @@ try:
     check("they play where they were in the loop", [abs(a - b) < 40 for a, b in zip(placed, [0, 960, 1440, 2880, 3072])], [True] * 5)
     check("the loop itself is muted", next(c for c in p["channels"] if c["id"] == source["id"])["muted"], True)
     check("and the pieces are on the pads", js("return [12,13,14,15,8,9].map((i)=>document.querySelectorAll('.pad')[i].querySelector('span')?.textContent??'')"), [*(f"Break {i}" for i in range(1, 6)), ""])
+    sizes = lambda: [invoke("sound_seconds", {"hash": c["sample"]["hash"]}) for c in invoke("view")["project"]["channels"] if c.get("group")]
+    was, slow = sizes(), invoke("view")["project"]["tempo"]
+    js("const t=document.querySelector('[aria-label=Tempo]');t.focus();t.select()")
+    for key in [str(round(slow * 1.25))[0], *str(round(slow * 1.25))[1:], "\ue007"]:
+        press(key)
+    time.sleep(1)
+    quick = invoke("view")["project"]["tempo"]
+    check("the pieces follow a new tempo", [quick != slow, [round(b * quick / (a * slow), 2) for a, b in zip(was, sizes())]], [True, [1] * 5])
+    click("Undo")
+    check("one undo brings the old tempo and pieces back", [invoke("view")["project"]["tempo"], sizes()], [slow, was])
     rows = [c for c in p["channels"] if not c["timeline"]]
     check("where the keys play them", recorded(lambda: (hold("x", True), time.sleep(0.1), hold("x", False)))[0][0], rows.index(made[1]))
     click("Undo")
@@ -713,6 +723,10 @@ try:
     check("an edited clip lasts the bars that were chosen", [edited[1]["length"] / 3840, edited[1]["audio"]["fit"] / 3840, round(edited[1]["audio"]["seconds"] * song()["tempo"] / 240, 2)], [2, 2, 2])
     check("its pitch stays", "100% speed, +0.0 st" in js("return document.querySelector('.clipTools').textContent"), True)
     check("the other piece is not changed", edited[0]["audio"], pieces_before[0])
+    invoke("set_tempo", {"bpm": 120})
+    again = clip("audio")[1]["audio"]
+    check("it is stretched again for a new tempo", [round(again["seconds"], 2), again["fit"] / 3840], [4, 2])
+    click("Undo")
     click("Undo")
     check("one undo brings the clip back", [c["audio"] for c in clip("audio")], pieces_before)
     mouse([spot(2, -0.2, 0), press_, lift])

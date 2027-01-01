@@ -8,16 +8,16 @@ export const LENGTHS = [0.25, 4] as const
 /** The least that may be left. */
 export const LEAST = 0.01
 
-/** Where an edited sound goes back to. Bars make a clip follow the song. */
-export type Place = { layer: { channel: number; layer: number } } | { clip: { clip: number; fit: number | null } }
-/** An original, and how it is to be changed. */
+/** Where an edited sound goes back to. */
+export type Place = { layer: { channel: number; layer: number } } | { clip: number }
+/** An original, and how it is to be changed. With bars, it lasts that long at any tempo. */
 export interface Editing { hash: string; name: string; place: Place; edit: Edit; bars: number }
 
 /** Opens a sound as it was edited last. */
 const again = (s: SampleRef) => (s.made ? { hash: s.made.from, edit: s.made.edit } : { hash: s.hash, edit: PLAIN })
 
 export const layerEdit = (channel: number, layer: number, sample: SampleRef): Editing =>
-  ({ ...again(sample), name: sample.name, place: { layer: { channel, layer } }, bars: 0 })
+  ({ ...again(sample), name: sample.name, place: { layer: { channel, layer } }, bars: (sample.made?.ticks ?? 0) / BAR })
 
 /** Starts with what the clip plays. */
 export function clipEdit(clip: Clip, sample: SampleRef, tempo: number): Editing {
@@ -27,7 +27,7 @@ export function clipEdit(clip: Clip, sample: SampleRef, tempo: number): Editing 
   const part = { ...PLAIN, from: offset, to: fit !== null || to > seconds - 0.001 ? null : to }
   // A piece that was split off later is not what was edited then.
   const start = whole ? again(sample) : { hash: sample.hash, edit: fit !== null ? PLAIN : part }
-  return { ...start, name: sample.name, place: { clip: { clip: clip.id, fit: null } }, bars: fit === null ? 0 : fit / BAR }
+  return { ...start, name: sample.name, place: { clip: clip.id }, bars: fit === null ? 0 : fit / BAR }
 }
 
 /** How much longer a part has to get to last some bars, or null if that is too much or too little. */

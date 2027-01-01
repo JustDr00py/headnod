@@ -21,6 +21,7 @@ export function Chop({ hash, name, channel, view }: Chopping & { view: View }) {
   const [count, setCount] = useState(16)
   const [cuts, setCuts] = useState<number[]>([0])
   const [bars, setBars] = useState(0)
+  const [follow, setFollow] = useState(true)
   const [, loaded] = useReducer((n: number) => n + 1, 0)
   const canvas = useRef<HTMLCanvasElement>(null)
   const held = useRef<number | null>(null)
@@ -109,7 +110,7 @@ export function Chop({ hash, name, channel, view }: Chopping & { view: View }) {
 
   const make = async () => {
     const before = new Set(view.project.channels.map((c) => c.id))
-    await update('chop', { hash, name, cuts, bars: bars || null, mute: channel })
+    await update('chop', { hash, name, cuts, bars: bars || null, mute: channel, follow })
     const rows = useStore.getState().view?.project.channels.filter((c) => !c.timeline) ?? []
     const first = rows.find((c) => !before.has(c.id))
     if (!first) return
@@ -133,6 +134,7 @@ export function Chop({ hash, name, channel, view }: Chopping & { view: View }) {
           <option value={0}>No</option>
           {[1, 2, 4].map((n) => <option key={n} value={n}>As {n} bar{n > 1 && 's'}</option>)}
         </select></label>}
+        {bars > 0 && <label title="Stretches the pieces to fit the tempo, now and whenever it changes. Without this they keep their own speed."><input type="checkbox" checked={follow} onChange={(e) => setFollow(e.target.checked)} />Follow the tempo</label>}
       </div>
       <footer>
         <button onClick={close}>Cancel</button>

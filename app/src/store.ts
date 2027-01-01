@@ -23,7 +23,7 @@ export interface PluginKind { id: string; name: string; vendor: string; version:
 export type Trouble = { state: 'opening' | 'missing' } | { state: 'failed'; why: string }
 /** How a sound was changed. Times are seconds of the original, except fades. */
 export interface Edit { from: number; /** Null for its end. */ to: number | null; reverse: boolean; length: number; tune: number; smooth: boolean; fade_in: number; fade_out: number }
-export interface SampleRef { hash: string; name: string; /** What it was made from. */ made?: { from: string; edit: Edit } }
+export interface SampleRef { hash: string; name: string; /** What it was made from. */ made?: { from: string; edit: Edit; /** What it lasts at any tempo. */ ticks?: number } }
 /** How one sample of a channel plays. Tuning is in semitones, delay in seconds. */
 export interface Shape { gain: number; tune: number; delay: number; muted: boolean }
 /** `sample` played by `shape`, and `layers` along with it. */

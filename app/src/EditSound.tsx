@@ -10,7 +10,7 @@ import { waveOf } from './waves'
 export const editSound = (editing: Editing) => useStore.setState({ editing })
 
 const BARS = [0.5, 1, 2, 4, 8]
-const barText = (n: number) => (n === 0.5 ? '½ bar' : n === 1 ? '1 bar' : `${n} bars`)
+const barText = (n: number) => (n === 0.5 ? '½ bar' : n === 1 ? '1 bar' : `${Math.round(n * 100) / 100} bars`)
 const time = (s: number) => (s < 1 ? `${Math.round(s * 1000)} ms` : `${s.toFixed(2)} s`)
 const signed = (v: number) => `${v < 0 ? '−' : '+'}${Math.abs(v).toFixed(1)} st`
 /** How near to an end the pointer has to be to grab it, in pixels. */
@@ -94,9 +94,8 @@ export function EditSound({ hash, name, place, edit: first, bars: firstBars, tem
   }
   const apply = async () => {
     setBusy(true)
-    const to = 'clip' in place ? { clip: { ...place.clip, fit: fitted ? bars * BAR : null } } : place
     const view = useStore.getState().view
-    await update('edit_sound', { place: to, hash, name, edit: now })
+    await update('edit_sound', { place, hash, name, edit: now, ticks: fitted ? bars * BAR : null })
     setBusy(false)
     if (useStore.getState().view !== view) close()
   }
@@ -106,7 +105,7 @@ export function EditSound({ hash, name, place, edit: first, bars: firstBars, tem
         onPointerUp={() => { held.current = null }} onPointerCancel={() => { held.current = null }} />
       <p className="hint">Drag the two lines to choose the part to keep. It will last {time(length)}.</p>
       <div className="settings">
-        <label title="Makes it last that long at this tempo, without changing its pitch">Lasts
+        <label title="Makes it last that long, also when the tempo changes, without changing its pitch">Lasts
           <select aria-label="Lasts" value={fitted ? bars : 0} onChange={(e) => { setEdit(now); setBars(Number(e.target.value)) }}>
             <option value={0}>Its own length</option>
             {[...new Set([...BARS, ...(firstBars ? [firstBars] : [])])].sort((a, b) => a - b).map((n) => <option key={n} value={n} disabled={!lengthFor(n, edit, whole || 1, tempo)}>{barText(n)}</option>)}

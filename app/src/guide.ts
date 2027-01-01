@@ -57,15 +57,15 @@ export const GUIDE: Chapter[] = [
       ] },
       { title: 'Edit a sound', lines: [
         'Click the name of a sound and press **Edit…** below the steps. An audio clip in **Song** has the same button.',
-        'Drag the two lines to keep only a part. **Lasts** stretches a loop to a number of bars and **Pitch** tunes it, and neither changes the other.',
+        'Drag the two lines to keep only a part. **Lasts** stretches a loop to a number of bars and **Pitch** tunes it, and neither changes the other. A sound that lasts a number of bars is stretched again when you change the tempo.',
         '**Drums and loops** keeps hits crisp. Choose **Voices and chords** for sounds without hits.',
-        'The original is kept, so you can press **Edit…** again later to change or undo all of it. To chop a loop at your tempo, edit it first and then chop it.',
+        'The original is kept, so you can press **Edit…** again later to change or undo all of it.',
       ] },
       { title: 'Chop a loop', lines: [
         'Drop a loop on the beat, click its name, and press **Chop…** below the steps. An audio clip in **Song** has the same button.',
         'Choose whether to cut at the hits or into equal parts. Drag the lines until every piece starts right.',
         'Each piece gets a row and a pad. A new piece stops the one before it, and they share one mixer track.',
-        '**Place in** puts the pieces in the pattern so that the loop plays as before. Then move the steps around to flip it.',
+        '**Place in** puts the pieces in the pattern so that the loop plays as before. Then move the steps around to flip it. **Follow the tempo** stretches the pieces to fit your tempo, now and whenever it changes.',
       ] },
       { title: 'Patterns', lines: [
         'A pattern is one loop, 8 to 64 steps long. A song is made of patterns.',

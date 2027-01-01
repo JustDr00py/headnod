@@ -464,7 +464,7 @@ fn the_original_of_a_changed_sound_is_kept() {
     let mut bank = Bank::default();
     let original = bank.add("Loop", sound(0.1));
     let changed = bank.add("Loop", sound(0.2));
-    let made = Some(Box::new(model::Made { from: original.hash.clone(), edit: model::Edit { reverse: true, ..model::Edit::default() } }));
+    let made = Some(Box::new(model::Made { from: original.hash.clone(), edit: model::Edit { reverse: true, ..model::Edit::default() }, ticks: None }));
     let mut p = Project::default();
     p.apply(&model::Command::AddChannel { name: "Loop".into(), sample: Some(SampleRef { made, ..changed.clone() }) }).unwrap();
     let path = dir.path().join("song");

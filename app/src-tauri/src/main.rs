@@ -717,15 +717,12 @@ fn hear_piece(s: Shared, hash: String, from: f64, to: f64) -> Reply<()> {
     lock(&s).hear_piece(&hash, from, to)
 }
 
-/// Most seconds that an edited sound may last.
-const LONGEST: f64 = 1200.0;
-
 /// Works out a changed sound, or nothing if it is not changed. The lock is released meanwhile, because this can take a while.
 fn changed_sound(s: &Shared, hash: &str, edit: &Edit) -> Reply<Option<dsp::Sample>> {
     edit.check().map_err(text)?;
     let sample = lock(s).sample(hash).ok_or("This sound's file is missing.")?;
     let whole = sample.frames.len() as f64 / sample.rate.max(1) as f64;
-    if (edit.to.unwrap_or(whole).min(whole) - edit.from) * edit.length > LONGEST {
+    if (edit.to.unwrap_or(whole).min(whole) - edit.from) * edit.length > dsp::edit::LONGEST {
         return Err("That would be longer than 20 minutes.".into());
     }
     Ok((*edit != Edit::default()).then(|| dsp::edit::render(&sample, edit)))
@@ -752,14 +749,41 @@ fn sound_seconds(s: Shared, hash: String) -> Reply<f64> {
 }
 
 #[tauri::command]
-async fn edit_sound(s: Shared<'_>, place: session::Place, hash: String, name: String, edit: Edit) -> Reply<View> {
-    let sound = changed_sound(&s, &hash, &edit)?;
-    lock(&s).edit_sound(place, hash, &name, edit, sound)
+async fn edit_sound(s: Shared<'_>, place: session::Place, hash: String, name: String, edit: Edit, ticks: Option<f64>) -> Reply<View> {
+    let sound = match changed_sound(&s, &hash, &edit)? {
+        // It may have to change later, even if it is as long as it should be now.
+        None if ticks.is_some() => lock(&s).sample(&hash).map(|s| (*s).clone()),
+        sound => sound,
+    };
+    lock(&s).edit_sound(place, hash, &name, edit, ticks, sound)
 }
 
+/// With `follow`, the pieces are stretched so that the loop lasts its bars at any tempo.
 #[tauri::command]
-fn chop(s: Shared, hash: String, name: String, cuts: Vec<f64>, bars: Option<u32>, mute: Option<Id>) -> Reply<View> {
-    lock(&s).chop(&hash, &name, &cuts, bars, mute)
+async fn chop(s: Shared<'_>, hash: String, name: String, cuts: Vec<f64>, bars: Option<u32>, mute: Option<Id>, follow: bool) -> Reply<View> {
+    let made = match bars.filter(|_| follow) {
+        Some(bars) => {
+            let work = lock(&s).following_pieces(&hash, &cuts, bars)?;
+            let sounds = dsp::edit::render_all(&work.iter().map(|(s, m)| (s.clone(), m.edit.clone())).collect::<Vec<_>>());
+            Some(sounds.into_iter().zip(work.into_iter().map(|w| w.1)).collect())
+        }
+        None => None,
+    };
+    lock(&s).chop(&hash, &name, &cuts, bars, mute, made)
+}
+
+/// Changes the tempo and stretches the sounds that follow it. The lock is released for the slow part.
+#[tauri::command]
+async fn set_tempo(s: Shared<'_>, bpm: f64) -> Reply<View> {
+    // Only other edits at the same moment make this take more than one turn.
+    for _ in 0..5 {
+        let work = lock(&s).to_stretch(bpm)?;
+        let mut made = dsp::edit::render_all(&work.iter().map(|w| (w.original.clone(), w.edit.clone())).collect::<Vec<_>>());
+        if let Some(view) = lock(&s).retime(bpm, &work, &mut made)? {
+            return Ok(view);
+        }
+    }
+    Err("The project kept changing. Set the tempo again.".into())
 }
 
 #[derive(Serialize)]
@@ -1227,7 +1251,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             view, edit, end_gesture, undo, redo, select_pattern, play, stop, set_song, edit_pattern, seek, record, inputs, outputs, set_sound, set_input, set_hear, set_side, record_audio, punch_in, set_loop, set_metronome, set_tidy, focus_channel,
             release_keys, key, pad, show_pads, record_moves, midi_devices, set_midi_device, link_knob, learn_pads, finish_pads, forget_pads, transport, preview_channel, browse, library, install_pack, cancel_pack, remove_pack, own_sounds, add_own, pick_own, cancel_own, remove_own,
-            pick_sample_folder, preview_file, add_file, replace_sound, instrument_info, add_layer, add_audio, waveform, find_hits, hear_edit, edit_sound, stop_hearing, sound_seconds, hear_piece, chop, effects, eq_curve, spectrum, plugins, find_plugins, plugin_info, plugin_text, show_plugin, restart_plugin, export, new_project, open_project, save_project, versions, save_version, restore_version,
+            pick_sample_folder, preview_file, add_file, replace_sound, instrument_info, add_layer, add_audio, waveform, find_hits, hear_edit, edit_sound, set_tempo, stop_hearing, sound_seconds, hear_piece, chop, effects, eq_curve, spectrum, plugins, find_plugins, plugin_info, plugin_text, show_plugin, restart_plugin, export, new_project, open_project, save_project, versions, save_version, restore_version,
             unsaved, recover, forget_unsaved, bench_done
         ])
         .run(tauri::generate_context!());

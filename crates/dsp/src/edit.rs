@@ -11,6 +11,38 @@ const GAP: f64 = 0.003;
 /// Hits less clear than this do not count.
 const CLEAR: f32 = 0.05;
 
+/// Most seconds that an edited sound may last.
+pub const LONGEST: f64 = 1200.0;
+
+/// How much longer a part has to get to last some ticks at a tempo, as far as that is possible.
+pub fn length_for(ticks: f64, edit: &Edit, sample: &Sample, tempo: f64) -> f64 {
+    let end = sample.frames.len() as f64 / sample.rate.max(1) as f64;
+    let part = (edit.to.unwrap_or(end).min(end) - edit.from).max(1e-3);
+    let length = ticks * 60.0 / (tempo * model::PPQ as f64) / part;
+    // Rounding is no reason to work on a sound.
+    if (length - 1.0).abs() < 1e-5 { 1.0 } else { length.min(LONGEST / part).clamp(0.25, 4.0) }
+}
+
+/// Renders several at once, on a few threads so that the sound that is playing is not disturbed.
+pub fn render_all(work: &[(std::sync::Arc<Sample>, Edit)]) -> Vec<Sample> {
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get() / 2).clamp(1, 6);
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let mut done: Vec<(usize, Sample)> = std::thread::scope(|s| {
+        let hands: Vec<_> = (0..threads.min(work.len())).map(|_| s.spawn(|| {
+            let mut made = vec![];
+            loop {
+                let at = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let Some((sample, edit)) = work.get(at) else { break };
+                made.push((at, render(sample, edit)));
+            }
+            made
+        })).collect();
+        hands.into_iter().flat_map(|h| h.join().expect("rendering does not fail")).collect()
+    });
+    done.sort_by_key(|d| d.0);
+    done.into_iter().map(|d| d.1).collect()
+}
+
 pub fn render(sample: &Sample, edit: &Edit) -> Sample {
     let rate = sample.rate as f64;
     let end = sample.frames.len() as f64 / rate;
@@ -154,6 +186,23 @@ mod tests {
                 assert!(i == 0 || level(&out[at - 480..at - 120]) < 0.02, "hit {i} smears at {length} {tune}");
             }
         }
+    }
+
+    #[test]
+    fn many_are_rendered_in_order_to_last_their_ticks() {
+        let sample = std::sync::Arc::new(drums().0);
+        let ticks = |i: usize| 240.0 * (i + 1) as f64;
+        let work: Vec<_> = (0..8).map(|i| {
+            let part = Edit { from: i as f64 / 3.0, to: Some((i + 1) as f64 / 3.0), ..Edit::default() };
+            (sample.clone(), Edit { length: length_for(ticks(i), &part, &sample, 120.0), ..part })
+        }).collect();
+        for (i, s) in render_all(&work).iter().enumerate() {
+            // A tick is 25 frames. The longest would be six times as long, which is too much.
+            let wanted = (ticks(i) * 25.0).min(4.0 * 16_000.0);
+            assert!((s.frames.len() as f64 - wanted).abs() <= 4.0, "{i}: {}", s.frames.len());
+        }
+        assert_eq!(length_for(3840.0, &Edit::default(), &sample, 90.0), 1.0);
+        assert_eq!(length_for(3840.0, &Edit::default(), &sample, 400.0), 0.25);
     }
 
     #[test]
