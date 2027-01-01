@@ -32,6 +32,12 @@ export const GUIDE: Chapter[] = [
         'Hold [[Shift]] and drag up or down on a step to set how hard it hits. Dragging with the right button does the same.',
         'Quieter hits between the main ones, called ghost notes, make a beat feel played.',
       ] },
+      { title: 'Feel', lines: [
+        'The buttons below the steps choose what dragging on a step changes: **Steps**, **Volume**, **Timing** or **Rolls**.',
+        'With **Timing**, drag a hit left to play it early or right to play it late. Snares a little late and hi-hats a little early give a lazy, human groove.',
+        'With **Rolls**, click a hit to repeat it quickly within its step.',
+        'Click the name of a row to give it a swing of its own, next to the same buttons. Try more swing on the hi-hats than on the kick.',
+      ] },
       { title: 'Rows', lines: [
         'The coloured dot mutes a row. The knob sets its level.',
         'Click a name to hear the sound. Your keyboard then plays that sound too.',

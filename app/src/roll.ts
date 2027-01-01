@@ -61,7 +61,7 @@ export const setVelocity = (notes: Note[], keys: Keys, velocity: number): Edit =
 /** Snaps note starts to the nearest grid line inside the pattern. */
 export function quantize(notes: Note[], keys: Keys, grid: number, length: number): Edit {
   const last = Math.max(0, Math.ceil(length / grid) - 1) * grid
-  return change(notes, keys, (n) => ({ ...n, start: Math.min(last, Math.round(n.start / grid) * grid) }))
+  return change(notes, keys, (n) => ({ ...n, nudge: 0, start: Math.min(last, Math.round(n.start / grid) * grid) }))
 }
 
 export function stamp(notes: Note[], start: number, pitch: number, length: number, velocity: number, shape: number[]): Edit {

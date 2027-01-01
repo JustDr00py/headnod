@@ -75,7 +75,7 @@ fn effect(p: &mut Project, track: Option<u64>, id: &str) -> u64 {
 }
 
 fn note(start: u32, length: u32, pitch: u8) -> Note {
-    Note { start, length, pitch, velocity: 0.5 }
+    Note { start, length, pitch, velocity: 0.5, nudge: 0, roll: 1 }
 }
 
 fn plan(p: &Project, scene: Scene, rack: &Rack) -> Plan {

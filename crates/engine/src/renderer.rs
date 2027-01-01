@@ -312,6 +312,8 @@ pub struct Renderer {
     before: Option<f64>,
     /// Where playback last jumped to; audio clips fade in from there.
     entered: f64,
+    /// Whether it has jumped since notes were last played.
+    fresh: bool,
     /// Position and level of audio clips fading out where playback was before a jump.
     leaving: Option<(f64, f32)>,
     /// A replaced plan with audio clips still fading out: its position and level.
@@ -404,7 +406,8 @@ pub fn new(rate: u32) -> (Controller, Renderer) {
         random: 0x9E37_79B9,
         since: 0,
         before: None,
-        entered: -1.0,
+        entered: 0.0,
+        fresh: true,
         leaving: None,
         retiring: None,
         rendered: 0,
@@ -732,6 +735,7 @@ impl Renderer {
         }
         self.leave();
         self.entered = tick;
+        self.fresh = true;
         self.position = tick;
         self.looping = self.cycle.is_some_and(|c| tick < c.1);
         self.played = -1.0;
@@ -951,6 +955,18 @@ impl Renderer {
         }
     }
 
+    fn fire(&mut self, event: usize, per_frame: f64) {
+        let Some(p) = &mut self.plan else { return };
+        let e = &p.events[event];
+        let (pitch, velocity, length) = (e.pitch, e.velocity, e.length);
+        let c = &mut p.channels[e.channel];
+        let id = c.id;
+        if let Some(source) = c.source(pitch) {
+            self.release_finished(id, pitch);
+            self.start(source, Some(id), pitch, velocity, length / per_frame);
+        }
+    }
+
     /// Plays events due now, then moves the transport to the next event, loop point or `limit`.
     fn advance(&mut self, limit: usize) -> usize {
         if !self.playing {
@@ -970,19 +986,28 @@ impl Renderer {
             self.leave();
             self.position = (self.position - length).max(0.0);
             self.played = -1.0;
-            self.cursor = 0;
+            // What a pattern plays ahead of its start has just been heard.
+            self.cursor = self.plan.as_ref().map_or(0, |p| p.events.partition_point(|e| p.loops && e.tick < 0.0));
             self.entered = -1.0;
             self.looping = self.cycle.is_some();
         }
-        while let Some((id, source, velocity, pitch, length)) = self.plan.as_mut().and_then(|p| {
-            let e = p.events.get(self.cursor).filter(|e| e.tick <= self.position + tolerance)?;
-            let c = &mut p.channels[e.channel];
-            Some((c.id, c.source(e.pitch), e.velocity, e.pitch, e.length))
-        }) {
+        if std::mem::take(&mut self.fresh) {
+            let (from, events) = (self.entered, self.plan.as_ref().map_or(&[][..], |p| &p.events));
+            self.cursor = events.partition_point(|e| e.tick < from);
+            // Notes that belong here but play a little early would be missed.
+            for i in events.partition_point(|e| e.tick < from - model::STEP as f64)..self.cursor {
+                if self.plan.as_ref().is_some_and(|p| p.events[i].written + tolerance >= from) {
+                    self.fire(i, per_frame);
+                }
+            }
+        }
+        // Those of the bar after a loop are not part of it.
+        let until = self.cycle.filter(|_| self.looping).map_or(f64::INFINITY, |c| c.1 - tolerance);
+        while let Some(e) = self.plan.as_ref().and_then(|p| p.events.get(self.cursor)).filter(|e| e.tick <= self.position + tolerance) {
+            let inside = e.written < until;
             self.cursor += 1;
-            if let Some(source) = source {
-                self.release_finished(id, pitch);
-                self.start(source, Some(id), pitch, velocity, length / per_frame);
+            if inside {
+                self.fire(self.cursor - 1, per_frame);
             }
         }
         self.played = self.position + tolerance;

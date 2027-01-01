@@ -110,6 +110,10 @@ pub enum Command {
     SetPatternSteps { pattern: Id, steps: u32 },
     /// Sets one sequencer step, or clears it when `velocity` is `None`.
     SetStep { pattern: Id, channel: Id, step: u32, velocity: Option<f32> },
+    /// Sets how the hits of a step are played: ticks late, or early if negative, and how often.
+    SetHit { pattern: Id, channel: Id, step: u32, nudge: i32, roll: u8 },
+    /// `None` follows the project's swing.
+    SetChannelSwing { channel: Id, swing: Option<f32> },
     AddClip { lane: usize, pattern: Id, start: u32, length: u32 },
     /// Puts audio on the timeline with its own mixer track, which clips of the same audio share, or on
     /// `track` if that exists.
@@ -156,6 +160,11 @@ pub enum EditError {
     Layers,
     #[error("only audio clips can be split")]
     NotAudio,
+}
+
+fn check_feel(nudge: i32, roll: u8) -> Result<(), EditError> {
+    let fine = (-MAX_NUDGE..=MAX_NUDGE).contains(&nudge) && (1..=MAX_ROLL).contains(&roll);
+    if fine { Ok(()) } else { Err(EditError::Range("timing")) }
 }
 
 pub(crate) fn check(value: f32, min: f32, max: f32, what: &'static str) -> Result<f32, EditError> {
@@ -214,7 +223,7 @@ impl Project {
 
     fn push_channel(&mut self, id: Id, name: &str, sample: Option<SampleRef>, synth: Option<Synth>, track: Id) {
         self.channels.push(Channel {
-            id, name: name.into(), sample, shape: Shape::default(), layers: vec![], synth, instrument: None, plugin: None, external: None, gain: CHANNEL_GAIN, pan: 0.0, muted: false, timeline: false, group: None, track: Some(track),
+            id, name: name.into(), sample, shape: Shape::default(), layers: vec![], synth, instrument: None, plugin: None, swing: None, external: None, gain: CHANNEL_GAIN, pan: 0.0, muted: false, timeline: false, group: None, track: Some(track),
         });
     }
 
@@ -354,7 +363,7 @@ impl Project {
                     let end = p.steps * STEP;
                     for (i, id) in ids.iter().enumerate() {
                         let long = starts.get(i + 1).unwrap_or(length) - starts[i];
-                        let notes = (starts[i]..end).step_by(*length as usize).map(|start| Note { start, length: long, pitch: ROOT_PITCH, velocity: 0.8 });
+                        let notes = (starts[i]..end).step_by(*length as usize).map(|start| Note { start, length: long, pitch: ROOT_PITCH, velocity: 0.8, nudge: 0, roll: 1 });
                         p.notes.insert(*id, notes.collect());
                     }
                 }
@@ -660,7 +669,7 @@ impl Project {
                             found = true;
                         }
                         if !found {
-                            notes.push(Note { start: from, length: STEP, pitch, velocity: *v });
+                            notes.push(Note { start: from, length: STEP, pitch, velocity: *v, nudge: 0, roll: 1 });
                             notes.sort_by_key(|n| (n.start, n.pitch));
                         }
                     }
@@ -736,10 +745,23 @@ impl Project {
             SetLaneMuted { lane, muted } => {
                 self.song.lanes.get_mut(*lane).ok_or(EditError::Range("lane"))?.muted = *muted;
             }
+            SetHit { pattern, channel, step, nudge, roll } => {
+                check_feel(*nudge, *roll)?;
+                self.channel_mut(*channel)?;
+                let notes = self.pattern_mut(*pattern)?.notes.get_mut(channel);
+                for n in notes.into_iter().flatten().filter(|n| n.start / STEP == *step) {
+                    (n.nudge, n.roll) = (*nudge, *roll);
+                }
+            }
+            SetChannelSwing { channel, swing } => {
+                let swing = swing.map(|s| check(s, 0.0, 1.0, "swing")).transpose()?;
+                self.channel_mut(*channel)?.swing = swing;
+            }
             SetNotes { pattern, channel, notes } => {
                 self.channel_mut(*channel)?;
                 for n in notes {
                     check(n.velocity, 0.0, 1.0, "velocity")?;
+                    check_feel(n.nudge, n.roll)?;
                     if n.pitch > 127 || n.length == 0 || n.length > MAX_STEPS * STEP || n.start >= MAX_STEPS * STEP {
                         return Err(EditError::Range("note"));
                     }

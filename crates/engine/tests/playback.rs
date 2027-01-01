@@ -101,7 +101,7 @@ fn mute_and_solo_silence_the_right_tracks() {
 fn chords_and_overlaps_ring_together_but_finished_notes_are_cut() {
     let mut p = clicks(&[]);
     let channel = p.channels[0].id;
-    let note = |start, length, pitch| Note { start, length, pitch, velocity: 0.1 };
+    let note = |start, length, pitch| Note { start, length, pitch, velocity: 0.1, nudge: 0, roll: 1 };
     // A chord lasting two steps, a note inside it, then one after it ends.
     let notes = vec![note(0, 480, 60), note(0, 480, 64), note(0, 480, 67), note(240, 240, 72), note(480, 240, 65)];
     p.apply(&SetNotes { pattern: 1, channel, notes }).unwrap();
@@ -121,7 +121,7 @@ fn synth_project(notes: Vec<Note>) -> Project {
 
 #[test]
 fn synth_notes_last_as_long_as_they_are_written() {
-    let note = |start, length| Note { start, length, pitch: 60, velocity: 1.0 };
+    let note = |start, length| Note { start, length, pitch: 60, velocity: 1.0, nudge: 0, roll: 1 };
     // One step, then four steps, with silence between.
     let p = synth_project(vec![note(0, 240), note(960, 960)]);
     let out = render_offline(plan(&p, &sample(1)), RATE, 1);
@@ -149,7 +149,7 @@ fn live_notes_sound_until_released_even_when_stopped() {
 
 #[test]
 fn a_full_synth_chord_never_allocates() {
-    let notes = (0..64).map(|i| Note { start: i * 30, length: 3000, pitch: 30 + i as u8, velocity: 0.5 }).collect();
+    let notes = (0..64).map(|i| Note { start: i * 30, length: 3000, pitch: 30 + i as u8, velocity: 0.5, nudge: 0, roll: 1 }).collect();
     let p = synth_project(notes);
     let (mut c, mut r) = new(RATE);
     c.set_plan(plan(&p, &sample(1))).unwrap();
@@ -813,7 +813,7 @@ mod instruments {
         let channel = p.channels[0].id;
         p.apply(&SetChannelGain { channel, gain: 1.0 }).unwrap();
         p.apply(&SetMasterGain { gain: 1.0 }).unwrap();
-        let notes = notes.iter().map(|n| Note { start: n.0 * STEP, length: n.1 * STEP, pitch: n.2, velocity: n.3 }).collect();
+        let notes = notes.iter().map(|n| Note { start: n.0 * STEP, length: n.1 * STEP, pitch: n.2, velocity: n.3, nudge: 0, roll: 1 }).collect();
         p.apply(&SetNotes { pattern: 1, channel, notes }).unwrap();
         p
     }
@@ -982,7 +982,7 @@ fn busy_song() -> Project {
     for i in 0..9 {
         p.apply(&AddSynth { name: format!("Synth {i}"), synth: Synth::default() }).unwrap();
         let (channel, track) = (p.channels.last().unwrap().id, p.channels.last().unwrap().track);
-        let notes = (0..8).map(|n| Note { start: n * 2 * STEP + i * 7, length: 3 * STEP, pitch: 40 + (n * 5 + i) as u8, velocity: 0.4 }).collect();
+        let notes = (0..8).map(|n| Note { start: n * 2 * STEP + i * 7, length: 3 * STEP, pitch: 40 + (n * 5 + i) as u8, velocity: 0.4, nudge: 0, roll: 1 }).collect();
         p.apply(&SetNotes { pattern: 1, channel, notes }).unwrap();
         let kind = [EffectKind::Reverb, EffectKind::Drive, EffectKind::Compressor][i as usize % 3];
         p.apply(&AddEffect { track, kind }).unwrap();
@@ -1090,7 +1090,7 @@ fn external_row() -> (Project, Id) {
 fn synths_outside_get_notes_for_the_exact_frame() {
     use external::Act::*;
     let (mut p, id) = external_row();
-    let note = |start, length, pitch| Note { start, length, pitch, velocity: 0.5 };
+    let note = |start, length, pitch| Note { start, length, pitch, velocity: 0.5, nudge: 0, roll: 1 };
     p.apply(&SetNotes { pattern: 1, channel: id, notes: vec![note(0, 480, 60), note(240, 240, 64), note(960, 240, 60)] }).unwrap();
     let got = orders(&p, |c| c.play().unwrap(), 60);
     let on = |note, pitch| On { note, pitch, velocity: 0.5 };
@@ -1197,4 +1197,74 @@ fn what_follows_the_tempo_gets_even_pulses() {
     assert_eq!(orders(&p, |c| c.play().unwrap(), 30), []);
     let got = orders(&p, |c| { c.clock(true).unwrap(); c.play().unwrap() }, 1);
     assert_eq!(got.len(), 2);
+}
+
+/// Plays for some frames in blocks of 256.
+fn listen(r: &mut engine::Renderer, frames: usize) -> Vec<usize> {
+    let mut out = vec![[0.0; 2]; frames];
+    out.chunks_mut(256).for_each(|b| r.process(b));
+    onsets(&out)
+}
+
+#[test]
+fn hits_play_early_late_and_in_rolls() {
+    let mut p = clicks(&[0, 2, 4, 8]);
+    let channel = p.channels[0].id;
+    // A tick is 25 frames.
+    for (step, nudge, roll) in [(2, 20, 1), (4, -20, 1), (8, 0, 3)] {
+        p.apply(&SetHit { pattern: 1, channel, step, nudge, roll }).unwrap();
+    }
+    assert!(p.apply(&SetHit { pattern: 1, channel, step: 0, nudge: 121, roll: 1 }).is_err());
+    assert!(p.apply(&SetHit { pattern: 1, channel, step: 0, nudge: 0, roll: 0 }).is_err());
+    assert_eq!(onsets(&render_offline(plan(&p, &sample(1)), RATE, 1)), [0, 12_500, 23_500, 48_000, 50_000, 52_000]);
+}
+
+#[test]
+fn rows_can_swing_on_their_own() {
+    let mut p = clicks(&[1]);
+    let channel = p.channels[0].id;
+    p.apply(&SetSwing { amount: 0.5 }).unwrap();
+    p.apply(&SetChannelSwing { channel, swing: Some(0.0) }).unwrap();
+    assert_eq!(onsets(&render_offline(plan(&p, &sample(1)), RATE, 1)), [6000]);
+    p.apply(&SetChannelSwing { channel, swing: None }).unwrap();
+    assert_eq!(onsets(&render_offline(plan(&p, &sample(1)), RATE, 1)), [7500]);
+}
+
+#[test]
+fn an_early_first_hit_is_neither_lost_nor_doubled() {
+    let (mut p, s) = (clicks(&[0, 4]), sample(1));
+    let channel = p.channels[0].id;
+    p.apply(&SetHit { pattern: 1, channel, step: 0, nudge: -20, roll: 1 }).unwrap();
+    let (mut c, mut r) = new(RATE);
+    c.set_plan(plan(&p, &s)).unwrap();
+    c.play().unwrap();
+    // At once when playback starts, and ahead of time whenever it repeats.
+    assert_eq!(listen(&mut r, 2 * 96_000), [0, 24_000, 95_500, 120_000, 191_500]);
+
+    p.apply(&AddClip { lane: 0, pattern: 1, start: 0, length: 3 * BAR }).unwrap();
+    let song = |p: &Project| Plan::compile(p, Scene::Song, |_: &str| Some(s.clone())).unwrap();
+    let (mut c, mut r) = new(RATE);
+    c.set_plan(song(&p)).unwrap();
+    c.seek(BAR as f64).unwrap();
+    // An edit while it is stopped must not bring back what came before.
+    r.process(&mut [[0.0; 2]; 256]);
+    c.set_plan(song(&p)).unwrap();
+    c.play().unwrap();
+    assert_eq!(listen(&mut r, 96_000), [0, 24_000, 95_500]);
+    // Looping the second bar plays its own first hit, not that of the third.
+    let (mut c, mut r) = new(RATE);
+    c.set_plan(song(&p)).unwrap();
+    c.set_loop(Some((BAR as f64, 2.0 * BAR as f64))).unwrap();
+    c.seek(BAR as f64).unwrap();
+    c.play().unwrap();
+    assert_eq!(listen(&mut r, 2 * 96_000), [0, 24_000, 96_000, 120_000]);
+}
+
+#[test]
+fn a_moved_hit_still_cuts_the_one_before() {
+    let mut p = clicks(&[0, 1]);
+    let channel = p.channels[0].id;
+    p.apply(&SetHit { pattern: 1, channel, step: 1, nudge: -40, roll: 1 }).unwrap();
+    let out = render_offline(plan(&p, &sample(90_000)), RATE, 1);
+    assert_eq!([out[3000][0], out[8000][0]].map(|x| x.round()), [1.0, 1.0]);
 }

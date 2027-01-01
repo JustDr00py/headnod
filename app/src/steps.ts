@@ -37,6 +37,24 @@ export function velocities(notes: Note[] | undefined, steps: number): (number | 
   return out
 }
 
+/** Most ticks that a hit is moved by, as in Rust. */
+export const MAX_NUDGE = STEP / 2
+const ROLLS = [1, 2, 3, 4, 6, 8]
+
+/** How the hits of a step are played. */
+export function feel(notes: Note[] | undefined, step: number): { nudge: number; roll: number } {
+  const n = notes?.find((n) => Math.floor(n.start / STEP) === step)
+  return { nudge: n?.nudge ?? 0, roll: n?.roll ?? 1 }
+}
+
+/** The next number of hits for a step, or the one before. Starts over at the ends. */
+export function nextRoll(roll: number, way: 1 | -1): number {
+  const at = ROLLS.findIndex((r) => r >= roll)
+  return ROLLS[(at + way + ROLLS.length) % ROLLS.length]!
+}
+
+export const nudgeText = (ticks: number, tempo: number) => `${ticks < 0 ? '−' : '+'}${Math.round((Math.abs(ticks) * 60000) / tempo / 960)}`
+
 /** Bars, beats and steps, counted from one the way musicians do. */
 export function clock(ticks: number): string {
   const step = Math.floor(ticks / STEP)

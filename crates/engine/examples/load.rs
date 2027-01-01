@@ -11,7 +11,7 @@ fn main() {
         for _ in 0..tracks {
             p.apply(&Command::AddSynth { name: "Synth".into(), synth: Default::default() }).unwrap();
             let (channel, track) = p.channels.last().map(|c| (c.id, c.track)).unwrap();
-            let notes = (0..4).map(|i| Note { start: 0, length: 3840, pitch: 48 + i * 4, velocity: 0.3 }).collect();
+            let notes = (0..4).map(|i| Note { start: 0, length: 3840, pitch: 48 + i * 4, velocity: 0.3, nudge: 0, roll: 1 }).collect();
             p.apply(&Command::SetNotes { pattern: 1, channel, notes }).unwrap();
             for kind in [EffectKind::Eq, EffectKind::Compressor, EffectKind::Reverb, EffectKind::Drive] {
                 p.apply(&Command::AddEffect { track, kind }).unwrap();

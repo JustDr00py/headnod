@@ -25,6 +25,9 @@ For one of the instruments in a SoundFont, the path goes on with its bank and pr
 Instruments can be very large, so they are not copied into the project.
 A `path` that starts with `library:/` is inside the Sound Library, wherever that is on this computer. `key` is the pitch that new steps use.
 
+A note may have `nudge`, the ticks that it plays late (or early if negative, up to 120), and `roll`, the number of hits that its
+length is divided into. A channel may have its own `swing`.
+
 A sound that was edited has `made`: the hash of the original in `from`, whose audio is kept as well, and the `edit`
 that turned it into this one. With `ticks`, it is stretched again to last that long whenever the tempo changes.
 

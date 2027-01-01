@@ -14,6 +14,7 @@ import { LayerPanel } from './LayerPanel'
 import { computerKeys, setTyping } from './keys'
 import { Chop } from './Chop'
 import { EditSound } from './EditSound'
+import { StepTools } from './StepTools'
 import { Mixer } from './Mixer'
 import { NameField } from './NameField'
 import { PadPanel } from './PadPanel'
@@ -322,14 +323,14 @@ export function App() {
         {tab === 'Notes' && <Roll key={`${focused!.id}:${pattern.id}`} channels={beats} channel={focused!} pattern={pattern} onChannel={openNotes} onClose={() => setNotes(false)} />}
         {tab === 'Beat' && <>
           <div className="beat">
-            <Sequencer channels={beats} pattern={pattern} focus={view.focus} onOpenNotes={openNotes} onAddSynth={() => addSynth('Round bass')} synths={view.synths} />
+            <Sequencer tempo={project.tempo} channels={beats} pattern={pattern} focus={view.focus} onOpenNotes={openNotes} onAddSynth={() => addSynth('Round bass')} synths={view.synths} />
             {panels.pads && <PadPanel channels={beats} pads={view.pads} keyboards={view.keyboards} />}
           </div>
+          <StepTools channel={beats.find((c) => c.id === view.focus)} swing={project.swing} />
           {focused?.instrument && <InstrumentPanel channel={focused.id} instrument={focused.instrument} />}
           {focused?.external && <ExternalPanel channel={focused} external={focused.external} />}
           {focused?.plugin && <PluginStrip owner={focused.id} plugin={focused.plugin} />}
           {focused?.sample && !focused.synth && !focused.timeline && <LayerPanel channel={focused} />}
-          <p className="hint">Click or drag to paint steps · right-drag or Shift-drag up and down to set how hard a step hits</p>
         </>}
         {plugin !== null && <PluginPanel key={plugin} project={project} owner={plugin} trouble={view.plugins[plugin]} />}
         {eq !== null && <EqPanel key={eq} project={project} id={eq} />}

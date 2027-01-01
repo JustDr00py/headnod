@@ -55,6 +55,8 @@ pub struct Plan {
     /// Ticks per second.
     pub(crate) speed: f64,
     pub(crate) length: f64,
+    /// Whether it is one pattern, which repeats.
+    pub(crate) loops: bool,
     pub(crate) events: Vec<Event>,
     pub(crate) channels: Vec<PlanChannel>,
     /// Bus 0 is master; the rest are mixer tracks.
@@ -230,6 +232,8 @@ impl Automated {
 
 pub(crate) struct Event {
     pub tick: f64,
+    /// Where it is written, which is later if it plays early.
+    pub written: f64,
     pub channel: usize,
     pub velocity: f32,
     /// Note length in ticks.
@@ -490,20 +494,43 @@ impl Plan {
             }
         }).collect();
 
+        let swings: Vec<_> = project.channels.iter().map(|c| c.swing.unwrap_or(project.swing) as f64).collect();
+        let loops = matches!(scene, Scene::Pattern(_));
         let mut events = vec![];
         for (pattern, clip_start, clip_length) in clips {
             let Some(pattern) = project.pattern(pattern) else { continue };
             let (repeat, end) = (pattern.steps * STEP, clip_start + clip_length);
             for (channel, c) in channels.iter().enumerate() {
-                for n in pattern.notes.get(&c.id).into_iter().flatten().filter(|n| n.start < repeat) {
-                    let late = if n.start / STEP % 2 == 1 { project.swing as f64 * STEP as f64 / 2.0 } else { 0.0 };
+                let notes = pattern.notes.get(&c.id).map_or(&[][..], |n| n);
+                let notes = &notes[..notes.partition_point(|n| n.start < repeat)];
+                let swing = swings[channel];
+                let late = |n: &model::Note| n.nudge as f64 + if n.start / STEP % 2 == 1 { swing * STEP as f64 / 2.0 } else { 0.0 };
+                for n in notes {
+                    // A note that is written to end before the next one still does if either is moved.
+                    let until = n.start + n.length;
+                    let next = notes.get(notes.partition_point(|m| m.start < until)).map(|m| (m, m.start));
+                    let next = next.or(notes.first().map(|m| (m, m.start + repeat)).filter(|m| m.1 >= until));
+                    let gap = next.filter(|(m, _)| (n.nudge, m.nudge) != (0, 0)).map_or(f64::INFINITY, |(m, at)| (at - n.start) as f64 + late(m) - late(n));
+                    let lasts = (n.length as f64).min(gap.max(1.0));
                     for start in (clip_start + n.start..end).step_by(repeat as usize) {
-                        // Swing must not push a note past the end of its clip, where it might never play.
-                        let tick = (start as f64 + late).min(end as f64 - 1.0);
-                        // A pattern on its own may ring over the loop point; a clip ends where it is drawn.
-                        let room = if matches!(scene, Scene::Song) { end as f64 - tick } else { f64::INFINITY };
-                        let length = (n.length as f64).min(room);
-                        events.push(Event { tick, channel, velocity: n.velocity, length, pitch: n.pitch });
+                        for hit in 0..n.roll {
+                            let after = n.length as f64 * hit as f64 / n.roll as f64;
+                            let written = start as f64 + after;
+                            if written >= end as f64 || after >= lasts {
+                                break;
+                            }
+                            // Nothing may be pushed past the end of its clip, where it might never play.
+                            let tick = (written + late(n)).min(end as f64 - 1.0);
+                            // A pattern on its own may ring over the loop point; a clip ends where it is drawn.
+                            let room = if matches!(scene, Scene::Song) { end as f64 - tick } else { f64::INFINITY };
+                            let length = (n.length as f64 / n.roll as f64).min(lasts - after).min(room);
+                            let event = Event { tick, written, channel, velocity: n.velocity, length, pitch: n.pitch };
+                            if tick < 0.0 && loops {
+                                // The next time round, it comes before the loop starts over.
+                                events.push(Event { tick: tick + end as f64, written: end as f64, ..event });
+                            }
+                            events.push(event);
+                        }
                     }
                 }
             }
@@ -514,7 +541,7 @@ impl Plan {
             Scene::Pattern(_) => (vec![], vec![]),
         };
         let speed = PPQ as f64 * project.tempo / 60.0;
-        Some(Self { speed, length: length as f64, events, channels, buses, clips, automation, keys, late: 0, after: Delay::default() })
+        Some(Self { speed, length: length as f64, loops, events, channels, buses, clips, automation, keys, late: 0, after: Delay::default() })
     }
 
     /// Lets the plugins of `project`, from which this was compiled, play. Without this, or before they

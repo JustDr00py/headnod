@@ -1,24 +1,25 @@
 import { addExternal, synthName } from './ExternalPanel'
 import { NameField } from './NameField'
-import { type PointerEvent, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { type MouseEvent, type PointerEvent, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { decibels } from './controls'
 import { useDropZone } from './drop'
 import { layerDrop, MAX_LAYERS } from './LayerPanel'
 import { call, type Channel, edit, endGesture, type Pattern, STEP, stepPitch, togglePanel, update, useStore, withFile } from './store'
-import { GAP, padFor, passed, ROW, stepAt, stepX, velocities } from './steps'
+import { feel, GAP, MAX_NUDGE, nextRoll, nudgeText, padFor, passed, ROW, stepAt, stepX, velocities } from './steps'
 import { channelColor, INK } from './theme'
 import { onTransport } from './transport'
 import { Icon, Knob } from './ui'
 
 const clamp = (x: number) => Math.min(1, Math.max(0.05, x))
 
-export function Sequencer({ channels, pattern, focus, onOpenNotes, onAddSynth, synths }: {
-  channels: Channel[]; pattern: Pattern; focus: number | null; onOpenNotes: (channel: number) => void; onAddSynth: () => void; /** Synthesizers connected by MIDI. */ synths: string[]
+export function Sequencer({ tempo, channels, pattern, focus, onOpenNotes, onAddSynth, synths }: {
+  tempo: number; channels: Channel[]; pattern: Pattern; focus: number | null; onOpenNotes: (channel: number) => void; onAddSynth: () => void; /** Synthesizers connected by MIDI. */ synths: string[]
 }) {
   const grid = useRef<HTMLDivElement>(null)
   const canvas = useRef<HTMLCanvasElement>(null)
   const head = useRef<HTMLDivElement>(null)
-  const drag = useRef<{ row: number; velocity: number | null; step: number; startY: number; level: boolean } | null>(null)
+  const drag = useRef<{ row: number; velocity: number | null; step: number; startY: number; level: boolean; /** Where a hit that is being moved was, and where the drag began. */ move?: { from: number; nudge: number; roll: number; startX: number } } | null>(null)
+  const tool = useStore((s) => s.tool)
   const zone = useRef<HTMLElement>(null)
   /** The row under a dragged sound, one past the last for a new row, and whether it would be a layer there. */
   const [aim, setAim] = useState<{ row: number; layer: boolean } | null>(null)
@@ -45,16 +46,33 @@ export function Sequencer({ channels, pattern, focus, onOpenNotes, onAddSynth, s
     channels.forEach((channel, row) => {
       const y = row * ROW + 4
       const [w, h] = [pad - 4, ROW - 8]
-      velocities(pattern.notes[channel.id], pattern.steps).forEach((v, step) => {
-        const x = stepX(step, pad) + 2
-        g.globalAlpha = channel.muted ? 0.35 : 1
-        g.fillStyle = Math.floor(step / 4) % 2 ? '#212b32' : '#2a363f'
+      const row_ = velocities(pattern.notes[channel.id], pattern.steps)
+      const alpha = channel.muted ? 0.35 : 1
+      const cell = (x: number) => {
         g.beginPath()
         g.roundRect(x, y, w, h, 5)
+      }
+      g.globalAlpha = alpha
+      row_.forEach((_, step) => {
+        g.fillStyle = Math.floor(step / 4) % 2 ? '#212b32' : '#2a363f'
+        cell(stepX(step, pad) + 2)
         g.fill()
+      })
+      // After all squares, because a hit that is early or late reaches over the next one.
+      row_.forEach((v, step) => {
         if (v === null) return
-        const alpha = g.globalAlpha
+        const { nudge, roll } = feel(pattern.notes[channel.id], step)
+        const x = stepX(step, pad) + 2 + (nudge / STEP) * pad
+        if (nudge) {
+          // An edge, so that hits which touch stay apart.
+          g.fillStyle = INK.well
+          g.globalAlpha = 1
+          g.beginPath()
+          g.roundRect(x - 2, y - 1, w + 4, h + 2, 6)
+          g.fill()
+        }
         g.save()
+        cell(x)
         g.clip()
         // Louder steps fill higher.
         g.fillStyle = channelColor(channel.id)
@@ -62,10 +80,23 @@ export function Sequencer({ channels, pattern, focus, onOpenNotes, onAddSynth, s
         g.fillRect(x, y, w, h)
         g.globalAlpha = alpha
         g.fillRect(x, y + h * (1 - v), w, h)
+        g.fillStyle = INK.well
+        for (let hit = 1; hit < roll; hit++) g.fillRect(x + (w * hit) / roll - 1, y, 2, h)
         g.restore()
+        const text = tool === 'timing' && nudge ? nudgeText(nudge, tempo) : tool === 'rolls' && roll > 1 ? `×${roll}` : ''
+        if (!text) return
+        g.font = '600 11px Inter, system-ui, sans-serif'
+        g.textAlign = 'center'
+        const wide = g.measureText(text).width + 8
+        g.fillStyle = INK.well
+        g.beginPath()
+        g.roundRect(x + (w - wide) / 2, y + h / 2 - 8, wide, 16, 4)
+        g.fill()
+        g.fillStyle = INK.cream
+        g.fillText(text, x + w / 2, y + h / 2 + 4)
       })
     })
-  }, [channels, pattern, width, height, pad])
+  }, [channels, pattern, width, height, pad, tool, tempo])
 
   const rowAt = (y: number) => {
     const row = Math.floor((y - canvas.current!.getBoundingClientRect().top) / ROW)
@@ -109,6 +140,17 @@ export function Sequencer({ channels, pattern, focus, onOpenNotes, onAddSynth, s
   const set = (row: number, step: number, velocity: number | null) =>
     void edit({ type: 'setStep', pattern: pattern.id, channel: channels[row]!.id, step, velocity }, true)
 
+  const hit = (row: number, step: number, nudge: number, roll: number) =>
+    void edit({ type: 'setHit', pattern: pattern.id, channel: channels[row]!.id, step, nudge, roll }, true)
+  /** Puts a hit back on the beat. */
+  const straighten = (e: MouseEvent<HTMLCanvasElement>) => {
+    const row = Math.floor(e.nativeEvent.offsetY / ROW)
+    const step = stepAt(e.nativeEvent.offsetX, pattern.steps, pad)
+    const notes = pattern.notes[channels[row]?.id ?? -1]
+    if (tool === 'timing' && step !== null && feel(notes, step).nudge) hit(row, step, 0, feel(notes, step).roll)
+    void endGesture()
+  }
+
   const down = (e: PointerEvent<HTMLCanvasElement>) => {
     const { offsetX, offsetY } = e.nativeEvent
     const row = Math.floor(offsetY / ROW)
@@ -117,7 +159,19 @@ export function Sequencer({ channels, pattern, focus, onOpenNotes, onAddSynth, s
     if (step === null || !channel || e.button > 2) return
     e.currentTarget.setPointerCapture(e.pointerId)
     const now = velocities(pattern.notes[channel.id], pattern.steps)[step] ?? null
-    const level = e.shiftKey || e.button === 2
+    if (tool === 'rolls' || tool === 'timing') {
+      if (now === null) return
+      const { nudge, roll } = feel(pattern.notes[channel.id], step)
+      if (tool === 'rolls') {
+        drag.current = { row, step, velocity: now, startY: offsetY, level: false, move: { from: nudge, nudge, roll, startX: NaN } }
+        return hit(row, step, nudge, nextRoll(roll, e.button === 2 || e.shiftKey ? -1 : 1))
+      }
+      drag.current = { row, step, velocity: now, startY: offsetY, level: false, move: { from: nudge, nudge, roll, startX: offsetX } }
+      return
+    }
+    // Setting how hard a step hits must not add one.
+    if (tool === 'volume' && now === null) return
+    const level = tool === 'volume' || e.shiftKey || e.button === 2
     const velocity = level ? (now ?? 0.8) : now === null ? 0.8 : null
     drag.current = { row, step, velocity, startY: offsetY, level }
     set(row, step, velocity)
@@ -130,6 +184,13 @@ export function Sequencer({ channels, pattern, focus, onOpenNotes, onAddSynth, s
   const track = (e: PointerEvent) => {
     const d = drag.current
     if (!d) return
+    if (d.move) {
+      const { from, startX, roll } = d.move
+      const nudge = Math.round(Math.max(-MAX_NUDGE, Math.min(MAX_NUDGE, from + ((e.nativeEvent.offsetX - startX) / pad) * STEP)))
+      if (Number.isNaN(nudge) || nudge === d.move.nudge) return
+      d.move.nudge = nudge
+      return hit(d.row, d.step, nudge, roll)
+    }
     if (d.level) return set(d.row, d.step, clamp((d.velocity ?? 0.8) + (d.startY - e.nativeEvent.offsetY) / 100))
     const step = stepAt(e.nativeEvent.offsetX, pattern.steps, pad)
     if (step !== null && step !== d.step) {
@@ -182,7 +243,7 @@ export function Sequencer({ channels, pattern, focus, onOpenNotes, onAddSynth, s
           <div className="ruler">
             {Array.from({ length: Math.ceil(pattern.steps / 4) }, (_, i) => <span key={i} style={{ left: stepX(i * 4, pad) + 3 }}>{Math.floor(i / 4) + 1}.{(i % 4) + 1}</span>)}
           </div>
-          <canvas ref={canvas} data-pad={pad} data-gap={GAP} style={{ width, height, background: INK.well }} onPointerDown={down} onPointerMove={move}
+          <canvas ref={canvas} data-pad={pad} data-gap={GAP} style={{ width, height, background: INK.well }} onPointerDown={down} onDoubleClick={straighten} onPointerMove={move}
             onPointerUp={release} onPointerCancel={up} onLostPointerCapture={up} onContextMenu={(e) => e.preventDefault()} />
           {aim && channels[aim.row] && <div className="rowTarget" style={{ top: 18 + aim.row * ROW, height: ROW, left: grid.current!.scrollLeft, width: Math.min(width, grid.current!.clientWidth) }}>
             <span className={aim.layer ? '' : 'on'}>Replace</span>

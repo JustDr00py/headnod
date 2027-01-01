@@ -5,7 +5,9 @@ import { create } from 'zustand'
 export const STEP = 240
 export const ROOT_PITCH = 60
 
-export interface Note { start: number; length: number; pitch: number; velocity: number }
+export interface Note { start: number; length: number; pitch: number; velocity: number; /** Ticks that it plays late, or early if negative. */ nudge?: number; /** How many hits its length is divided into. */ roll?: number }
+/** What dragging on a step in Beat changes. */
+export type Tool = 'steps' | 'volume' | 'timing' | 'rolls'
 export type Wave = 'sine' | 'triangle' | 'saw' | 'square'
 export interface Synth {
   wave: Wave; detune: number; sub: number; noise: number; cutoff: number; resonance: number
@@ -27,7 +29,7 @@ export interface SampleRef { hash: string; name: string; /** What it was made fr
 /** How one sample of a channel plays. Tuning is in semitones, delay in seconds. */
 export interface Shape { gain: number; tune: number; delay: number; muted: boolean }
 /** `sample` played by `shape`, and `layers` along with it. */
-export interface Channel { plugin?: Plugin; external?: External; instrument: Instrument | null; synth: Synth | null; id: number; name: string; sample: SampleRef | null; shape: Shape; layers: { sample: SampleRef; shape: Shape }[]; gain: number; pan: number; muted: boolean; timeline: boolean; /** Channels of one group stop each other, as pieces of a loop do. */ group?: number; track: number | null }
+export interface Channel { plugin?: Plugin; external?: External; instrument: Instrument | null; synth: Synth | null; id: number; name: string; sample: SampleRef | null; shape: Shape; layers: { sample: SampleRef; shape: Shape }[]; gain: number; pan: number; muted: boolean; /** In place of the project's. */ swing?: number; timeline: boolean; /** Channels of one group stop each other, as pieces of a loop do. */ group?: number; track: number | null }
 export interface Pattern { id: number; name: string; steps: number; notes: Record<string, Note[]> }
 export interface Audio { channel: number; seconds: number; offset: number; fit: number | null; takes?: TakeList }
 /** Takes of one loop, one after another in the sample. Each part lasts until the next. Times are seconds within a take. */
@@ -125,6 +127,8 @@ export type Command =
   | { type: 'addLane' }
   | { type: 'setLaneMuted'; lane: number; muted: boolean }
   | { type: 'setStep'; pattern: number; channel: number; step: number; velocity: number | null }
+  | { type: 'setHit'; pattern: number; channel: number; step: number; nudge: number; roll: number }
+  | { type: 'setChannelSwing'; channel: number; swing: number | null }
   | { type: 'setNotes'; pattern: number; channel: number; notes: Note[] }
 
 export interface Panels { browser: boolean; mixer: boolean; synth: boolean; layers: boolean; guide: boolean; pads: boolean }
@@ -158,8 +162,8 @@ export function togglePanel(name: keyof Panels) {
 /** What can be renamed where it is shown. */
 export type Named = 'pattern' | 'channel' | 'track'
 
-export const useStore = create<{ /** The EQ whose graph is open. */ eq: number | null; /** The loop being chopped. */ chopping: { hash: string; name: string; channel: number | null } | null; /** The sound being edited. */ editing: Editing | null; /** Which rows the pads show. */ bank: number; /** The channels that the pads on screen play, while they are there. */ pads: number[] | null; /** What has its name typed right now, such as pattern1. */ renaming: `${Named}${number}` | null; /** The channel or effect whose plugin settings are open. */ plugin: number | null; /** What is on this computer. */ plugins: PluginKind[]; /** Whether the Sound Library is open. */ library: boolean; /** A place that the sound browser should go to. */ goTo: string | null; view: View | null; error: string | null; typing: boolean; effects: EffectSpec[]; info: string | null; panels: Panels; /** Whose effects are showing. */ rack: number | 'master' | null; automate: { target: Target; x: number; y: number } | null }>(() => ({
-  eq: null, chopping: null, editing: null, bank: 0, pads: null, renaming: null, plugin: null, plugins: [], library: false, goTo: null, view: null, error: null, typing: false, effects: [], info: null, rack: null, automate: null, panels: { browser: (globalThis.innerWidth ?? 0) >= 1200, mixer: true, synth: true, layers: false, guide: false, pads: false, ...saved() },
+export const useStore = create<{ /** The EQ whose graph is open. */ eq: number | null; /** The loop being chopped. */ chopping: { hash: string; name: string; channel: number | null } | null; /** The sound being edited. */ editing: Editing | null; /** What dragging on a step changes. */ tool: Tool; /** Which rows the pads show. */ bank: number; /** The channels that the pads on screen play, while they are there. */ pads: number[] | null; /** What has its name typed right now, such as pattern1. */ renaming: `${Named}${number}` | null; /** The channel or effect whose plugin settings are open. */ plugin: number | null; /** What is on this computer. */ plugins: PluginKind[]; /** Whether the Sound Library is open. */ library: boolean; /** A place that the sound browser should go to. */ goTo: string | null; view: View | null; error: string | null; typing: boolean; effects: EffectSpec[]; info: string | null; panels: Panels; /** Whose effects are showing. */ rack: number | 'master' | null; automate: { target: Target; x: number; y: number } | null }>(() => ({
+  eq: null, chopping: null, editing: null, tool: 'steps', bank: 0, pads: null, renaming: null, plugin: null, plugins: [], library: false, goTo: null, view: null, error: null, typing: false, effects: [], info: null, rack: null, automate: null, panels: { browser: (globalThis.innerWidth ?? 0) >= 1200, mixer: true, synth: true, layers: false, guide: false, pads: false, ...saved() },
 }))
 
 /** Shows a place in the sound browser, opening it if it is hidden. */

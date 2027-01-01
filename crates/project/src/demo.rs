@@ -85,7 +85,7 @@ pub fn demo(bank: &mut Bank) -> Result<Project, Box<dyn Error>> {
     let keys = [(0, 0, 0.8), (11, 0, 0.45), (16, -4, 0.8), (26, -5, 0.6)];
     for (name, line) in [("Bass", &bass[..]), ("Keys", &keys[..])] {
         let notes = line.iter().map(|&(step, semitones, velocity)| Note {
-            start: step * STEP, length: 2 * STEP, pitch: (ROOT_PITCH as i32 + semitones) as u8, velocity,
+            start: step * STEP, length: 2 * STEP, pitch: (ROOT_PITCH as i32 + semitones) as u8, velocity, nudge: 0, roll: 1
         }).collect();
         p.apply(&Command::SetNotes { pattern: 1, channel: id(&p, name)?, notes })?;
     }

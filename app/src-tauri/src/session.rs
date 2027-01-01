@@ -1040,15 +1040,16 @@ impl Session {
         let project = self.history.project();
         let (Some(position), Some(pattern)) = (held.position, project.pattern(held.pattern)) else { return Ok(false) };
         let (limit, snap) = (pattern.steps * STEP, self.tidy.then_some(STEP));
+        let swing = project.channel(held.channel).and_then(|c| c.swing).unwrap_or(project.swing);
         let speed = project.tempo / 60.0 * PPQ as f64;
         let ticks = held.since.elapsed().as_secs_f64() * speed;
         let note = Note {
-            start: recorded_start(position, project.swing, snap, limit),
+            start: recorded_start(position, swing, snap, limit),
             length: recorded_length(ticks, snap, limit),
             pitch: held.pitch,
-            velocity: held.velocity,
+            velocity: held.velocity, nudge: 0, roll: 1
         };
-        let wait = until_heard(position, note.start, project.swing, limit);
+        let wait = until_heard(position, note.start, swing, limit);
         // A little longer, because sound is worked out ahead of time in blocks.
         let until = if wait > 0.0 { held.since + Duration::from_secs_f64(wait / speed + 0.05) } else { held.since };
         self.waiting.push(Waiting { until, pattern: held.pattern, channel: held.channel, note });

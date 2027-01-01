@@ -24,7 +24,7 @@ fn check_plugin(program: &Path, found: &std::sync::Arc<plugins::Catalogue>, d: &
     let (id, name) = (d.id.clone(), d.name.clone());
     p.apply(&if d.instrument { Command::AddPluginChannel { id: id.clone(), name: name.clone() } } else { Command::AddSynth { name: "Synth".into(), synth: Default::default() } })?;
     let (channel, track) = (p.channels[0].id, p.channels[0].track);
-    p.apply(&Command::SetNotes { pattern: 1, channel, notes: vec![Note { start: 0, length: 8 * STEP, pitch: 48, velocity: 0.8 }] })?;
+    p.apply(&Command::SetNotes { pattern: 1, channel, notes: vec![Note { start: 0, length: 8 * STEP, pitch: 48, velocity: 0.8, nudge: 0, roll: 1 }] })?;
     let render = |p: &model::Project, bank: &Bank| -> Result<(Vec<dsp::Frame>, Rack), Box<dyn Error>> {
         let rack = Rack::for_export(program.into(), found.clone(), p, 48_000, bank)?;
         let plan = Plan::compile(p, Scene::Pattern(1), |_: &str| None).ok_or("no pattern")?.with_plugins(p, &rack);
@@ -153,7 +153,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             p.apply(&model::Command::AddInstrument { instrument: model::Instrument { path: path.into(), name: "x".into(), key: 60 } })?;
             let (channel, pattern) = (p.channels[0].id, p.patterns[0].id);
             p.apply(&model::Command::SetPatternSteps { pattern, steps: 4 * keys.len() as u32 })?;
-            let note = |(i, k): (usize, &u8)| model::Note { start: i as u32 * 4 * model::STEP, length: 3 * model::STEP, pitch: *k, velocity: 0.8 };
+            let note = |(i, k): (usize, &u8)| model::Note { start: i as u32 * 4 * model::STEP, length: 3 * model::STEP, pitch: *k, velocity: 0.8, nudge: 0, roll: 1 };
             p.apply(&model::Command::SetNotes { pattern, channel, notes: keys.iter().enumerate().map(note).collect() })?;
             let started = std::time::Instant::now();
             let frames = render_offline(Plan::compile(&p, Scene::Pattern(pattern), &bank).ok_or("no pattern")?, 48_000, 1);
@@ -199,7 +199,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             for i in 0..tracks {
                 p.apply(&model::Command::AddSynth { name: format!("Synth {i}"), synth: Default::default() })?;
                 let (channel, track) = p.channels.last().map(|c| (c.id, c.track)).ok_or("no channel")?;
-                let notes = (0..4).map(|n| model::Note { start: 0, length: model::BAR, pitch: 48 + n * 4, velocity: 0.3 }).collect();
+                let notes = (0..4).map(|n| model::Note { start: 0, length: model::BAR, pitch: 48 + n * 4, velocity: 0.3, nudge: 0, roll: 1 }).collect();
                 p.apply(&model::Command::SetNotes { pattern: 1, channel, notes })?;
                 for kind in [model::EffectKind::Eq, model::EffectKind::Compressor, model::EffectKind::Reverb, model::EffectKind::Drive] {
                     p.apply(&model::Command::AddEffect { track, kind })?;

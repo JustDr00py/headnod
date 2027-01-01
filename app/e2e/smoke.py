@@ -1,6 +1,6 @@
 """Drives the real app through WebKitWebDriver: painting, velocity, undo, playback, patterns, crash recovery.
 
-Usage: python3 -I app/e2e/smoke.py [steps.png] [roll.png] [synth.png] [song.png] [audio.png] [effects.png] [recover.png] [versions.png] [palette.png] [shared.png] [record.png] [takes.png] [hear.png] [sound.png] [drop.png] [layer.png] [layers.png] [instrument.png] [library.png] [shelf.png] [kit.png] [eq.png] [punch.png] [part.png] [font.png] [guide.png] [plugins.png] [yours.png] [pads.png] [chop.png] [external.png] [knob.png] [moves.png] [devices.png] [edit.png]
+Usage: python3 -I app/e2e/smoke.py [steps.png] [roll.png] [synth.png] [song.png] [audio.png] [effects.png] [recover.png] [versions.png] [palette.png] [shared.png] [record.png] [takes.png] [hear.png] [sound.png] [drop.png] [layer.png] [layers.png] [instrument.png] [library.png] [shelf.png] [kit.png] [eq.png] [punch.png] [part.png] [font.png] [guide.png] [plugins.png] [yours.png] [pads.png] [chop.png] [external.png] [knob.png] [moves.png] [devices.png] [edit.png] [feel.png]
 (build the app first, the cli package for its demo project, and the example test_plugin of the plugins package; plays silently)
 """
 import threading
@@ -165,6 +165,46 @@ try:
     check("Shift-drag down lowers velocity", notes(0), {0: 0.4})
     drag([(0, 0)])
     check("clicking a lit pad clears it", notes(0), {})
+
+    # How single hits are played. Row 1 has steps 4 to 7.
+    plain = invoke("view")["project"]
+    snare = plain["channels"][1]["id"]
+    played = lambda: [(n["start"] // 240, n.get("nudge", 0), n.get("roll", 1)) for n in invoke("view")["project"]["patterns"][0]["notes"][str(snare)]]
+    tool = lambda name: (js("[...document.querySelectorAll('.stepTools .choice button')].find((b)=>b.textContent===arguments[0]).click()", name), time.sleep(0.2))
+    across = lambda step, by: call("POST", f"/session/{session}/actions", {"actions": [{"type": "pointer", "id": "mouse", "parameters": {"pointerType": "mouse"}, "actions": [
+        {"type": "pointerMove", "duration": 40, "x": by_[0], "y": by_[1]} if by_ else {"type": "pointerDown", "button": 0} for by_ in [js("const c=document.querySelector('.grid canvas'),r=c.getBoundingClientRect(),p=Number(c.dataset.pad);return [Math.round(r.x+arguments[0]*p+Math.floor(arguments[0]/4)*10+p/2),Math.round(r.y+63)]", step), None, js("const c=document.querySelector('.grid canvas'),r=c.getBoundingClientRect(),p=Number(c.dataset.pad);return [Math.round(r.x+arguments[0]*p+Math.floor(arguments[0]/4)*10+p/2+p*arguments[1]),Math.round(r.y+63)]", step, by)]] + [{"type": "pointerUp", "button": 0}]}]})
+    tool("Timing")
+    across(5, 0.25)
+    across(6, -3)
+    time.sleep(0.3)
+    check("dragging a hit sideways plays it late or early, but no more than half a step", [(s, abs(n - w) <= 6) for (s, n, _), w in zip(played(), [0, 60, -120, 0])], [(4, True), (5, True), (6, True), (7, True)])
+    drag([(0, 1)])
+    check("it does not add steps", len(played()), 4)
+    if len(sys.argv) > 36:
+        Path(sys.argv[36]).with_suffix(".2.png").write_bytes(base64.b64decode(call("GET", f"/session/{session}/screenshot")))
+    tool("Rolls")
+    drag([(7, 1)])
+    drag([(7, 1)])
+    check("clicking a hit divides it", played()[3], (7, 0, 3))
+    js("[...document.querySelectorAll('.name .sound')][1].click()")
+    time.sleep(0.3)
+    js("document.querySelector('.stepTools [role=slider]').focus()")
+    for _ in range(4):
+        press("\ue013")
+    check("a row can swing on its own", [invoke("view")["project"]["channels"][1].get("swing", 0) > 0, invoke("view")["project"]["swing"]], [True, 0])
+    if len(sys.argv) > 36:
+        Path(sys.argv[36]).write_bytes(base64.b64decode(call("GET", f"/session/{session}/screenshot")))
+    click("Follow the song")
+    check("or follow the song again", "swing" in invoke("view")["project"]["channels"][1], False)
+    tool("Volume")
+    drag([(4, 1), (4, 1, 20), (4, 1, 40)])
+    check("dragging down with Volume makes a hit quieter", notes(1)[4], 0.4)
+    tool("Steps")
+    for _ in range(12):
+        if invoke("view")["project"] == plain:
+            break
+        click("Undo")
+    check("undo takes all of it back", invoke("view")["project"] == plain, True)
 
     click("Play")
     time.sleep(1)

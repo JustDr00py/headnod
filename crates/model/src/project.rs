@@ -71,6 +71,9 @@ pub struct Channel {
     pub gain: f32,
     pub pan: f32,
     pub muted: bool,
+    /// Used in place of the project's, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swing: Option<f32>,
     /// Holds audio for clips in the song, so it is not offered in patterns.
     #[serde(default)]
     pub timeline: bool,
@@ -254,6 +257,26 @@ pub struct Note {
     pub length: u32,
     pub pitch: u8,
     pub velocity: f32,
+    /// Ticks that it plays after where it is written, or before if negative.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub nudge: i32,
+    /// How many hits its length is divided into.
+    #[serde(default = "one", skip_serializing_if = "is_one")]
+    pub roll: u8,
+}
+
+/// Most ticks that a note is moved by, which is half a step.
+pub const MAX_NUDGE: i32 = STEP as i32 / 2;
+pub const MAX_ROLL: u8 = 8;
+
+fn is_zero(x: &i32) -> bool {
+    *x == 0
+}
+fn one() -> u8 {
+    1
+}
+fn is_one(x: &u8) -> bool {
+    *x == 1
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

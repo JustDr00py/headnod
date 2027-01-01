@@ -87,7 +87,7 @@ export function Roll({ channels, channel, pattern, onChannel, onClose }: {
       g.fillRect(x(t), 0, 1, h)
     }
 
-    const bar = (n: Note) => g.roundRect(x(n.start) + 0.5, y(n.pitch) + 0.5, Math.max(3, n.length * zoom - 1.5), ROW - 2, 3)
+    const bar = (n: Note) => g.roundRect(x(n.start + (n.nudge ?? 0)) + 0.5, y(n.pitch) + 0.5, Math.max(3, n.length * zoom - 1.5), ROW - 2, 3)
     if (ghosts) {
       for (const c of channels) {
         if (c.id === channel.id) continue
@@ -105,6 +105,8 @@ export function Roll({ channels, channel, pattern, onChannel, onClose }: {
       bar(n)
       g.fill()
       g.globalAlpha = 1
+      g.fillStyle = INK.base
+      for (let hit = 1; hit < (n.roll ?? 1); hit++) g.fillRect(x(n.start + (n.nudge ?? 0) + (n.length * hit) / n.roll!), y(n.pitch), 1.5, ROW - 1)
       if (n.length * zoom > 26) {
         g.fillStyle = INK.base
         g.font = '10px system-ui'
