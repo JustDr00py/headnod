@@ -31,7 +31,7 @@
         "install -Dm644 app/src-tauri/icons/icon.png /app/share/icons/hicolor/256x256/apps/$FLATPAK_ID.png",
         "install -Dm644 packaging/flatpak/$FLATPAK_ID.desktop -t /app/share/applications",
         "install -Dm644 packaging/flatpak/$FLATPAK_ID.metainfo.xml -t /app/share/metainfo",
-        "install -Dm644 LICENSE -t /app/share/licenses/$FLATPAK_ID"
+        "install -Dm644 LICENSE THIRD-PARTY.txt -t /app/share/licenses/$FLATPAK_ID"
       ],
       "sources": [{ "type": "archive", "path": "source.tar", "strip-components": 0 }, "sources.json"]
     }

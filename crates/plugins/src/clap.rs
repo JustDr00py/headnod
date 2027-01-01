@@ -525,8 +525,12 @@ impl Player for Audio {
 
 // What the plugin may ask of the host. All of it is found through these fixed tables.
 
+const VERSION: &CStr = match CStr::from_bytes_with_nul(concat!(env!("CARGO_PKG_VERSION"), "\0").as_bytes()) {
+    Ok(v) => v,
+    Err(_) => panic!(),
+};
 static HOST: clap_host = clap_host {
-    clap_version: CLAP_VERSION, host_data: null_mut(), name: c"Headnod".as_ptr(), vendor: c"Headnod".as_ptr(), url: c"".as_ptr(), version: c"0.1.0".as_ptr(),
+    clap_version: CLAP_VERSION, host_data: null_mut(), name: c"Headnod".as_ptr(), vendor: c"Headnod".as_ptr(), url: c"".as_ptr(), version: VERSION.as_ptr(),
     get_extension: Some(get_extension), request_restart: Some(request_restart), request_process: Some(nothing), request_callback: Some(request_callback),
 };
 static LOG: clap_host_log = clap_host_log { log: Some(log) };

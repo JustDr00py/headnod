@@ -13,13 +13,21 @@
       <li>Arrange patterns, audio and automation into a song</li>
       <li>Record a voice or instrument in time with the beat, and choose the best parts of each take</li>
       <li>Mix with eight effects, and shared reverb and delay</li>
-      <li>Export the song, or each track, as WAV files</li>
+      <li>Play SFZ instruments, SoundFonts, and CLAP and VST3 plugins</li>
+      <li>Connect MIDI keyboards, pads, controllers and hardware synths</li>
+      <li>Export the song as a WAV, FLAC or MP3 file, or each track on its own</li>
     </ul>
     <p>Unsaved work survives a crash, and every save keeps a version you can go back to.</p>
   </description>
   <launchable type="desktop-id">io.github.justdr00py.Headnod.desktop</launchable>
+  <screenshots>
+    <screenshot type="default"><caption>A boom bap beat in steps, above the mixer</caption><image>https://raw.githubusercontent.com/JustDr00py/headnod/main/docs/pictures/beat.png</image></screenshot>
+    <screenshot><caption>A melody in the piano roll</caption><image>https://raw.githubusercontent.com/JustDr00py/headnod/main/docs/pictures/notes.png</image></screenshot>
+    <screenshot><caption>A song arranged from patterns</caption><image>https://raw.githubusercontent.com/JustDr00py/headnod/main/docs/pictures/song.png</image></screenshot>
+    <screenshot><caption>The EQ, with the sound behind its curve</caption><image>https://raw.githubusercontent.com/JustDr00py/headnod/main/docs/pictures/eq.png</image></screenshot>
+  </screenshots>
   <url type="homepage">https://github.com/JustDr00py/headnod</url>
   <url type="bugtracker">https://github.com/JustDr00py/headnod/issues</url>
   <content_rating type="oars-1.1" />
-  <releases><release version="0.1.0" date="2026-12-30" /></releases>
+  <releases><release version="0.9.0" date="2027-01-01"><description><p>The first version for others to try.</p></description></release></releases>
 </component>

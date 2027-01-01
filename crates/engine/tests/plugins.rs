@@ -46,11 +46,12 @@ fn program() -> PathBuf {
 }
 
 fn find_plugins() -> Catalogue {
-    // Tests are in `deps`, next to `examples`.
-    let file = program().ancestors().nth(2).unwrap().join("examples/libtest_plugin.so");
     // Cargo does not know that these tests need it. An old one would test the wrong thing.
     let built = std::process::Command::new(env!("CARGO")).args(["build", "-q", "-p", "plugins", "--example", "test_plugin"]).status().unwrap();
-    assert!(built.success() && file.exists(), "the test plugin was not built at {}", file.display());
+    assert!(built.success(), "the test plugin was not built");
+    // `examples` is in a folder around this test. How far up depends on the version of Cargo.
+    let file = program().ancestors().skip(1).map(|d| d.join("examples/libtest_plugin.so")).find(|f| f.exists());
+    let file = file.expect("the test plugin is not in a folder around this test");
     // Plugins end in `.clap`, and stay in place while the tests run.
     let folder = file.with_file_name("clap");
     std::fs::create_dir_all(&folder).unwrap();

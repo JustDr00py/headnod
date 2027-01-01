@@ -4,7 +4,7 @@ Usage: python3 -I app/e2e/smoke.py [steps.png] [roll.png] [synth.png] [song.png]
 (build the app first, the cli package for its demo project, and the example test_plugin of the plugins package; plays silently)
 """
 import threading
-import base64, json, math, os, signal, struct, subprocess, shutil, sys, tempfile, time, urllib.request, wave, zipfile
+import base64, json, math, os, re, signal, struct, subprocess, shutil, sys, tempfile, time, urllib.request, wave, zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -1433,6 +1433,8 @@ try:
     press(chr(0xE031))
     time.sleep(0.4)
     check("F1 opens the guide", "Make a boom bap beat" in guide(), True)
+    version = re.search(r'^version = "(.+)"', (ROOT / "Cargo.toml").read_text(), re.M)[1]
+    check("it says which version this is", js("return document.querySelector('.guide footer').textContent").split(" · ")[0], f"Headnod {version}")
     check("nothing is covered or cut off", js("const r=(s)=>document.querySelector(s).getBoundingClientRect(),g=r('.guide'),p=document.querySelector('.guide .page');const s=document.querySelector('.grid canvas');return [r('.grid canvas').left+16*s.dataset.pad+3*s.dataset.gap<=g.left+1,r('main').right<=g.left+1,r('.mixer').right<=g.left+1,g.right<=innerWidth,p.scrollWidth<=p.clientWidth,document.documentElement.scrollWidth<=innerWidth]"), [True] * 6)
     if len(sys.argv) > 26:
         Path(sys.argv[26]).write_bytes(base64.b64decode(call("GET", f"/session/{session}/screenshot")))

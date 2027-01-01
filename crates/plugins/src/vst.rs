@@ -586,8 +586,7 @@ impl Player for Audio {
             self.set(0, id, value);
         }
         self.edits.clear();
-        for i in 0..block.count.min(EVENTS) {
-            let e = block.events[i];
+        for e in &block.events[..block.count.min(EVENTS)] {
             let (at, key) = (e.at.min(n.saturating_sub(1) as u32) as i32, e.id.min(127) as usize);
             match e.kind {
                 Kind::Set => {

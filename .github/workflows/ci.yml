@@ -4,17 +4,19 @@ jobs:
   engine:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: sudo apt-get update && sudo apt-get install -y libasound2-dev libdbus-1-dev
       - run: cargo test
       - run: cargo clippy --all-targets -- -D warnings
   app:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with: { node-version: 24 }
       - run: sudo apt-get update && sudo apt-get install -y libasound2-dev libdbus-1-dev libwebkit2gtk-4.1-dev librsvg2-dev libayatana-appindicator3-dev libxdo-dev
       - run: npm ci && npm test && npm run build
         working-directory: app
+      - run: cargo test -p headnod
       - run: cargo clippy -p headnod --all-targets -- -D warnings
+      - run: python3 packaging/licences.py --check

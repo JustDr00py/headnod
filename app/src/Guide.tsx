@@ -1,3 +1,4 @@
+import { getVersion } from '@tauri-apps/api/app'
 import { useEffect, useRef, useState } from 'react'
 import { GUIDE, lookUp, type Place, type Section } from './guide'
 import { Line } from './GuideLine'
@@ -15,6 +16,7 @@ const Part = ({ section, from }: { section: Section; from?: string }) => (
 export function Guide({ visit }: { visit: (place: Place) => void }) {
   const [id, setId] = useState(() => localStorage.getItem('chapter') ?? '')
   const [query, setQuery] = useState('')
+  const [version, setVersion] = useState('')
   const root = useRef<HTMLElement>(null)
   const page = useRef<HTMLDivElement>(null)
   const at = Math.max(0, GUIDE.findIndex((c) => c.id === id))
@@ -23,6 +25,7 @@ export function Guide({ visit }: { visit: (place: Place) => void }) {
   const found = lookUp(query)
   // Not the search field, so that Space still plays.
   useEffect(() => root.current?.focus(), [])
+  useEffect(() => void getVersion().then(setVersion, () => {}), [])
   useEffect(() => page.current?.scrollTo(0, 0), [id, query])
   const open = (to: string) => {
     localStorage.setItem('chapter', to)
@@ -53,6 +56,7 @@ export function Guide({ visit }: { visit: (place: Place) => void }) {
           {next && <button className="next" onClick={() => open(next.id)}>Next: {next.title}</button>}
         </>}
       </div>
+      <footer>Headnod {version} · free software, GPL 3 or later</footer>
     </aside>
   )
 }

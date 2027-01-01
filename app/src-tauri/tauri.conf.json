@@ -1,7 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Headnod",
-  "version": "0.1.0",
   "identifier": "io.github.justdr00py.Headnod",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -16,10 +15,14 @@
   "bundle": {
     "active": true,
     "targets": ["appimage"],
+    "linux": { "appimage": { "files": {
+      "/usr/share/licenses/headnod/LICENSE": "../../LICENSE",
+      "/usr/share/licenses/headnod/THIRD-PARTY.txt": "../../THIRD-PARTY.txt"
+    } } },
     "icon": ["icons/icon.png"],
     "category": "Music",
     "license": "GPL-3.0-or-later",
     "shortDescription": "Make beats and songs",
-    "longDescription": "Program drums, play melodies, arrange and record songs, mix them, and export WAV files."
+    "longDescription": "Program drums, play melodies, arrange and record songs, mix them, and export WAV, FLAC or MP3 files."
   }
 }

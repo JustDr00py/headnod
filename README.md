@@ -1,68 +1,85 @@
 # Headnod
 
-An open-source beat-making studio for Linux, with a Rust audio engine. It has its own design, instruments
-and sounds.
+A free, open-source studio for making beats on Linux. Program drums, play melodies, record, arrange a whole song,
+mix it and export it. It has its own design, instruments and sounds, and starts with a boom bap kit ready to play.
 
-**Working now:** step sequencer, piano roll, synth, MIDI and computer-keyboard recording, a synthesized boom bap
-kit, WAV browser, song arrangement with audio clips and automation, auto-routed mixer with eight effects, a visual eight-band EQ among them, and shared reverb and delay, WAV, FLAC and MP3 export
-of the song or each track, loudness matching, undo, save and open. Unsaved work survives a crash, and every save keeps a version you can go back to.
-Ctrl+K finds any action by name.
-A walkthrough in the guide shows newcomers how to make a first beat, and a demo song shows where it can go.
-Audio recording into the song, with a count-in and automatic delay correction.
-Loop recording that keeps every pass as a take, and choosing the best parts of each.
-Re-recording just part of a take, with a bar of lead-in, keeping the old version too.
-A crash loses at most the last moments of a recording in progress.
-Hearing yourself while recording, plain or through any mixer track.
-A choice of sound output and buffer size.
-Dropping WAV files on the beat, from the browser or a file manager, to replace, layer or add sounds.
-A built-in kit of recorded drums, free to use in anything.
-A Sound Library of free drums, basses, keys, strings and winds, downloaded only when you ask, checked, and easy to remove.
-Your own instruments and sample packs in the library too, from an archive, a folder or a link.
-CLAP and VST3 plugins, as instruments and effects, each in a process of its own so that a crash cannot take the song with it. Their own windows open too, and what you change there is saved and can be undone. When a plugin needs time to work, everything else waits for it.
-Rows that play a hardware synth over MIDI, in time with the rest. Sustain pedal, pitch wheel and mod wheel.
-Each row can have its own swing, and single hits can play early, late or as a roll. Sounds can be trimmed, reversed, faded, and stretched or tuned without one changing the other.
-**MIDI devices** shows everything that is connected, and can send the tempo to drum machines and sequencers.
-Knobs and faders of a MIDI controller can be linked to nearly any control.
-What you move while the song plays can be recorded as automation, wheels included.
-Drum pads for the rows of a beat, played by mouse, computer keys or a MIDI pad controller, whichever notes it sends.
-A chopper that cuts a loop at its hits or into equal parts, with a row and a pad for each piece.
-SFZ instruments and SoundFonts (SF2 and SF3), and FLAC, OGG, MP3 and AIFF files as well as WAV.
-Layers: up to six sounds on one row, each with its own level, tuning and start time.
-An AppImage, which runs on most Linux systems without installing anything.
-A Flatpak, with sound, recording and MIDI keyboards working inside its sandbox.
-A guide inside the app, beside the editors, that can be searched. Press F1.
-Mixing on several processor cores when a song is big enough to need it, with exactly the same sound as on one.
+![The step sequencer with a boom bap beat, above the mixer](docs/pictures/beat.png)
 
-## Build and run
+> **This is version 0.9, for trying out.** It is checked by many automatic tests, but few people have used it with
+> their own microphones, MIDI gear and plugins. Please [report what goes wrong](https://github.com/JustDr00py/headnod/issues).
 
-Install [Tauri's Linux prerequisites](https://v2.tauri.app/start/prerequisites/), Rust and Node, then:
+## Install
 
-    cd app && npm install && npm run build && cd ..
-    cargo run --release -p headnod --features tauri/custom-protocol -- --demo
+Get a file from the [Releases page](https://github.com/JustDr00py/headnod/releases). It needs a 64-bit Intel or AMD computer.
 
-## Package
+**Flatpak**, which adds Headnod to your app menu. Your system needs [Flatpak](https://flatpak.org/setup/):
 
-    packaging/build-appimage.sh      # needs podman; writes dist/*.AppImage
+    flatpak install --user Headnod.flatpak
 
-It builds inside Ubuntu 22.04, so the result also runs on older systems. To test it, set `HEADNOD_BIN` for
-`smoke.py` to its path, and use the `WebKitWebDriver` from Ubuntu's `webkit2gtk-driver`, because the versions have to match.
+**AppImage**, which runs without installing anything, on systems from 2022 or later. Allow it to run in your file
+manager's Properties, or with this, and open it:
 
-    packaging/build-flatpak.sh       # needs the tools listed in it; writes dist/Headnod.flatpak
-    flatpak install --user dist/Headnod.flatpak
+    chmod +x Headnod_*.AppImage
 
-To test it, point `HEADNOD_BIN` to a script that runs
-`flatpak run --die-with-parent --share=network --filesystem=/tmp io.github.justdr00py.Headnod "$@"`.
-Before it can go on Flathub, the repository has to be public and the `.metainfo.xml` file needs screenshots.
+The Flatpak only sees plugins that are in your home folder. Use the AppImage for plugins installed with your system.
 
-## Checks
+## Your first beat
 
-    cargo test                       # model, engine, projects
-    (cd app && npm test)             # interface logic
-    python3 -I app/e2e/smoke.py      # drives the built app (needs WebKitWebDriver and pactl)
-    cargo run --release -p cli -- check-audio   # also builds what smoke.py needs
-    cargo run --release -p cli -- check-load    # plays a big song silently and counts dropouts
-    target/release/headnod --bench
+Headnod opens with an empty beat. **Make a beat step by step** takes you from the first kick to an exported song,
+and **Hear a finished one** opens a demo song to take apart. Press F1 for the guide, and Ctrl+K to find anything by name.
 
-Project files are described in [docs/project-format.md](docs/project-format.md). Licence: GPL-3.0-or-later.
+## What it does
+
+**Beats.** Steps with their own loudness, timing, rolls and swing. Up to six sounds layered on a row. Drum pads,
+for the mouse, computer keys or a MIDI pad controller. A chopper that cuts loops into pieces.
+
+**Melodies.** A piano roll with scales, chords and ghost notes, a built-in synth, and playing from a MIDI or
+computer keyboard.
+
+![The piano roll with a melody, and the synth's controls](docs/pictures/notes.png)
+
+**Songs.** Patterns, audio and automation on lanes. Recording with a count-in, several takes, the best parts of
+each, and another go at just one part.
+
+![A song arranged from patterns](docs/pictures/song.png)
+
+**Sounds.** A kit of recorded drums, and a library of free instruments to download when you want them. Your own WAV,
+FLAC, OGG, MP3 and AIFF files, SFZ instruments and SoundFonts. Sounds can be trimmed, reversed, stretched and tuned.
+
+**Mixing.** Each sound gets its own mixer track by itself. Eight effects, an EQ you can see among them, shared
+reverb and delay, and automation for nearly any control.
+
+![The EQ, with the sound of the song behind its curve](docs/pictures/eq.png)
+
+**Plugins and gear.** CLAP and VST3 instruments and effects, each in a process of its own, so that one that crashes
+doesn't take your song with it. Hardware synths over MIDI, tempo for drum machines, and knobs linked to controls.
+
+**Export.** WAV, FLAC or MP3, with matched loudness if you want it. Each track as a WAV or FLAC file too.
+
+**Safety.** Undo for every edit. Unsaved work survives a crash, and every save keeps a version you can go back to.
+
+### What it doesn't do yet
+
+- Run on Windows or macOS
+- Open projects from other studios, or read and write MIDI files
+- Run VST2 or LV2 plugins
+
+## Your privacy
+
+Headnod has no accounts and sends nothing about you anywhere. It only goes online when you download a sound pack.
+
+## Taking part
+
+Bug reports and ideas are welcome in the [issues](https://github.com/JustDr00py/headnod/issues). The version is at the
+bottom of the guide (F1). [docs/building.md](docs/building.md) explains how to build, test and package Headnod, and
+[docs/project-format.md](docs/project-format.md) describes its project files.
+
+## Licence
+
+Headnod is free software under the [GNU GPL, version 3 or later](LICENSE). Music you make with it is yours.
+
+The recorded drums come from Karoryfer Samples, who gave them to the public domain: [details](assets/kit/README.md).
+The library shows the maker and licence of each pack. Some ask you to name the maker when you share your music.
+[THIRD-PARTY.txt](THIRD-PARTY.txt) lists the other software that Headnod is built with.
 
 VST is a registered trademark of Steinberg Media Technologies GmbH.
