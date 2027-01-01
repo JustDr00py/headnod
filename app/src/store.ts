@@ -1,3 +1,4 @@
+import type { Editing } from './sound'
 import { invoke } from '@tauri-apps/api/core'
 import { create } from 'zustand'
 
@@ -20,7 +21,9 @@ export interface PluginSetting { id: number; name: string; group: string; min: n
 export interface PluginKind { id: string; name: string; vendor: string; version: string; instrument: boolean }
 /** Why a plugin is not playing. */
 export type Trouble = { state: 'opening' | 'missing' } | { state: 'failed'; why: string }
-export interface SampleRef { hash: string; name: string }
+/** How a sound was changed. Times are seconds of the original, except fades. */
+export interface Edit { from: number; /** Null for its end. */ to: number | null; reverse: boolean; length: number; tune: number; smooth: boolean; fade_in: number; fade_out: number }
+export interface SampleRef { hash: string; name: string; /** What it was made from. */ made?: { from: string; edit: Edit } }
 /** How one sample of a channel plays. Tuning is in semitones, delay in seconds. */
 export interface Shape { gain: number; tune: number; delay: number; muted: boolean }
 /** `sample` played by `shape`, and `layers` along with it. */
@@ -155,8 +158,8 @@ export function togglePanel(name: keyof Panels) {
 /** What can be renamed where it is shown. */
 export type Named = 'pattern' | 'channel' | 'track'
 
-export const useStore = create<{ /** The EQ whose graph is open. */ eq: number | null; /** The loop being chopped. */ chopping: { hash: string; name: string; channel: number | null } | null; /** Which rows the pads show. */ bank: number; /** The channels that the pads on screen play, while they are there. */ pads: number[] | null; /** What has its name typed right now, such as pattern1. */ renaming: `${Named}${number}` | null; /** The channel or effect whose plugin settings are open. */ plugin: number | null; /** What is on this computer. */ plugins: PluginKind[]; /** Whether the Sound Library is open. */ library: boolean; /** A place that the sound browser should go to. */ goTo: string | null; view: View | null; error: string | null; typing: boolean; effects: EffectSpec[]; info: string | null; panels: Panels; /** Whose effects are showing. */ rack: number | 'master' | null; automate: { target: Target; x: number; y: number } | null }>(() => ({
-  eq: null, chopping: null, bank: 0, pads: null, renaming: null, plugin: null, plugins: [], library: false, goTo: null, view: null, error: null, typing: false, effects: [], info: null, rack: null, automate: null, panels: { browser: (globalThis.innerWidth ?? 0) >= 1200, mixer: true, synth: true, layers: false, guide: false, pads: false, ...saved() },
+export const useStore = create<{ /** The EQ whose graph is open. */ eq: number | null; /** The loop being chopped. */ chopping: { hash: string; name: string; channel: number | null } | null; /** The sound being edited. */ editing: Editing | null; /** Which rows the pads show. */ bank: number; /** The channels that the pads on screen play, while they are there. */ pads: number[] | null; /** What has its name typed right now, such as pattern1. */ renaming: `${Named}${number}` | null; /** The channel or effect whose plugin settings are open. */ plugin: number | null; /** What is on this computer. */ plugins: PluginKind[]; /** Whether the Sound Library is open. */ library: boolean; /** A place that the sound browser should go to. */ goTo: string | null; view: View | null; error: string | null; typing: boolean; effects: EffectSpec[]; info: string | null; panels: Panels; /** Whose effects are showing. */ rack: number | 'master' | null; automate: { target: Target; x: number; y: number } | null }>(() => ({
+  eq: null, chopping: null, editing: null, bank: 0, pads: null, renaming: null, plugin: null, plugins: [], library: false, goTo: null, view: null, error: null, typing: false, effects: [], info: null, rack: null, automate: null, panels: { browser: (globalThis.innerWidth ?? 0) >= 1200, mixer: true, synth: true, layers: false, guide: false, pads: false, ...saved() },
 }))
 
 /** Shows a place in the sound browser, opening it if it is hidden. */

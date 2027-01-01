@@ -1,4 +1,4 @@
-use model::{Command, Project};
+use model::{Command, Project, SampleRef};
 use project::*;
 use std::path::Path;
 
@@ -455,4 +455,22 @@ fn what_plugins_saved_travels_with_the_project() {
     project::save(&dir, &p, &bank).unwrap();
     assert!(project::load(&dir, &mut other).is_err());
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn the_original_of_a_changed_sound_is_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let sound = |x: f32| dsp::Sample { rate: 48_000, frames: vec![[x; 2]; 100] };
+    let mut bank = Bank::default();
+    let original = bank.add("Loop", sound(0.1));
+    let changed = bank.add("Loop", sound(0.2));
+    let made = Some(Box::new(model::Made { from: original.hash.clone(), edit: model::Edit { reverse: true, ..model::Edit::default() } }));
+    let mut p = Project::default();
+    p.apply(&model::Command::AddChannel { name: "Loop".into(), sample: Some(SampleRef { made, ..changed.clone() }) }).unwrap();
+    let path = dir.path().join("song");
+    save(&path, &p, &bank).unwrap();
+    let mut read = Bank::default();
+    let (opened, missing) = load(&path, &mut read).unwrap();
+    assert_eq!((opened, missing.len()), (p, 0));
+    assert!(read.get(&original.hash).is_some() && read.get(&changed.hash).is_some());
 }

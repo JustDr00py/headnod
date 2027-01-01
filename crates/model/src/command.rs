@@ -61,6 +61,10 @@ pub enum Command {
     AddLayer { channel: Id, sample: SampleRef },
     /// Layer 0 is the channel's own sample.
     SetLayer { channel: Id, layer: usize, shape: Shape },
+    /// Puts a changed version of a sound in its place.
+    EditSound { channel: Id, layer: usize, sample: SampleRef },
+    /// The same for an audio clip. It then plays all of the new sound, once or fitted to some ticks.
+    EditClip { clip: Id, sample: SampleRef, seconds: f64, fit: Option<u32>, length: u32 },
     /// Removing layer 0 puts the next one in its place.
     RemoveLayer { channel: Id, layer: usize },
     SetChannelGain { channel: Id, gain: f32 },
@@ -441,6 +445,32 @@ impl Project {
                     return Err(EditError::Layers);
                 }
                 c.layers.push(Layer { sample: sample.clone(), shape: Shape::default() });
+            }
+            EditSound { channel, layer, sample } => {
+                sample.check()?;
+                let c = self.channel_mut(*channel)?;
+                let old = if *layer == 0 { c.sample.as_mut() } else { c.layers.get_mut(layer - 1).map(|l| &mut l.sample) };
+                // Clips know how long the sound of theirs is.
+                let old = old.filter(|_| !c.timeline).ok_or(EditError::Range("sound"))?;
+                *old = sample.clone();
+            }
+            EditClip { clip, sample, seconds, fit, length } => {
+                sample.check()?;
+                let c = self.song.clips.iter().find(|c| c.id == *clip).ok_or(EditError::Missing("clip", *clip))?;
+                let Content::Audio(audio) = &c.content else { return Err(EditError::NotAudio) };
+                if audio.takes.is_some() {
+                    return Err(EditError::Range("takes"));
+                }
+                let (name, track) = self.channel(audio.channel).map(|c| (c.name.clone(), c.track)).ok_or(EditError::Missing("sound", audio.channel))?;
+                // Checked with the old sound first, so that nothing is left behind if it does not fit.
+                let audio = Audio { channel: audio.channel, seconds: *seconds, offset: 0.0, fit: *fit, takes: None };
+                let mut new = Clip { length: *length, content: Content::Audio(audio.clone()), ..c.clone() };
+                if !self.clip_fits(&new) {
+                    return Err(EditError::Range("clip"));
+                }
+                new.content = Content::Audio(Audio { channel: self.timeline_channel(&name, sample, track), ..audio });
+                *self.clip_mut(*clip)? = new;
+                self.prune();
             }
             SetLayer { channel, layer, shape } => {
                 let shape = shape.check()?;

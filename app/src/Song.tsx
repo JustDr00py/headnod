@@ -1,4 +1,6 @@
 import { chop } from './Chop'
+import { editSound } from './EditSound'
+import { clipEdit } from './sound'
 import { type KeyboardEvent, type PointerEvent, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { allTargets, targetColor, targetName, targetText } from './controls'
 import { useDropZone } from './drop'
@@ -422,6 +424,7 @@ export function Song({ project, pattern, bar, input, taking, punch, cycle, hear,
               .map((t) => <option key={t} value={t}>Fit to {t === BAR / 2 ? '½ bar' : t === BAR ? '1 bar' : `${t / BAR} bars`}</option>)}
           </select>}
           {selected.audio && <button title="Cut at the playhead (or Ctrl+click the clip)" onClick={() => split(selected, Math.round(playhead.current / STEP) * STEP)}>Split</button>}
+          {sound?.sample && !selected.audio!.takes && <button title="Trim it, or change its length, pitch or direction" onClick={() => editSound(clipEdit(selected, sound.sample!, tempo))}>Edit…</button>}
           {sound?.sample && <button title="Cut it into pieces to play from the pads" onClick={() => chop({ ...sound.sample!, channel: null })}>Chop…</button>}
           {selected.audio && !selected.audio.fit && <button className="again" disabled={taking !== null} onClick={() => punchPressed(selected)}
             title="Records the looped part of this clip again. It plays from a bar before and stops by itself, and the old version is kept as a take.">Re-record part</button>}

@@ -5,7 +5,7 @@ use engine::external::{Externals, plain};
 use engine::midi::{self, Midi, MidiNote};
 use engine::record::{Input, Side, skip_frames};
 use engine::{Arrival, Look, Controller, Plan, Rack, Scene, Seen, Trouble};
-use model::{Audio, BAR, Command, Content, External, History, Id, Layout, MAX_SONG, MAX_TAKES, MidiKnob, Note, PPQ, Part, Project, STEP, Takes, Target, recorded_length, recorded_start, until_heard};
+use model::{Audio, BAR, Command, Content, Edit, External, History, Id, Layout, MAX_SONG, MAX_TAKES, Made, MidiKnob, Note, PPQ, Part, Project, STEP, SampleRef, Takes, Target, recorded_length, recorded_start, until_heard};
 use project::{Bank, Recording, Unsaved, Version};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -128,6 +128,15 @@ impl Pads {
         let at = key.1.checked_sub(FIRST_PAD)? as usize;
         (self.open && at < PADS).then_some(at)
     }
+}
+
+/// Where a sound is used.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Place {
+    Layer { channel: Id, layer: usize },
+    /// `fit` is how many ticks it is to last, if it should follow the bars.
+    Clip { clip: Id, fit: Option<u32> },
 }
 
 /// How a controller is set up.
@@ -1348,7 +1357,40 @@ impl Session {
     /// Plays a part of a sample, in seconds.
     pub fn hear_piece(&mut self, hash: &str, from: f64, to: f64) -> Result<(), String> {
         let sample = self.bank.get(hash).ok_or("This sound's file is missing.")?;
-        let piece = Arc::new(dsp::chop::piece(&sample, from, to));
+        self.hear(dsp::chop::piece(&sample, from, to))
+    }
+
+    /// Puts a changed sound where the one before was. `from` is the hash of the original.
+    pub fn edit_sound(&mut self, place: Place, from: String, name: &str, edit: Edit, sound: Option<dsp::Sample>) -> Result<View, String> {
+        self.not_taking()?;
+        let original = self.bank.get(&from).ok_or("This sound's file is missing.")?;
+        let seconds = |s: &dsp::Sample| s.frames.len() as f64 / s.rate.max(1) as f64;
+        // Without any changes it is the original again.
+        let (seconds, sample) = match sound {
+            Some(s) if s.frames.is_empty() => return Err("Nothing would be left of this sound.".into()),
+            Some(s) => {
+                let seconds = seconds(&s);
+                let made = Some(Box::new(Made { from, edit }));
+                (seconds, SampleRef { made, ..self.bank.add(name, s) })
+            }
+            None => (seconds(&original), SampleRef { hash: from, name: name.into(), made: None }),
+        };
+        match place {
+            Place::Layer { channel, layer } => self.edit(Command::EditSound { channel, layer, sample }, false),
+            Place::Clip { clip, fit } => {
+                let old = self.history.project().song.clips.iter().find(|c| c.id == clip).ok_or("That clip is gone.")?;
+                let ticks = seconds * self.history.project().tempo / 60.0 * PPQ as f64;
+                let whole = fit.unwrap_or(((ticks / STEP as f64 - 1e-3).ceil().max(1.0) as u32).saturating_mul(STEP));
+                // A loop that was drawn out keeps its length.
+                let looped = fit.is_some() && matches!(&old.content, Content::Audio(a) if a.fit.is_some_and(|f| old.length > f));
+                let length = if looped { old.length.max(whole) } else { whole }.min(MAX_SONG.saturating_sub(old.start));
+                self.edit(Command::EditClip { clip, sample, seconds, fit, length }, false)
+            }
+        }
+    }
+
+    pub fn hear(&mut self, sample: dsp::Sample) -> Result<(), String> {
+        let piece = Arc::new(sample);
         // Kept for a while, because the audio thread must not be the one to free them.
         self.pieces.push(piece.clone());
         if self.pieces.len() > 16 {

@@ -169,11 +169,66 @@ impl Channel {
     }
 }
 
+/// How a sound was changed. Times are in seconds of the original.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Edit {
+    pub from: f64,
+    /// `None` for its end.
+    pub to: Option<f64>,
+    pub reverse: bool,
+    /// How much longer it gets, without changing its pitch.
+    pub length: f64,
+    /// Semitones that it is tuned by, without changing its length.
+    pub tune: f32,
+    /// Whether to stretch all of it alike, for voices and chords. Otherwise its hits stay crisp.
+    pub smooth: bool,
+    /// Seconds of the result.
+    pub fade_in: f64,
+    pub fade_out: f64,
+}
+
+impl Edit {
+    pub fn check(&self) -> Result<(), EditError> {
+        // Comparisons with NaN are false.
+        let to = self.to.unwrap_or(f64::MAX);
+        let fine = self.from >= 0.0 && to >= self.from + 0.005 && (0.25..=4.0).contains(&self.length) && (-24.0..=24.0).contains(&self.tune);
+        let fades = [self.fade_in, self.fade_out].iter().all(|f| (0.0..=600.0).contains(f));
+        if fine && fades { Ok(()) } else { Err(EditError::Range("edit")) }
+    }
+}
+
+impl Default for Edit {
+    fn default() -> Self {
+        Self { from: 0.0, to: None, reverse: false, length: 1.0, tune: 0.0, smooth: false, fade_in: 0.0, fade_out: 0.0 }
+    }
+}
+
 /// Points at audio by content hash, so moving a source file never breaks a project.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SampleRef {
     pub hash: String,
     pub name: String,
+    /// How it was made from another sound, so that it can be changed again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub made: Option<Box<Made>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Made {
+    /// The hash of the original.
+    pub from: String,
+    pub edit: Edit,
+}
+
+impl SampleRef {
+    /// The hashes of all audio that it needs: what is heard, and what that was made from.
+    pub fn files(&self) -> impl Iterator<Item = &String> {
+        [&self.hash].into_iter().chain(self.made.iter().map(|m| &m.from))
+    }
+
+    pub(crate) fn check(&self) -> Result<(), EditError> {
+        self.made.as_ref().map_or(Ok(()), |m| m.edit.check())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

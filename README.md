@@ -19,6 +19,7 @@ A Sound Library of free drums, basses, keys, strings and winds, downloaded only 
 Your own instruments and sample packs in the library too, from an archive, a folder or a link.
 CLAP and VST3 plugins, as instruments and effects, each in a process of its own so that a crash cannot take the song with it. Their own windows open too, and what you change there is saved and can be undone. When a plugin needs time to work, everything else waits for it.
 Rows that play a hardware synth over MIDI, in time with the rest. Sustain pedal, pitch wheel and mod wheel.
+Sounds can be trimmed, reversed, faded, and stretched or tuned without one changing the other.
 **MIDI devices** shows everything that is connected, and can send the tempo to drum machines and sequencers.
 Knobs and faders of a MIDI controller can be linked to nearly any control.
 What you move while the song plays can be recorded as automation, wheels included.

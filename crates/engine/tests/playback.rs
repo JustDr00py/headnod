@@ -12,7 +12,7 @@ const RATE: u32 = 48_000;
 /// One channel at unity gain whose sample is a single-frame click.
 fn clicks(steps: &[u32]) -> Project {
     let mut p = Project::default();
-    p.apply(&AddChannel { name: "Click".into(), sample: Some(SampleRef { hash: "x".into(), name: "x".into() }) }).unwrap();
+    p.apply(&AddChannel { name: "Click".into(), sample: Some(SampleRef { hash: "x".into(), name: "x".into(), made: None }) }).unwrap();
     let channel = p.channels[0].id;
     p.apply(&SetChannelGain { channel, gain: 1.0 }).unwrap();
     p.apply(&SetMasterGain { gain: 1.0 }).unwrap();
@@ -233,7 +233,7 @@ fn track_meters_follow_their_own_track() {
 /// A project whose only sound is an audio clip, with everything at unity gain.
 fn audio(start: u32, length: u32, seconds: f64, fit: Option<u32>) -> Project {
     let mut p = Project::default();
-    let sample = SampleRef { hash: "x".into(), name: "x".into() };
+    let sample = SampleRef { hash: "x".into(), name: "x".into(), made: None };
     p.apply(&AddAudio { name: "Loop".into(), sample, seconds, fit, lane: None, start, length, track: None }).unwrap();
     p.apply(&SetChannelGain { channel: p.channels[0].id, gain: 1.0 }).unwrap();
     p.apply(&SetMasterGain { gain: 1.0 }).unwrap();
@@ -395,7 +395,7 @@ fn effects_apply_to_their_track_or_the_whole_mix() {
 #[test]
 fn a_compressor_follows_another_track_even_when_that_track_is_muted() {
     let mut p = clicks(&[0]);
-    p.apply(&AddChannel { name: "Pad".into(), sample: Some(SampleRef { hash: "x".into(), name: "x".into() }) }).unwrap();
+    p.apply(&AddChannel { name: "Pad".into(), sample: Some(SampleRef { hash: "x".into(), name: "x".into(), made: None }) }).unwrap();
     let pad = p.channels[1].id;
     p.apply(&SetChannelGain { channel: pad, gain: 0.05 }).unwrap();
     p.apply(&SetStep { pattern: 1, channel: pad, step: 0, velocity: Some(1.0) }).unwrap();
@@ -682,7 +682,7 @@ fn parts_of_takes_join_without_a_dip_or_a_click() {
     let levels = [0.2f32, 0.6, 1.0];
     let s = Arc::new(Sample { rate: RATE, frames: (0..288_000).map(|i| [levels[i / 96_000]; 2]).collect() });
     let mut p = Project::default();
-    let sample = SampleRef { hash: "x".into(), name: "x".into() };
+    let sample = SampleRef { hash: "x".into(), name: "x".into(), made: None };
     p.apply(&AddTakes { name: "x".into(), sample, seconds: 6.0, take_seconds: 2.0, count: 3, take: 1, start: 0, length: BAR, track: None }).unwrap();
     p.apply(&SetChannelGain { channel: p.channels[0].id, gain: 1.0 }).unwrap();
     p.apply(&SetMasterGain { gain: 1.0 }).unwrap();
@@ -735,7 +735,7 @@ fn layers_play_together_with_their_own_settings() {
     let mut p = clicks(&[0, 4]);
     let channel = p.channels[0].id;
     for hash in ["ramp", "ramp", "ramp"] {
-        p.apply(&AddLayer { channel, sample: SampleRef { hash: hash.into(), name: hash.into() } }).unwrap();
+        p.apply(&AddLayer { channel, sample: SampleRef { hash: hash.into(), name: hash.into(), made: None } }).unwrap();
     }
     let shape = Shape::default();
     let set = |p: &mut Project, layer, shape| p.apply(&SetLayer { channel, layer, shape }).unwrap();
@@ -926,7 +926,7 @@ fn an_eq_can_be_watched_and_heard_without_allocating() {
     p.apply(&Command::SetEffectValues { effect, values: [("gain2".to_string(), 12.0), ("freq2".to_string(), 1000.0)].into() }).unwrap();
     let tone = Sample { rate: 48_000, frames: (0..48_000).map(|i| [0.1 * (i as f32 * 1000.0 / 48_000.0 * std::f32::consts::TAU).sin(); 2]).collect() };
     let sample = Arc::new(tone);
-    p.apply(&Command::AddChannel { name: "Tone".into(), sample: Some(SampleRef { hash: "tone".into(), name: "Tone".into() }) }).unwrap();
+    p.apply(&Command::AddChannel { name: "Tone".into(), sample: Some(SampleRef { hash: "tone".into(), name: "Tone".into(), made: None }) }).unwrap();
     let channel = p.channels[0].id;
     p.apply(&Command::SetStep { pattern: 1, channel, step: 0, velocity: Some(1.0) }).unwrap();
     let find = |_: &str| Some(sample.clone());
@@ -958,7 +958,7 @@ fn a_part_recorded_again_joins_without_a_dip_or_a_click() {
     let (old, new) = (level(96_000, 0.5), level(2 * 25_920, 0.8));
     let find = |hash: &str| Some(if hash == "old" { old.clone() } else { new.clone() });
     let mut p = Project::default();
-    let sample = |hash: &str| SampleRef { hash: hash.into(), name: hash.into() };
+    let sample = |hash: &str| SampleRef { hash: hash.into(), name: hash.into(), made: None };
     p.apply(&AddAudio { name: "old".into(), sample: sample("old"), seconds: 2.0, fit: None, lane: None, start: 0, length: BAR, track: None }).unwrap();
     p.apply(&SetChannelGain { channel: p.channels[0].id, gain: 1.0 }).unwrap();
     p.apply(&SetMasterGain { gain: 1.0 }).unwrap();
@@ -1030,7 +1030,7 @@ fn chopped(layout: bool) -> (Project, impl Fn(&str) -> Option<Arc<Sample>>) {
     let pieces: Vec<_> = cuts.windows(2).map(|c| Arc::new(dsp::chop::piece(&whole, c[0], c[1]))).collect();
     let whole = Arc::new(whole);
     let mut p = clicks(&[0]);
-    let refs = (0..4).map(|i| SampleRef { hash: i.to_string(), name: format!("Loop {}", i + 1) }).collect();
+    let refs = (0..4).map(|i| SampleRef { hash: i.to_string(), name: format!("Loop {}", i + 1), made: None }).collect();
     let layout = layout.then(|| Layout { pattern: 1, length: BAR, starts: vec![0, 960, 1440, 2400] });
     let mute = Some(p.channels[0].id);
     p.apply(&AddPieces { name: "Loop".into(), pieces: refs, layout, mute }).unwrap();
@@ -1120,7 +1120,7 @@ fn synths_outside_do_not_wait_for_what_is_played_live() {
 #[test]
 fn the_pitch_wheel_bends_a_sound_that_plays() {
     let mut p = Project::default();
-    p.apply(&AddChannel { name: "Tone".into(), sample: Some(SampleRef { hash: "x".into(), name: "x".into() }) }).unwrap();
+    p.apply(&AddChannel { name: "Tone".into(), sample: Some(SampleRef { hash: "x".into(), name: "x".into(), made: None }) }).unwrap();
     let id = p.channels[0].id;
     let tone = Arc::new(Sample { rate: RATE, frames: (0..RATE * 3).map(|i| [(i as f32 * 440.0 * std::f32::consts::TAU / RATE as f32).sin(); 2]).collect() });
     let crossings = |wheels: Option<(Id, f32, f32)>| {

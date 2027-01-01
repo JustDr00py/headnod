@@ -1,6 +1,6 @@
 """Drives the real app through WebKitWebDriver: painting, velocity, undo, playback, patterns, crash recovery.
 
-Usage: python3 -I app/e2e/smoke.py [steps.png] [roll.png] [synth.png] [song.png] [audio.png] [effects.png] [recover.png] [versions.png] [palette.png] [shared.png] [record.png] [takes.png] [hear.png] [sound.png] [drop.png] [layer.png] [layers.png] [instrument.png] [library.png] [shelf.png] [kit.png] [eq.png] [punch.png] [part.png] [font.png] [guide.png] [plugins.png] [yours.png] [pads.png] [chop.png] [external.png] [knob.png] [moves.png] [devices.png]
+Usage: python3 -I app/e2e/smoke.py [steps.png] [roll.png] [synth.png] [song.png] [audio.png] [effects.png] [recover.png] [versions.png] [palette.png] [shared.png] [record.png] [takes.png] [hear.png] [sound.png] [drop.png] [layer.png] [layers.png] [instrument.png] [library.png] [shelf.png] [kit.png] [eq.png] [punch.png] [part.png] [font.png] [guide.png] [plugins.png] [yours.png] [pads.png] [chop.png] [external.png] [knob.png] [moves.png] [devices.png] [edit.png]
 (build the app first, the cli package for its demo project, and the example test_plugin of the plugins package; plays silently)
 """
 import threading
@@ -504,6 +504,46 @@ try:
     click("Cancel") if js("return !!document.querySelector('.pads [role=status]')") else None
     js("[...document.querySelectorAll('.name .sound')].find((b)=>b.textContent==='Break').click()")
     time.sleep(0.4)
+    # Editing it.
+    sound_of = lambda: next(c for c in invoke("view")["project"]["channels"] if c["id"] == source["id"])["sample"]
+    lasting = lambda: invoke("sound_seconds", {"hash": sound_of()["hash"]})
+    click("Edit…")
+    time.sleep(0.5)
+    shown = lambda: js("return document.querySelector('.edit .hint')?.textContent")
+    bar = 4 * beat
+    check("a sound opens for editing at its full length", shown(), f"Drag the two lines to choose the part to keep. It will last {bar:.2f} s.")
+    x, y, w, h = js("const r=document.querySelector('.edit canvas').getBoundingClientRect();return [r.x,r.y,r.width,r.height]")
+    point = lambda part: {"type": "pointerMove", "duration": 40, "x": round(x + w * part), "y": round(y + h / 2)}
+    pointer = lambda *steps: (call("POST", f"/session/{session}/actions", {"actions": [{"type": "pointer", "id": "mouse", "parameters": {"pointerType": "mouse"}, "actions": list(steps)}]}), time.sleep(0.3))
+    down_, up_ = {"type": "pointerDown", "button": 0}, {"type": "pointerUp", "button": 0}
+    pointer(point(0.998), down_, point(0.5), up_)
+    pick = lambda label, value: (js("const s=document.querySelector('.edit [aria-label=\"'+arguments[0]+'\"]');s.value=arguments[1];s.dispatchEvent(new Event('change',{bubbles:true}))", label, value), time.sleep(0.3))
+    pick("Lasts", "1")
+    turn = lambda label, by: (js("document.querySelector('.edit [role=slider][aria-label=\"'+arguments[0]+'\"]').focus()", label), [press(by) for _ in range(3)])
+    turn("Pitch", "\ue013")
+    turn("Fade out", "\ue013")
+    js("document.querySelector('.edit input[type=checkbox]').click()")
+    time.sleep(0.2)
+    click("Hear it")
+    time.sleep(0.5)
+    if len(sys.argv) > 35:
+        Path(sys.argv[35]).write_bytes(base64.b64decode(call("GET", f"/session/{session}/screenshot")))
+    click("Apply")
+    time.sleep(1)
+    made_by = sound_of()["made"]["edit"]
+    check("the edit closes when it is applied", js("return !!document.querySelector('.edit')"), False)
+    check("half of the loop is stretched to a bar", [abs(made_by["to"] - bar / 2) < 0.03, round(lasting() / bar, 2), sound_of()["made"]["from"] == source["sample"]["hash"]], [True, 1, True])
+    check("and is tuned, faded and reversed", [made_by["tune"] > 0, made_by["fade_out"] > 0, made_by["reverse"]], [True, True, True])
+    click("Edit…")
+    time.sleep(0.5)
+    check("editing it again starts from the original", [js("return document.querySelector('.edit input[type=checkbox]').checked"), abs(float(shown().split()[-2]) - bar) < 0.02], [True, True])
+    click("Undo all changes")
+    click("Apply")
+    time.sleep(0.5)
+    check("all changes can be taken back", sound_of(), source["sample"])
+    click("Undo")
+    click("Undo")
+    check("undo takes edits back too", sound_of(), source["sample"])
     click("Chop…")
     time.sleep(0.5)
     cut_into = lambda: js("return document.querySelector('.chop canvas')?.ariaLabel")
@@ -660,6 +700,22 @@ try:
     mouse([spot(2, -0.2, 0), press_, lift])
     click("Split")
     check("split cuts at the playhead", [[c["start"] / 3840, c["length"] / 3840, round(c["audio"]["offset"], 2)] for c in clip("audio")], [[1, 1, 0], [2, 1, 2.53]])
+    mouse([spot(2.5, 3, 8), press_, lift])
+    pieces_before = [c["audio"] for c in clip("audio")]
+    click("Edit…")
+    time.sleep(0.6)
+    js("document.querySelector('.edit input[type=checkbox]').click()")
+    js("const s=document.querySelector('.edit [aria-label=Lasts]');s.value='2';s.dispatchEvent(new Event('change',{bubbles:true}))")
+    time.sleep(0.3)
+    click("Apply")
+    time.sleep(1.2)
+    edited = clip("audio")
+    check("an edited clip lasts the bars that were chosen", [edited[1]["length"] / 3840, edited[1]["audio"]["fit"] / 3840, round(edited[1]["audio"]["seconds"] * song()["tempo"] / 240, 2)], [2, 2, 2])
+    check("its pitch stays", "100% speed, +0.0 st" in js("return document.querySelector('.clipTools').textContent"), True)
+    check("the other piece is not changed", edited[0]["audio"], pieces_before[0])
+    click("Undo")
+    check("one undo brings the clip back", [c["audio"] for c in clip("audio")], pieces_before)
+    mouse([spot(2, -0.2, 0), press_, lift])
     click("Add automation")
     click("Master volume")
     a = clip("automation")[0]

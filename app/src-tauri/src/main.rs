@@ -8,7 +8,7 @@ use engine::device;
 use engine::external::Externals;
 use engine::midi;
 use engine::record::{self, Input, Side};
-use model::{Command, EffectKind, Id, Param, Target};
+use model::{Command, Edit, EffectKind, Id, Param, Target};
 use project::{Recovery, Version};
 use serde::Serialize;
 use session::{Found, Session, Sound, View};
@@ -717,6 +717,46 @@ fn hear_piece(s: Shared, hash: String, from: f64, to: f64) -> Reply<()> {
     lock(&s).hear_piece(&hash, from, to)
 }
 
+/// Most seconds that an edited sound may last.
+const LONGEST: f64 = 1200.0;
+
+/// Works out a changed sound, or nothing if it is not changed. The lock is released meanwhile, because this can take a while.
+fn changed_sound(s: &Shared, hash: &str, edit: &Edit) -> Reply<Option<dsp::Sample>> {
+    edit.check().map_err(text)?;
+    let sample = lock(s).sample(hash).ok_or("This sound's file is missing.")?;
+    let whole = sample.frames.len() as f64 / sample.rate.max(1) as f64;
+    if (edit.to.unwrap_or(whole).min(whole) - edit.from) * edit.length > LONGEST {
+        return Err("That would be longer than 20 minutes.".into());
+    }
+    Ok((*edit != Edit::default()).then(|| dsp::edit::render(&sample, edit)))
+}
+
+#[tauri::command]
+async fn hear_edit(s: Shared<'_>, hash: String, edit: Edit) -> Reply<()> {
+    let sound = changed_sound(&s, &hash, &edit)?;
+    let mut s = lock(&s);
+    let sound = sound.or_else(|| s.sample(&hash).map(|s| (*s).clone())).ok_or("This sound's file is missing.")?;
+    s.hear(sound)
+}
+
+#[tauri::command]
+fn stop_hearing(s: Shared) -> Reply<()> {
+    // A new sound stops the one before, and this one is over at once.
+    lock(&s).hear(dsp::Sample { rate: 48_000, frames: vec![[0.0; 2]; 1] })
+}
+
+#[tauri::command]
+fn sound_seconds(s: Shared, hash: String) -> Reply<f64> {
+    let sample = lock(&s).sample(&hash).ok_or("This sound's file is missing.")?;
+    Ok(sample.frames.len() as f64 / sample.rate.max(1) as f64)
+}
+
+#[tauri::command]
+async fn edit_sound(s: Shared<'_>, place: session::Place, hash: String, name: String, edit: Edit) -> Reply<View> {
+    let sound = changed_sound(&s, &hash, &edit)?;
+    lock(&s).edit_sound(place, hash, &name, edit, sound)
+}
+
 #[tauri::command]
 fn chop(s: Shared, hash: String, name: String, cuts: Vec<f64>, bars: Option<u32>, mute: Option<Id>) -> Reply<View> {
     lock(&s).chop(&hash, &name, &cuts, bars, mute)
@@ -1187,7 +1227,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             view, edit, end_gesture, undo, redo, select_pattern, play, stop, set_song, edit_pattern, seek, record, inputs, outputs, set_sound, set_input, set_hear, set_side, record_audio, punch_in, set_loop, set_metronome, set_tidy, focus_channel,
             release_keys, key, pad, show_pads, record_moves, midi_devices, set_midi_device, link_knob, learn_pads, finish_pads, forget_pads, transport, preview_channel, browse, library, install_pack, cancel_pack, remove_pack, own_sounds, add_own, pick_own, cancel_own, remove_own,
-            pick_sample_folder, preview_file, add_file, replace_sound, instrument_info, add_layer, add_audio, waveform, find_hits, hear_piece, chop, effects, eq_curve, spectrum, plugins, find_plugins, plugin_info, plugin_text, show_plugin, restart_plugin, export, new_project, open_project, save_project, versions, save_version, restore_version,
+            pick_sample_folder, preview_file, add_file, replace_sound, instrument_info, add_layer, add_audio, waveform, find_hits, hear_edit, edit_sound, stop_hearing, sound_seconds, hear_piece, chop, effects, eq_curve, spectrum, plugins, find_plugins, plugin_info, plugin_text, show_plugin, restart_plugin, export, new_project, open_project, save_project, versions, save_version, restore_version,
             unsaved, recover, forget_unsaved, bench_done
         ])
         .run(tauri::generate_context!());

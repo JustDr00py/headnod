@@ -134,7 +134,7 @@ fn copies_get_their_own_names() {
 }
 
 fn audio(start: u32, length: u32, fit: Option<u32>) -> Command {
-    let sample = SampleRef { hash: "a".into(), name: "Loop".into() };
+    let sample = SampleRef { hash: "a".into(), name: "Loop".into(), made: None };
     Command::AddAudio { name: "Loop".into(), sample, seconds: 4.0, fit, lane: None, start, length, track: None }
 }
 
@@ -282,7 +282,7 @@ fn shared_effects_are_fed_by_plain_tracks_only() {
 /// Three four-second takes of two bars at 120 BPM, the last of them cut short, playing the second.
 fn takes() -> Project {
     let mut p = Project::default();
-    let sample = SampleRef { hash: "t".into(), name: "Recording 1".into() };
+    let sample = SampleRef { hash: "t".into(), name: "Recording 1".into(), made: None };
     p.apply(&Command::AddTakes {
         name: "Recording 1".into(), sample, seconds: 10.0, take_seconds: 4.0, count: 3, take: 1, start: BAR, length: 2 * BAR, track: None,
     }).unwrap();
@@ -370,7 +370,7 @@ fn broken_takes_are_refused_and_good_ones_survive_saving() {
 fn recordings_can_share_a_track() {
     let mut p = Project::default();
     let add = |p: &mut Project, hash: &str, track| {
-        let sample = SampleRef { hash: hash.into(), name: hash.into() };
+        let sample = SampleRef { hash: hash.into(), name: hash.into(), made: None };
         p.apply(&Command::AddAudio { name: hash.into(), sample, seconds: 2.0, fit: None, lane: None, start: 0, length: BAR, track }).unwrap();
     };
     add(&mut p, "a", None);
@@ -401,7 +401,7 @@ fn replacing_a_sound_keeps_everything_else() {
         p.apply(&c).unwrap();
     }
     let mut h = History::new(p.clone());
-    let sample = SampleRef { hash: "a".into(), name: "Dusty".into() };
+    let sample = SampleRef { hash: "a".into(), name: "Dusty".into(), made: None };
     h.apply(Command::ReplaceSound { channel: id, name: "Dusty".into(), sample: sample.clone() }, false).unwrap();
     let new = h.project();
     assert_eq!((&new.channels[0].name, &new.channels[0].sample, new.channels[0].synth), (&"Dusty".to_string(), &Some(sample.clone()), None));
@@ -422,7 +422,7 @@ fn replacing_a_sound_keeps_everything_else() {
 #[test]
 fn sounds_can_be_layered() {
     let mut p = Project::default();
-    let sample = |s: &str| SampleRef { hash: s.into(), name: s.into() };
+    let sample = |s: &str| SampleRef { hash: s.into(), name: s.into(), made: None };
     p.apply(&Command::AddChannel { name: "Kick".into(), sample: Some(sample("deep")) }).unwrap();
     let channel = p.channels[0].id;
     let names = |p: &Project| p.channels[0].samples().map(|(s, _)| s.name.clone()).collect::<Vec<_>>();
@@ -467,7 +467,7 @@ fn sounds_can_be_layered() {
 fn steps_follow_the_key_of_an_instrument() {
     let mut p = Project::default();
     let pattern = p.patterns[0].id;
-    p.apply(&Command::AddChannel { name: "Kick".into(), sample: Some(SampleRef { hash: "a".into(), name: "a".into() }) }).unwrap();
+    p.apply(&Command::AddChannel { name: "Kick".into(), sample: Some(SampleRef { hash: "a".into(), name: "a".into(), made: None }) }).unwrap();
     let channel = p.channels[0].id;
     let step = |p: &mut Project, step| p.apply(&Command::SetStep { pattern, channel, step, velocity: Some(0.5) }).unwrap();
     let pitches = |p: &Project| p.patterns[0].notes[&channel].iter().map(|n| n.pitch).collect::<Vec<_>>();
@@ -487,9 +487,9 @@ fn steps_follow_the_key_of_an_instrument() {
     p.apply(&Command::SetInstrument { channel, instrument: kit(38) }).unwrap();
     assert_eq!((pitches(&p), p.channels[0].name.as_str()), (vec![38, 50], "Mine"));
     assert!(p.apply(&Command::SetInstrument { channel, instrument: kit(200) }).is_err());
-    assert!(p.apply(&Command::AddLayer { channel, sample: SampleRef { hash: "b".into(), name: "b".into() } }).is_err());
+    assert!(p.apply(&Command::AddLayer { channel, sample: SampleRef { hash: "b".into(), name: "b".into(), made: None } }).is_err());
 
-    p.apply(&Command::ReplaceSound { channel, name: "Snare".into(), sample: SampleRef { hash: "b".into(), name: "b".into() } }).unwrap();
+    p.apply(&Command::ReplaceSound { channel, name: "Snare".into(), sample: SampleRef { hash: "b".into(), name: "b".into(), made: None } }).unwrap();
     assert_eq!((pitches(&p), &p.channels[0].instrument), (vec![60, 50], &None));
     p.apply(&Command::AddInstrument { instrument: kit(36) }).unwrap();
     assert_eq!(p.channels[1].step_pitch(), 36);
@@ -502,7 +502,7 @@ fn a_part_of_a_clip_can_be_replaced() {
     p.apply(&Command::SetChannelGain { channel: old.id, gain: 0.4 }).unwrap();
     let clip = p.song.clips[0].id;
     let punch = |clip, from, to| Command::PunchIn {
-        clip, from, to, name: "part".into(), sample: SampleRef { hash: "p".into(), name: "part".into() }, seconds: 5.0, offset: 0.02,
+        clip, from, to, name: "part".into(), sample: SampleRef { hash: "p".into(), name: "part".into(), made: None }, seconds: 5.0, offset: 0.02,
         takes: Takes { seconds: 1.04, count: 4, parts: vec![Part { from: 0.0, take: 3 }] },
     };
     let before = p.clone();
@@ -561,7 +561,7 @@ fn plugins_are_edited_saved_and_cleaned_up() {
     assert_eq!((h.project().song.clips.len(), h.project().channels[0].name.as_str(), h.project().mixer.tracks[0].name.as_str()), (0, "Bells", "Bells"));
     assert!(h.project().plugin(channel).unwrap().values.is_empty());
     h.apply(automate, false).unwrap();
-    h.apply(ReplaceSound { channel, name: "Kick".into(), sample: SampleRef { hash: "k".into(), name: "k".into() } }, false).unwrap();
+    h.apply(ReplaceSound { channel, name: "Kick".into(), sample: SampleRef { hash: "k".into(), name: "k".into(), made: None } }, false).unwrap();
     assert_eq!((h.project().song.clips.len(), h.project().plugin(channel)), (0, None));
     h.undo();
     assert_eq!(h.project().plugin(channel).unwrap().id, "org.bells");
@@ -602,7 +602,7 @@ fn pieces_share_a_track_and_fill_the_pattern() {
     let mut p = Project::default();
     p.apply(&Command::AddChannel { name: "Break".into(), sample: None }).unwrap();
     let source = p.channels[0].id;
-    let pieces: Vec<_> = (1..=3).map(|i| SampleRef { hash: i.to_string(), name: format!("Break {i}") }).collect();
+    let pieces: Vec<_> = (1..=3).map(|i| SampleRef { hash: i.to_string(), name: format!("Break {i}"), made: None }).collect();
     let add = |pieces: &[SampleRef], length, starts: &[u32]| Command::AddPieces {
         name: "Break".into(), pieces: pieces.to_vec(), layout: Some(Layout { pattern: 1, length, starts: starts.to_vec() }), mute: Some(source),
     };
@@ -635,7 +635,7 @@ fn external_synths_are_rows_like_others() {
         assert!(p.apply(&Command::SetExternal { channel, external: bad }).is_err());
     }
     p.apply(&Command::SetExternal { channel, external: External { preset: Some(9), ..external } }).unwrap();
-    p.apply(&Command::ReplaceSound { channel, name: "Kick".into(), sample: SampleRef { hash: "x".into(), name: "Kick".into() } }).unwrap();
+    p.apply(&Command::ReplaceSound { channel, name: "Kick".into(), sample: SampleRef { hash: "x".into(), name: "Kick".into(), made: None } }).unwrap();
     assert_eq!(p.channels[0].external, None);
 }
 
@@ -705,4 +705,36 @@ fn wheels_belong_to_sounds_that_are_played() {
     assert!(p.apply(&Command::TurnControl { target: bend, position: 1.0 }).is_err());
     p.apply(&Command::RemoveChannel { channel: p.channels[0].id }).unwrap();
     assert!(p.song.clips.is_empty());
+}
+
+#[test]
+fn changed_sounds_remember_what_they_were() {
+    let mut p = Project::default();
+    let plain = |hash: &str| SampleRef { hash: hash.into(), name: "Loop".into(), made: None };
+    let made = |hash: &str, edit: Edit| SampleRef { made: Some(Box::new(Made { from: "a".into(), edit })), ..plain(hash) };
+    p.apply(&Command::AddChannel { name: "Loop".into(), sample: Some(plain("a")) }).unwrap();
+    let channel = p.channels[0].id;
+    p.apply(&Command::AddLayer { channel, sample: plain("x") }).unwrap();
+    p.apply(&Command::EditSound { channel, layer: 1, sample: made("b", Edit { reverse: true, ..Edit::default() }) }).unwrap();
+    assert_eq!(p.channels[0].layers[0].sample.files().collect::<Vec<_>>(), ["b", "a"]);
+    for bad in [Edit { length: 9.0, ..Edit::default() }, Edit { from: f64::NAN, ..Edit::default() }, Edit { from: 1.0, to: Some(1.0), ..Edit::default() }] {
+        assert!(p.apply(&Command::EditSound { channel, layer: 0, sample: made("c", bad) }).is_err());
+    }
+    assert!(p.apply(&Command::EditSound { channel, layer: 2, sample: plain("c") }).is_err());
+
+    // Two clips share a sound. Changing one leaves the other, and both stay on one track.
+    for start in [0, 4 * BAR] {
+        p.apply(&Command::AddAudio { name: "Loop".into(), sample: plain("a"), seconds: 2.0, fit: None, lane: None, start, length: BAR, track: None }).unwrap();
+    }
+    let (first, tracks) = (p.song.clips[0].id, p.mixer.tracks.len());
+    let change = |hash: &str| Command::EditClip { clip: first, sample: made(hash, Edit { length: 1.5, ..Edit::default() }), seconds: 3.0, fit: Some(2 * BAR), length: 2 * BAR };
+    p.apply(&change("b")).unwrap();
+    let sound = |p: &Project, i: usize| {
+        let Content::Audio(a) = &p.song.clips[i].content else { panic!("no audio") };
+        (p.channel(a.channel).unwrap().sample.clone().unwrap().hash, a.seconds, a.fit)
+    };
+    assert_eq!((sound(&p, 0), sound(&p, 1)), (("b".into(), 3.0, Some(2 * BAR)), ("a".into(), 2.0, None)));
+    p.apply(&change("c")).unwrap();
+    assert_eq!((p.channels.iter().filter(|c| c.timeline).count(), p.mixer.tracks.len()), (2, tracks));
+    assert!(p.apply(&Command::EditSound { channel: p.channels[1].id, layer: 0, sample: plain("z") }).is_err());
 }

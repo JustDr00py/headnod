@@ -55,6 +55,12 @@ export const GUIDE: Chapter[] = [
         'To use Headnod’s effects on it, pick an input at **Its sound comes from**. That is the synth itself if it sends sound by USB, or the input that you plugged its cable into.',
         'An export only has what is inside Headnod. To include the synth, go to **Song**, press the red button, and mute its row afterwards.',
       ] },
+      { title: 'Edit a sound', lines: [
+        'Click the name of a sound and press **Edit…** below the steps. An audio clip in **Song** has the same button.',
+        'Drag the two lines to keep only a part. **Lasts** stretches a loop to a number of bars and **Pitch** tunes it, and neither changes the other.',
+        '**Drums and loops** keeps hits crisp. Choose **Voices and chords** for sounds without hits.',
+        'The original is kept, so you can press **Edit…** again later to change or undo all of it. To chop a loop at your tempo, edit it first and then chop it.',
+      ] },
       { title: 'Chop a loop', lines: [
         'Drop a loop on the beat, click its name, and press **Chop…** below the steps. An audio clip in **Song** has the same button.',
         'Choose whether to cut at the hits or into equal parts. Drag the lines until every piece starts right.',

@@ -97,7 +97,7 @@ impl Bank {
     pub fn add(&mut self, name: &str, sample: Sample) -> SampleRef {
         let hash = hash(&sample);
         self.0.entry(hash.clone()).or_insert_with(|| Arc::new(sample));
-        SampleRef { hash, name: name.into() }
+        SampleRef { hash, name: name.into(), made: None }
     }
     /// Keeps what a plugin saved, and returns its hash.
     pub fn add_state(&mut self, state: Arc<[u8]>) -> String {
@@ -213,9 +213,9 @@ pub fn read_wav(path: &Path) -> Result<Sample, Error> {
 fn write_samples(dir: &Path, project: &Project, bank: &Bank) -> Result<(), Error> {
     let samples = dir.join("samples");
     fs::create_dir_all(&samples)?;
-    for r in project.channels.iter().flat_map(|c| c.samples()).map(|(r, _)| r) {
-        let path = samples.join(format!("{}.wav", r.hash));
-        if let Some(sample) = bank.get(&r.hash).filter(|_| !path.exists()) {
+    for hash in project.channels.iter().flat_map(|c| c.samples()).flat_map(|(r, _)| r.files()) {
+        let path = samples.join(format!("{hash}.wav"));
+        if let Some(sample) = bank.get(hash).filter(|_| !path.exists()) {
             write_wav(&path, &sample)?;
         }
     }
@@ -234,11 +234,15 @@ fn write_samples(dir: &Path, project: &Project, bank: &Bank) -> Result<(), Error
 fn read_samples(dir: &Path, project: &Project, bank: &mut Bank) -> Result<Vec<String>, Error> {
     let mut missing = vec![];
     for r in project.channels.iter().flat_map(|c| c.samples()).map(|(r, _)| r) {
-        check_hash(&r.hash)?;
-        if bank.get(&r.hash).is_none() {
-            match read_wav(&dir.join("samples").join(format!("{}.wav", r.hash))) {
-                Ok(s) => drop(bank.0.insert(r.hash.clone(), Arc::new(s))),
-                Err(_) => missing.push(r.name.clone()),
+        for hash in r.files() {
+            check_hash(hash)?;
+            if bank.get(hash).is_none() {
+                match read_wav(&dir.join("samples").join(format!("{hash}.wav"))) {
+                    Ok(s) => drop(bank.0.insert(hash.clone(), Arc::new(s))),
+                    Err(_) if *hash == r.hash => missing.push(r.name.clone()),
+                    // It still plays. Only changing it again is not possible.
+                    Err(_) => {}
+                }
             }
         }
     }

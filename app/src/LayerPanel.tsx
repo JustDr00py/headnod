@@ -1,4 +1,6 @@
 import { chop } from './Chop'
+import { editSound } from './EditSound'
+import { layerEdit } from './sound'
 import { useLayoutEffect, useReducer, useRef } from 'react'
 import { decibels } from './controls'
 import { call, type Channel, edit, ROOT_PITCH, type SampleRef, type Shape, togglePanel, update, useStore } from './store'
@@ -68,6 +70,7 @@ export function LayerPanel({ channel }: { channel: Channel }) {
   const header = (
     <header>
       {toggle}
+      {layers.length === 1 && <button className="quiet" title="Trim, stretch, tune, reverse or fade it" onClick={() => editSound(layerEdit(channel.id, 0, channel.sample!))}>Edit…</button>}
       <button className="quiet" title="Cut a loop into pieces to play from the pads" onClick={() => chop({ ...channel.sample!, channel: channel.id })}>Chop…</button>
       {group !== undefined && <button className="quiet" title="Removes every piece of this loop" onClick={() => edit({ type: 'removePieces', group })}>Remove all pieces</button>}
     </header>
@@ -89,6 +92,7 @@ export function LayerPanel({ channel }: { channel: Channel }) {
             <Knob label={`${sample.name} level`} text="Level" value={shape.gain} min={0} max={2} reset={1} show={decibels} color={color} onChange={(gain) => set({ gain })} />
             <Knob label={`${sample.name} tuning`} text="Tune" value={shape.tune} min={-24} max={24} reset={0} show={(v) => `${signed(v, 1)} st`} color={color} onChange={(tune) => set({ tune })} />
             <Knob label={`${sample.name} start`} text="Start" value={shape.delay} min={-0.1} max={0.1} reset={0} show={(v) => `${signed(v * 1000, 1)} ms`} color={color} onChange={(delay) => set({ delay })} />
+            {layers.length > 1 && <button className="quiet" aria-label={`Edit ${sample.name}`} title="Trim, stretch, tune, reverse or fade it" onClick={() => editSound(layerEdit(channel.id, layer, sample))}>Edit…</button>}
             <button className="quiet" disabled={layers.length === 1} aria-label={`Remove layer ${sample.name}`} title="Remove this layer" onClick={() => edit({ type: 'removeLayer', channel: channel.id, layer })}>×</button>
           </div>
         )
